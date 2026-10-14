@@ -19,8 +19,7 @@ Unknown skills, unrelated JSON fields and hooks, credentials, authentication, se
 | -------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `skill`        | Three shared skill directories under `~/.agents/skills`; each can be selected independently.                      |
 | `pi-extension` | Local-package filters for 33 Pi entrypoints. Directory entrypoints retain their support files in this repository. |
-| `pi-config`    | Pi keybindings plus optional local-only model and MCP JSON pointers. Unowned keys remain local.                   |
-| `pi-package`   | The optional removable `npm:pi-mcp-adapter@2.15.0` Pi setting. It is referenced, not vendored.                    |
+| `pi-config`    | Pi keybindings. Models, MCP servers, and other personal settings remain user-owned.                               |
 | `pi-prompt`    | The `orchestrate` prompt through the local Pi package.                                                            |
 | `pi-theme`     | The `foreman` theme through the local Pi package.                                                                 |
 | `instructions` | Managed instruction blocks or copies for Pi, Codex, OpenCode, Claude Code, and Cursor.                            |
@@ -33,7 +32,7 @@ The `/changes` extension is a read-only, Git-only browser for the union of uncom
 
 The `/session:find [query]` extension lazily builds an in-memory index over session conversation text, summaries, metadata, custom messages, and user-entered shell commands. It excludes assistant reasoning, tool calls, tool results, and shell output. The full-screen fuzzy finder supports incomplete and misspelled terms, exact URL boosting, all-project or current-project scope, spaced result cards with accented workspace names and high-contrast matched source text, and direct session resumption without persisting a second copy of session content. The active session remains searchable and is labeled `current` in results. `/session:pin` and `/session:unpin` manage the active session's global finder pin, while Ctrl+P toggles the selected result in the finder. Matching pinned sessions are marked and ranked before unpinned matches. Pins persist under `~/.pi/agent/state/session-pins.json` without modifying session transcripts.
 
-Profiles combine these components: `default` selects the available catalog, `pi` selects Pi resources and shared instructions, and `skills` selects all shared skills. Local-only Pi configuration components appear only when their ignored files exist in the local checkout. Registry ordering is deterministic, so repeated installs are no-ops when outputs remain exact.
+Profiles combine these components: `default` selects the available catalog, `pi` selects Pi resources and shared instructions, and `skills` selects all shared skills. MCP uses Pi's built-in support; no adapter package or server configuration is managed by the stack. Registry ordering is deterministic, so repeated installs are no-ops when outputs remain exact.
 
 ## Main implementation boundaries
 

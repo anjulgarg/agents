@@ -3,7 +3,7 @@ import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ComponentDefinition, ComponentId, OutputDefinition } from "../domain/contracts.ts";
 import { isRecord, decodeJsonPointer, primaryResource } from "../domain/util.ts";
-import { components, INSTRUCTIONS_RESOURCE_REF, MCP_ADAPTER_REF } from "../registry/catalog.ts";
+import { components, INSTRUCTIONS_RESOURCE_REF } from "../registry/catalog.ts";
 import { resolveContainedPath } from "../registry/destinations.ts";
 import {
 	getComponent,
@@ -213,14 +213,7 @@ async function desiredSettings(
 		throw new AgentsError("malformed-config", "Pi packages must be an array.");
 	const entries = [...(packages ?? [])];
 	const normalizedSource = await realpath(sourceRoot);
-	const managesAdapter =
-		selected.has("pi-package:mcp-adapter") || managed.has("pi-package:mcp-adapter");
-	const legacyAdapterSources = new Set(["./packages/pi-mcp-adapter", "packages/pi-mcp-adapter"]);
 	const unrelated = entries.filter((entry) => {
-		if (entry === MCP_ADAPTER_REF) return !managesAdapter;
-		if (typeof entry === "string") {
-			return !managesAdapter || !legacyAdapterSources.has(entry.replaceAll("\\", "/"));
-		}
 		if (!isRecord(entry) || typeof entry.source !== "string") return true;
 		return !isAbsolute(entry.source) || resolve(entry.source) !== normalizedSource;
 	});
@@ -237,7 +230,6 @@ async function desiredSettings(
 			prompts: [...new Set(filters.prompts)].sort(),
 			themes: [...new Set(filters.themes)].sort(),
 		});
-	if (managed.has("pi-package:mcp-adapter")) unrelated.push(MCP_ADAPTER_REF);
 	if (unrelated.length > 0) settings.packages = unrelated;
 	else delete settings.packages;
 	return json(settings);

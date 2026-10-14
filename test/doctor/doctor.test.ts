@@ -45,7 +45,7 @@ it("reports healthy installs and performs no writes", async () => {
 		home,
 		sourceRoot,
 		nodeVersion: "v22.19.0",
-		piVersion: "0.83.0",
+		piVersion: "1.0.4",
 		path: bin,
 	});
 	expect(report.healthy).toBe(true);

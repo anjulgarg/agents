@@ -95,7 +95,6 @@ async function materializeAll(home: string): Promise<void> {
 	const settingsPath = resolveContainedPath(home, ".pi/agent/settings.json");
 	const settings = jsonDestinations.get(settingsPath) ?? {};
 	settings.packages = [
-		"npm:pi-mcp-adapter@2.15.0",
 		{
 			source: resolve(sourceRoot),
 			extensions: components

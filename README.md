@@ -28,12 +28,14 @@ and standards, then extend the workflow with your own tools and integrations.
 
 The public repository contains the reusable tools and public Pi setup. Personal model choices, MCP
 endpoints, keybindings, and other private Pi settings stay local and are intentionally excluded from
-the public package. That boundary lets you build the workflow without publishing credentials,
+the public package. MCP uses Pi's built-in support and user-owned `~/.pi/agent/mcp.json` or
+project `.pi/mcp.json`; the stack does not install an MCP adapter or manage servers. That boundary
+lets you build the workflow without publishing credentials,
 sessions, or personal runtime state.
 
 ## Quick start
 
-Prerequisites: Node.js 22.19.0 or newer, npm, Git, and Pi 0.83.0 for Pi resources.
+Prerequisites: Node.js 22.19.0 or newer, npm, Git, and Pi 1.0.4 or newer for Pi resources.
 
 ```bash
 npm ci

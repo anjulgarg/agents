@@ -194,14 +194,23 @@ async function testPersistentMetadata(): Promise<void> {
 		);
 		void taskIds;
 
-		received = undefined;
-		supervisor.spawn([baseSpec({ tools: ["mcp"] })]);
-		assert(
-			`${name} (explicit MCP remains available)`,
-			received?.disableMcp === false,
-			JSON.stringify(received),
-		);
-		children[1].settle("explicit MCP result");
+		for (const tool of [
+			"codemode",
+			"tool_search",
+			"mcp__sentry__search",
+			"list_mcp_resources",
+			"list_mcp_resource_templates",
+			"read_mcp_resource",
+		]) {
+			received = undefined;
+			supervisor.spawn([baseSpec({ tools: [tool] })]);
+			assert(
+				`${name} (native MCP access through ${tool} remains available)`,
+				received?.disableMcp === false,
+				JSON.stringify(received),
+			);
+			children.at(-1)!.settle("native MCP result");
+		}
 	} finally {
 		supervisor.dispose();
 	}

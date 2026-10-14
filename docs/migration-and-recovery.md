@@ -59,3 +59,16 @@ Never delete credentials or unknown resources as part of restoration.
 Use the recorded dotfiles commit as the source of truth. In a clean disposable checkout or worktree, inspect that commit and restore its coding package and installer through normal Git operations. Do not reset over unrelated work, publish, add a remote, or create a commit unless separately approved. Run the old repository's focused checks before using that restored installer, then reload Pi.
 
 A failed parity, doctor, or reload check blocks dotfiles removal. Restoration is complete only when the managed files match the backup and the prior Pi configuration loads correctly.
+
+## Retired custom MCP setup
+
+Pi 1.0.4 or newer supplies the native MCP support used by this stack. The installer no longer
+selects an MCP adapter package or copies the local Sentry configuration. Later installs prune
+those retired component IDs from the receipt without deleting user-owned packages or MCP files.
+
+For an existing custom setup, back up `~/.pi/agent/settings.json` and `~/.pi/agent/mcp.json`,
+then run `pi remove npm:pi-mcp-adapter@2.15.0` (or the source shown by `pi list`). In `pi config`,
+ensure `mcp` is enabled under Built-in extensions. Keep server definitions in Pi's native
+`~/.pi/agent/mcp.json` or trusted project `.pi/mcp.json`, translating any adapter-specific options
+first. Restart Pi and inspect `/mcp`. Remove obsolete local copies under `pi/config/` only after
+preserving the intended native server configuration.

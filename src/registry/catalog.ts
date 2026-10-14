@@ -1,6 +1,3 @@
-import { existsSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import type {
 	ComponentDefinition,
 	ComponentId,
@@ -9,19 +6,9 @@ import type {
 } from "../domain/contracts.ts";
 
 const NODE: Requirement = { kind: "runtime", runtime: "node", range: ">=22.19.0" };
-const PI: Requirement = { kind: "runtime", runtime: "pi", range: ">=0.83.0" };
+const PI: Requirement = { kind: "runtime", runtime: "pi", range: ">=1.0.4" };
 
-export const MCP_ADAPTER = { name: "pi-mcp-adapter", version: "2.15.0" } as const;
-export const MCP_ADAPTER_REF = `npm:${MCP_ADAPTER.name}@${MCP_ADAPTER.version}`;
 export const INSTRUCTIONS_RESOURCE_REF = "{{resource:pi/AGENTS.md}}";
-
-const moduleRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const repositoryRoot = basename(moduleRoot) === "dist" ? resolve(moduleRoot, "..") : moduleRoot;
-const localPiConfigRoot = resolve(repositoryRoot, "pi/config");
-
-export const localPiConfigFiles = {
-	mcp: existsSync(resolve(localPiConfigRoot, "mcp.json")),
-} as const;
 
 const skills = ["foreman-plan", "foreman-review", "foreman-worker"] as const;
 
@@ -164,58 +151,6 @@ const otherComponents: ComponentDefinition[] = [
 		requirements: [NODE, PI],
 	},
 	{
-		id: "pi-package:mcp-adapter",
-		category: "pi-package",
-		label: "MCP Adapter",
-		description: "Pinned Pi MCP runtime adapter.",
-		resources: [{ path: MCP_ADAPTER_REF, kind: "external" }],
-		outputs: [
-			{
-				strategy: "pi-package-setting",
-				destination: ".pi/agent/settings.json",
-				source: MCP_ADAPTER_REF,
-			},
-		],
-		dependsOn: [],
-		requirements: [
-			{
-				kind: "package",
-				name: MCP_ADAPTER.name,
-				version: MCP_ADAPTER.version,
-				integrity:
-					"sha512-HJAVt2I5IB52pKpSUYbVJnzOmuXYBCc/ZrI9ylHxYQWmE7p75j7aWzsHe734EFN+gL7WaM23CTX3eYHz2THKBA==",
-				license: "MIT",
-				engines: { node: ">=20" },
-			},
-		],
-	},
-	{
-		id: "pi-config:mcp-sentry",
-		category: "pi-config",
-		label: "Sentry MCP",
-		description: "Pinned Sentry MCP server configuration.",
-		resources: [{ path: "pi/config/mcp.json", kind: "file" }],
-		outputs: [
-			{
-				strategy: "owned-json",
-				destination: ".pi/agent/mcp.json",
-				pointers: ["/mcpServers/sentry"],
-			},
-		],
-		dependsOn: ["pi-package:mcp-adapter"],
-		requirements: [
-			NODE,
-			{ kind: "command", command: "npx" },
-			{
-				kind: "package",
-				name: "@sentry/mcp-server",
-				version: "0.37.0",
-				license: "FSL-1.1-ALv2",
-				engines: { node: ">=22.13" },
-			},
-		],
-	},
-	{
 		id: "pi-theme:foreman",
 		category: "pi-theme",
 		label: "Foreman Theme",
@@ -256,21 +191,11 @@ const otherComponents: ComponentDefinition[] = [
 	},
 ];
 
-const localOnlyComponentFiles: Partial<Record<ComponentId, keyof typeof localPiConfigFiles>> = {
-	"pi-package:mcp-adapter": "mcp",
-	"pi-config:mcp-sentry": "mcp",
-};
-
-// Personal Pi configuration components are loaded only from the local checkout when present.
-// Public clones retain the open-source resources without exposing or trying to install those files.
 export const components: readonly ComponentDefinition[] = [
 	...skillComponents,
 	...extensionComponents,
 	...otherComponents,
-].filter((component) => {
-	const localFile = localOnlyComponentFiles[component.id];
-	return localFile === undefined || localPiConfigFiles[localFile];
-});
+];
 
 export const skillIds = skills.map((slug) => `skill:${slug}` as ComponentId);
 export const piComponentIds = components

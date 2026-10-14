@@ -6,6 +6,7 @@ import toolLoaderExtension, {
 	TOOL_LOADER_STATE_ENTRY_TYPE,
 	TOOL_LOADER_STATE_VERSION,
 	loadCapability,
+	latestLoadedCapabilities,
 	resetOptionalTools,
 } from "../tool-loader.ts";
 
@@ -137,7 +138,7 @@ assert(
 
 const latePackage = createHarness();
 emit(latePackage, "session_start");
-latePackage.activeTools = [...latePackage.activeTools, "mcp"];
+latePackage.activeTools = [...latePackage.activeTools, "subagent"];
 emit(latePackage, "before_agent_start");
 assert(
 	"the first model boundary removes roots reactivated by later-loading packages",
@@ -148,7 +149,7 @@ assert(
 
 const asyncLatePackage = createHarness();
 emit(asyncLatePackage, "session_start");
-asyncLatePackage.activeTools = [...asyncLatePackage.activeTools, "mcp"];
+asyncLatePackage.activeTools = [...asyncLatePackage.activeTools, "subagent"];
 await new Promise((resolve) => setTimeout(resolve, 40));
 assert(
 	"bounded startup synchronization removes roots reactivated after session_start",
@@ -158,15 +159,15 @@ assert(
 );
 emit(asyncLatePackage, "session_shutdown");
 
-const mcp = fresh.tools.get(LOAD_TOOLS_NAME);
-const loaded = await mcp.execute("load-1", { capability: "mcp" });
+const loader = fresh.tools.get(LOAD_TOOLS_NAME);
+const loaded = await loader.execute("load-1", { capability: "subagent" });
 assert(
 	"loading an installed capability appends its root tool",
-	loaded.details.capability === "mcp" &&
-		loaded.details.toolName === "mcp" &&
+	loaded.details.capability === "subagent" &&
+		loaded.details.toolName === "subagent" &&
 		loaded.details.status === "loaded" &&
-		fresh.activeTools.at(-1) === "mcp" &&
-		fresh.activeTools.filter((name) => name === "mcp").length === 1 &&
+		fresh.activeTools.at(-1) === "subagent" &&
+		fresh.activeTools.filter((name) => name === "subagent").length === 1 &&
 		fresh.activeTools.includes(LOAD_TOOLS_NAME),
 	JSON.stringify({ details: loaded.details, active: fresh.activeTools }),
 );
@@ -175,13 +176,13 @@ assert(
 	fresh.entries.length === 1 &&
 		fresh.entries[0]?.customType === TOOL_LOADER_STATE_ENTRY_TYPE &&
 		fresh.entries[0]?.data.version === TOOL_LOADER_STATE_VERSION &&
-		JSON.stringify(fresh.entries[0]?.data.loaded) === JSON.stringify(["mcp"]),
+		JSON.stringify(fresh.entries[0]?.data.loaded) === JSON.stringify(["subagent"]),
 	JSON.stringify(fresh.entries),
 );
 
 const beforeRepeat = [...fresh.activeTools];
 const beforeRepeatEntries = fresh.entries.length;
-const active = await mcp.execute("load-2", { capability: "mcp" });
+const active = await loader.execute("load-2", { capability: "subagent" });
 assert(
 	"loading an active capability is idempotent",
 	active.details.status === "active" &&
@@ -193,7 +194,7 @@ assert(
 
 const batch = createHarness([], [...DEFAULT_TOOLS, "subagent_status", "job_status", "load_tools"]);
 const batchResult = await batch.tools.get(LOAD_TOOLS_NAME).execute("load-batch", {
-	capabilities: ["mcp", "subagent", "handoff"],
+	capabilities: ["subagent", "memory", "handoff"],
 });
 assert(
 	"a batch request loads multiple capabilities with one active-set update",
@@ -208,22 +209,22 @@ assert(
 	}),
 );
 const installedBatch = createHarness(
-	["mcp", "subagent", "handoff"],
+	["subagent", "memory", "handoff"],
 	[...DEFAULT_TOOLS, "subagent_status", "job_status", "load_tools"],
 );
 const installedBatchResult = await installedBatch.tools
 	.get(LOAD_TOOLS_NAME)
 	.execute("load-batch-2", {
-		capabilities: ["mcp", "subagent", "handoff"],
+		capabilities: ["subagent", "memory", "handoff"],
 	});
 assert(
 	"a batch request activates every available capability atomically",
 	installedBatchResult.details.results.every((result: any) => result.status === "loaded") &&
 		installedBatch.setCalls.length === 1 &&
-		["mcp", "subagent", "handoff"].every((name) => installedBatch.activeTools.includes(name)) &&
+		["subagent", "memory", "handoff"].every((name) => installedBatch.activeTools.includes(name)) &&
 		installedBatch.entries.length === 1 &&
 		JSON.stringify(installedBatch.entries[0]?.data.loaded) ===
-			JSON.stringify(["mcp", "subagent", "handoff"]),
+			JSON.stringify(["subagent", "memory", "handoff"]),
 	JSON.stringify({
 		details: installedBatchResult.details,
 		setCalls: installedBatch.setCalls,
@@ -231,7 +232,7 @@ assert(
 	}),
 );
 
-const missing = createHarness(["mcp", "subagent", "handoff"]);
+const missing = createHarness(["subagent", "handoff"]);
 const beforeMissing = [...missing.activeTools];
 const unavailable = await missing.tools.get(LOAD_TOOLS_NAME).execute("missing-1", {
 	capability: "memory",
@@ -297,7 +298,7 @@ assert(
 	commandHarness.notifications.length === 3 &&
 		commandHarness.notifications.every(
 			({ message, level }) =>
-				message === "Usage: /tools:load <mcp|subagent|memory|handoff> [...]" && level === "error",
+				message === "Usage: /tools:load <subagent|memory|handoff> [...]" && level === "error",
 		),
 	JSON.stringify(commandHarness.notifications),
 );
@@ -320,7 +321,7 @@ const theme = {
 	fg: (_name: string, text: string) => text,
 	bold: (text: string) => text,
 };
-const firstRendered = loaderTool.renderCall({ capabilities: ["mcp", "subagent"] }, theme, {
+const firstRendered = loaderTool.renderCall({ capabilities: ["subagent", "memory"] }, theme, {
 	toolCallId: "load-1",
 	executionStarted: true,
 	expanded: false,
@@ -336,13 +337,13 @@ assert(
 	"loader calls use the shared compact soft-group tree renderer",
 	loaderTool.renderShell === "self" &&
 		firstRow.includes("load tools") &&
-		firstRow.includes("· 2 · mcp, subagent") &&
+		firstRow.includes("· 2 · subagent, memory") &&
 		secondRow.includes("load tools") &&
 		secondRow.includes("├─") &&
 		secondRow.includes("└─") &&
 		!loaderTool
 			.renderResult(
-				{ content: [{ type: "text", text: "Loaded: mcp, subagent" }] },
+				{ content: [{ type: "text", text: "Loaded: subagent, memory" }] },
 				{ expanded: false, isPartial: false },
 				theme,
 				{ expanded: false, isError: false },
@@ -367,26 +368,26 @@ assert(
 	JSON.stringify({ statuses, active: allCapabilities.activeTools }),
 );
 
-const stateMcp = {
+const stateSubagent = {
 	type: "custom",
 	customType: TOOL_LOADER_STATE_ENTRY_TYPE,
-	data: { version: TOOL_LOADER_STATE_VERSION, loaded: ["mcp"] },
+	data: { version: TOOL_LOADER_STATE_VERSION, loaded: ["subagent"] },
 };
 const stateBoth = {
 	type: "custom",
 	customType: TOOL_LOADER_STATE_ENTRY_TYPE,
-	data: { version: TOOL_LOADER_STATE_VERSION, loaded: ["mcp", "handoff"] },
+	data: { version: TOOL_LOADER_STATE_VERSION, loaded: ["subagent", "handoff"] },
 };
 const persisted = createHarness(
-	["mcp", "handoff"],
+	["subagent", "handoff"],
 	[...DEFAULT_TOOLS, "subagent_status", "job_status", LOAD_TOOLS_NAME],
 	[
-		stateMcp,
+		stateSubagent,
 		stateBoth,
 		{
 			type: "custom",
 			customType: TOOL_LOADER_STATE_ENTRY_TYPE,
-			data: { version: 99, loaded: ["mcp"] },
+			data: { version: 99, loaded: ["subagent"] },
 		},
 		{
 			type: "custom",
@@ -398,13 +399,13 @@ const persisted = createHarness(
 emit(persisted, "session_start");
 assert(
 	"session startup restores the latest valid branch state and ignores invalid entries",
-	persisted.activeTools.includes("mcp") &&
+	persisted.activeTools.includes("subagent") &&
 		persisted.activeTools.includes("handoff") &&
 		persisted.activeTools.includes(LOAD_TOOLS_NAME),
 	persisted.activeTools.join(","),
 );
 persisted.branch = [
-	stateMcp,
+	stateSubagent,
 	{
 		type: "custom",
 		customType: TOOL_LOADER_STATE_ENTRY_TYPE,
@@ -414,7 +415,7 @@ persisted.branch = [
 emit(persisted, "session_tree");
 assert(
 	"session tree restore follows the selected branch instead of leaked history",
-	persisted.activeTools.includes("mcp") &&
+	persisted.activeTools.includes("subagent") &&
 		!persisted.activeTools.includes("handoff") &&
 		persisted.activeTools.includes(LOAD_TOOLS_NAME),
 	persisted.activeTools.join(","),
@@ -432,11 +433,11 @@ emit(persisted, "session_shutdown");
 const replacement = createHarness();
 emit(replacement, "session_start");
 await replacement.tools.get(LOAD_TOOLS_NAME).execute("replacement-1", { capability: "handoff" });
-await replacement.tools.get(LOAD_TOOLS_NAME).execute("replacement-2", { capability: "mcp" });
+await replacement.tools.get(LOAD_TOOLS_NAME).execute("replacement-2", { capability: "subagent" });
 emit(replacement, "session_start");
 assert(
 	"a resumed session restores additive optional roots while keeping the loader active",
-	["mcp", "handoff"].every((name) => replacement.activeTools.includes(name)) &&
+	["subagent", "handoff"].every((name) => replacement.activeTools.includes(name)) &&
 		replacement.activeTools.filter((name) => name === LOAD_TOOLS_NAME).length === 1 &&
 		DEFAULT_TOOLS.every((name) => replacement.activeTools.includes(name)),
 	replacement.activeTools.join(","),
@@ -451,10 +452,50 @@ assert(
 );
 emit(replacement, "session_shutdown");
 
-const directReset = createHarness([], ["read", "mcp", "subagent_status", "load_tools"]);
+const directReset = createHarness([], ["read", "subagent", "subagent_status", "load_tools"]);
 resetOptionalTools(directReset.pi);
 assert(
 	"reset removes only optional roots",
 	directReset.activeTools.join(",") === "read,subagent_status,load_tools",
 	directReset.activeTools.join(","),
 );
+
+const nativeMcpTools = [
+	"codemode",
+	"tool_search",
+	"mcp__sentry__search",
+	"list_mcp_resources",
+	"list_mcp_resource_templates",
+	"read_mcp_resource",
+];
+const nativeMcp = createHarness(CAPABILITIES, [
+	...DEFAULT_TOOLS,
+	...nativeMcpTools,
+	...CAPABILITIES,
+]);
+emit(nativeMcp, "session_start");
+emit(nativeMcp, "before_agent_start");
+assert(
+	"the optional loader leaves native MCP tools active and does not advertise an adapter capability",
+	nativeMcpTools.every((name) => nativeMcp.activeTools.includes(name)) &&
+		!JSON.stringify(nativeMcp.tools.get(LOAD_TOOLS_NAME).parameters).includes('"mcp"'),
+	nativeMcp.activeTools.join(","),
+);
+nativeMcp.branch = [
+	{
+		type: "custom",
+		customType: TOOL_LOADER_STATE_ENTRY_TYPE,
+		data: { version: TOOL_LOADER_STATE_VERSION, loaded: ["mcp", "memory"] },
+	},
+];
+emit(nativeMcp, "session_tree");
+assert(
+	"older session state ignores the retired MCP capability without losing other loaded roots",
+	JSON.stringify(
+		latestLoadedCapabilities({ sessionManager: { getBranch: () => nativeMcp.branch } } as any),
+	) === JSON.stringify(["memory"]) &&
+		nativeMcp.activeTools.includes("memory") &&
+		nativeMcpTools.every((name) => nativeMcp.activeTools.includes(name)),
+	nativeMcp.activeTools.join(","),
+);
+emit(nativeMcp, "session_shutdown");

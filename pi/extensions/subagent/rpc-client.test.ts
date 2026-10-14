@@ -133,14 +133,9 @@ try {
 	const childArgs = JSON.parse(
 		await fs.promises.readFile(path.join(dir, "argv.json"), "utf8"),
 	) as string[];
-	const mcpConfigIndex = childArgs.indexOf("--mcp-config");
-	const isolatedMcpConfig =
-		mcpConfigIndex >= 0
-			? JSON.parse(await fs.promises.readFile(childArgs[mcpConfigIndex + 1]!, "utf8"))
-			: undefined;
 	check(
-		"parent-disabled MCP uses an isolated empty child config",
-		mcpConfigIndex >= 0 && Object.keys(isolatedMcpConfig?.mcpServers ?? {}).length === 0,
+		"parent-disabled MCP uses the native flag instead of an adapter config",
+		childArgs.includes("--no-mcp") && !childArgs.includes("--mcp-config"),
 		JSON.stringify(childArgs),
 	);
 	const grandchildPid = Number(

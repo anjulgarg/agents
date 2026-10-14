@@ -4,12 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createAgentsUiServices } from "../../src/cli/services.ts";
 import { applyPlan } from "../../src/install/index.ts";
 import type { OperationPlan } from "../../src/install/index.ts";
-import {
-	components,
-	localPiConfigFiles,
-	resolveProfile,
-	resolveSelection,
-} from "../../src/registry/index.ts";
+import { components, resolveProfile, resolveSelection } from "../../src/registry/index.ts";
 import { cleanupFixtures, fixtureHome, inventory, runAgents, sourceRoot } from "./helpers.ts";
 
 afterEach(cleanupFixtures);
@@ -161,15 +156,8 @@ describe("temporary-home CLI parity", () => {
 		}
 		const settings = JSON.parse(await readFile(join(home, ".pi/agent/settings.json"), "utf8"));
 		expect(settings.packages).toContain("npm:other@1");
-		if (localPiConfigFiles.mcp) {
-			expect(settings.packages).not.toContain("./packages/pi-mcp-adapter");
-			expect(
-				settings.packages.filter((entry: unknown) => entry === "npm:pi-mcp-adapter@2.15.0"),
-			).toHaveLength(1);
-		} else {
-			expect(settings.packages).toContain("./packages/pi-mcp-adapter");
-			expect(settings.packages).not.toContain("npm:pi-mcp-adapter@2.15.0");
-		}
+		expect(settings.packages).toContain("./packages/pi-mcp-adapter");
+		expect(settings.packages).not.toContain("npm:pi-mcp-adapter@2.15.0");
 		const after = jsonOutput((await runAgents(home, ["list", "--json"])).stdout);
 		expect(
 			after.components.every(({ status, managed }: any) => status === "installed" && managed),

@@ -17,7 +17,7 @@ import {
 export const LOAD_TOOLS_NAME = "load_tools" as const;
 export const LOAD_TOOLS_COMMAND = "tools:load" as const;
 
-export const CAPABILITIES = ["mcp", "subagent", "memory", "handoff"] as const;
+export const CAPABILITIES = ["subagent", "memory", "handoff"] as const;
 export type Capability = (typeof CAPABILITIES)[number];
 
 export const TOOL_LOADER_STATE_ENTRY_TYPE = "tool-loader-state" as const;
@@ -30,7 +30,6 @@ export interface ToolLoaderState {
 
 /** Stable generic routing from a capability to its registered root tool. */
 export const CAPABILITY_TO_TOOL = Object.freeze({
-	mcp: "mcp",
 	subagent: "subagent",
 	memory: "memory",
 	handoff: "handoff",
@@ -89,9 +88,13 @@ function parseToolLoaderState(data: unknown): Capability[] | undefined {
 	const loaded = data.loaded;
 	if (
 		!Array.isArray(loaded) ||
-		loaded.some((capability) => typeof capability !== "string" || !isCapability(capability))
+		loaded.some(
+			(capability) =>
+				typeof capability !== "string" || (!isCapability(capability) && capability !== "mcp"),
+		)
 	)
 		return undefined;
+	// Ignore the retired adapter capability in older sessions, preserving the other roots.
 	return CAPABILITIES.filter((capability) => loaded.includes(capability));
 }
 
@@ -315,7 +318,7 @@ export default function toolLoaderExtension(pi: ExtensionAPI): void {
 		name: LOAD_TOOLS_NAME,
 		label: "Load Tools",
 		description:
-			"Activate one or more optional capabilities for this session. Choose mcp, subagent, memory, or handoff when those capabilities are needed.",
+			"Activate one or more optional capabilities for this session. Choose subagent, memory, or handoff when those capabilities are needed.",
 		promptSnippet: "Activate optional capabilities only when needed",
 		parameters: LoadToolsParams,
 		renderShell: "self",

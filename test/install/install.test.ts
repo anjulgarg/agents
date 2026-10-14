@@ -14,7 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ComponentId } from "../../src/domain/contracts.ts";
 import { AgentsError, applyPlan, planInstall, planRemove } from "../../src/install/index.ts";
-import { localPiConfigFiles, resolveProfile } from "../../src/registry/index.ts";
+import { resolveProfile } from "../../src/registry/index.ts";
 
 const roots: string[] = [];
 const sourceRoot = resolve(".");
@@ -107,14 +107,8 @@ describe("transactional install", () => {
 		).toBe(true);
 		expect(local.prompts).toEqual(["+pi/prompts/orchestrate.md"]);
 		expect(local.themes).toEqual(["+pi/themes/foreman.json"]);
-		if (localPiConfigFiles.mcp) {
-			expect(
-				settings.packages.filter((entry: unknown) => entry === "npm:pi-mcp-adapter@2.15.0"),
-			).toHaveLength(1);
-			expect((await object(join(target, ".pi/agent/mcp.json"))).mcpServers.sentry.args).toContain(
-				"@sentry/mcp-server@0.37.0",
-			);
-		}
+		expect(settings.packages).toHaveLength(1);
+		expect(await exists(join(target, ".pi/agent/mcp.json"))).toBe(false);
 		const second = await planInstall(
 			{ home: target, sourceRoot, now: () => new Date("2030-01-01") },
 			ids,
@@ -173,6 +167,45 @@ describe("transactional install", () => {
 		expect(settings.packages).toEqual(["npm:other@1"]);
 		expect(receipt.components["pi-config:settings"]).toBeUndefined();
 		expect(receipt.components["skill:foreman-plan"]).toBeDefined();
+	});
+
+	it("retires old MCP receipt entries without managing user servers or packages", async () => {
+		const target = await home();
+		const agentDir = join(target, ".pi/agent");
+		await mkdir(agentDir, { recursive: true });
+		await mkdir(join(target, ".agents"), { recursive: true });
+		const packages = [
+			"npm:other@1",
+			"npm:pi-mcp-adapter@2.15.0",
+			{ source: "npm:pi-mcp-adapter@2.15.0", extensions: [] },
+		];
+		await writeFile(join(agentDir, "settings.json"), JSON.stringify({ packages }));
+		const mcpBefore = '{"mcpServers":{"sentry":{"command":"user-server"}},"custom":true}\n';
+		await writeFile(join(agentDir, "mcp.json"), mcpBefore);
+		await writeFile(
+			join(target, ".agents/anjulgarg-agents.json"),
+			JSON.stringify({
+				schemaVersion: 1,
+				source: { kind: "local", root: sourceRoot, revision: null },
+				components: Object.fromEntries(
+					["pi-package:mcp-adapter", "pi-config:mcp-sentry"].map((id) => [
+						id,
+						{ installedAt: "2026-01-01T00:00:00Z", sourceDigest: "retired", outputs: [] },
+					]),
+				),
+			}),
+		);
+
+		await applyPlan(
+			{ home: target, sourceRoot },
+			await planInstall({ home: target, sourceRoot, now: fixed }, ["pi-extension:todo"]),
+		);
+
+		const settings = await object(join(agentDir, "settings.json"));
+		expect(settings.packages.slice(0, packages.length)).toEqual(packages);
+		expect(await text(join(agentDir, "mcp.json"))).toBe(mcpBefore);
+		const receipt = await object(join(target, ".agents/anjulgarg-agents.json"));
+		expect(Object.keys(receipt.components)).toEqual(["pi-extension:todo"]);
 	});
 
 	it("migrates the context guard package filter without changing its component identity", async () => {
@@ -258,50 +291,49 @@ describe("transactional install", () => {
 		expect(await text(join(agentDir, "models-store.json"))).toBe("runtime-model-cache\n");
 	});
 
-	it.skipIf(!localPiConfigFiles.mcp)(
-		"preserves unknown JSON, hooks, blocks, skills, and files",
-		async () => {
-			const target = await home();
-			await mkdir(join(target, ".pi/agent"), { recursive: true });
-			await writeFile(
-				join(target, ".pi/agent/settings.json"),
-				JSON.stringify({ custom: { tokenRef: "env:X" }, packages: ["npm:other@1"] }),
-			);
-			await writeFile(
-				join(target, ".pi/agent/mcp.json"),
-				JSON.stringify({ mcpServers: { private: { command: "private" } } }),
-			);
-			await mkdir(join(target, ".cursor"), { recursive: true });
-			await writeFile(
-				join(target, ".cursor/hooks.json"),
-				JSON.stringify({ version: 9, hooks: { preToolUse: [{ command: "keep" }] } }),
-			);
-			await mkdir(join(target, ".agents/skills/foreman-planivate"), { recursive: true });
-			await writeFile(join(target, ".agents/skills/foreman-planivate/SKILL.md"), "private");
-			await mkdir(join(target, ".codex"), { recursive: true });
-			await writeFile(join(target, ".codex/AGENTS.md"), "local preface\n");
-			const ids: ComponentId[] = ["pi-config:mcp-sentry"];
-			await applyPlan(
-				{ home: target, sourceRoot },
-				await planInstall({ home: target, sourceRoot, now: fixed }, ids),
-			);
-			await applyPlan(
-				{ home: target, sourceRoot },
-				await planRemove({ home: target, sourceRoot }, ids),
-			);
-			expect((await object(join(target, ".pi/agent/settings.json"))).packages).toEqual([
-				"npm:other@1",
-			]);
-			expect((await object(join(target, ".pi/agent/mcp.json"))).mcpServers.private.command).toBe(
-				"private",
-			);
-			const hooks = await object(join(target, ".cursor/hooks.json"));
-			expect(hooks.version).toBe(9);
-			expect(hooks.hooks.preToolUse).toEqual([{ command: "keep" }]);
-			expect(await text(join(target, ".codex/AGENTS.md"))).toBe("local preface\n");
-			expect(await text(join(target, ".agents/skills/foreman-planivate/SKILL.md"))).toBe("private");
-		},
-	);
+	it("preserves user-owned MCP, unknown JSON, hooks, blocks, skills, and files", async () => {
+		const target = await home();
+		await mkdir(join(target, ".pi/agent"), { recursive: true });
+		await writeFile(
+			join(target, ".pi/agent/settings.json"),
+			JSON.stringify({ custom: { tokenRef: "env:X" }, packages: ["npm:other@1"] }),
+		);
+		await writeFile(
+			join(target, ".pi/agent/mcp.json"),
+			JSON.stringify({ mcpServers: { private: { command: "private" } } }),
+		);
+		const mcpBefore = await text(join(target, ".pi/agent/mcp.json"));
+		await mkdir(join(target, ".cursor"), { recursive: true });
+		await writeFile(
+			join(target, ".cursor/hooks.json"),
+			JSON.stringify({ version: 9, hooks: { preToolUse: [{ command: "keep" }] } }),
+		);
+		await mkdir(join(target, ".agents/skills/foreman-planivate"), { recursive: true });
+		await writeFile(join(target, ".agents/skills/foreman-planivate/SKILL.md"), "private");
+		await mkdir(join(target, ".codex"), { recursive: true });
+		await writeFile(join(target, ".codex/AGENTS.md"), "local preface\n");
+		const ids: ComponentId[] = ["pi-extension:todo"];
+		await applyPlan(
+			{ home: target, sourceRoot },
+			await planInstall({ home: target, sourceRoot, now: fixed }, ids),
+		);
+		await applyPlan(
+			{ home: target, sourceRoot },
+			await planRemove({ home: target, sourceRoot }, ids),
+		);
+		expect((await object(join(target, ".pi/agent/settings.json"))).packages).toEqual([
+			"npm:other@1",
+		]);
+		expect((await object(join(target, ".pi/agent/mcp.json"))).mcpServers.private.command).toBe(
+			"private",
+		);
+		expect(await text(join(target, ".pi/agent/mcp.json"))).toBe(mcpBefore);
+		const hooks = await object(join(target, ".cursor/hooks.json"));
+		expect(hooks.version).toBe(9);
+		expect(hooks.hooks.preToolUse).toEqual([{ command: "keep" }]);
+		expect(await text(join(target, ".codex/AGENTS.md"))).toBe("local preface\n");
+		expect(await text(join(target, ".agents/skills/foreman-planivate/SKILL.md"))).toBe("private");
+	});
 
 	// T3: every transaction phase restores managed paths, with fatal recovery evidence.
 	it.each(["after-lock", "after-stage", "after-backup", "during-commit", "after-receipt"] as const)(
@@ -401,15 +433,8 @@ describe("transactional install", () => {
 		}
 		const settings = await object(join(target, ".pi/agent/settings.json"));
 		expect(settings.packages).toContain("npm:other@1");
-		if (localPiConfigFiles.mcp) {
-			expect(settings.packages).not.toContain("./packages/pi-mcp-adapter");
-			expect(
-				settings.packages.filter((entry: unknown) => entry === "npm:pi-mcp-adapter@2.15.0"),
-			).toHaveLength(1);
-		} else {
-			expect(settings.packages).toContain("./packages/pi-mcp-adapter");
-			expect(settings.packages).not.toContain("npm:pi-mcp-adapter@2.15.0");
-		}
+		expect(settings.packages).toContain("./packages/pi-mcp-adapter");
+		expect(settings.packages).not.toContain("npm:pi-mcp-adapter@2.15.0");
 		expect(await text(join(target, ".agents/skills/local-only/SKILL.md"))).toBe("local");
 	});
 

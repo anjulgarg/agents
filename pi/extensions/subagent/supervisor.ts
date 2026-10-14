@@ -841,7 +841,15 @@ export class Supervisor {
 				model: spec.model,
 				thinking: spec.thinking,
 				tools: childTools,
-				disableMcp: !childTools.includes("mcp"),
+				disableMcp: !childTools.some(
+					(tool) =>
+						tool === "codemode" ||
+						tool === "tool_search" ||
+						tool.startsWith("mcp__") ||
+						["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"].includes(
+							tool,
+						),
+				),
 				systemPromptFile: spec.systemPromptFile,
 				projectTrusted: spec.projectTrusted ?? false,
 				persistentSession: spec.persistentSession,

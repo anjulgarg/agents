@@ -10,7 +10,6 @@ A fresh session provides the normal coding surface: file inspection and editing,
 search, LSP navigation, questions, background jobs, todos, checkpoints, and web search. It also
 provides `load_tools`, which can activate these generic optional capabilities:
 
-- `mcp`
 - `subagent`
 - `memory`
 - `handoff`
@@ -18,7 +17,7 @@ provides `load_tools`, which can activate these generic optional capabilities:
 The model can call `load_tools` when work requires one of them. It accepts either one legacy `capability` value or a `capabilities` array to load several capabilities atomically. Operators can load one or several directly:
 
 ```text
-/tools:load mcp subagent
+/tools:load subagent memory
 ```
 
 Loading is additive and idempotent. A loaded capability stays active for the rest of the session;
@@ -27,8 +26,10 @@ usage, and a capability whose root tool is not installed reports `unavailable` w
 active tools. Consecutive loader calls use the same compact soft-group tree as other grouped tools;
 successful collapsed receipts stay hidden until details are expanded.
 
-MCP configuration and connections remain adapter-managed and lazy. Loading the generic `mcp`
-capability does not connect to a server, expose configuration, or perform an external call.
+MCP uses Pi's built-in support, not `load_tools` or an external adapter. Configure servers in
+`~/.pi/agent/mcp.json` or a trusted project's `.pi/mcp.json`, and manage them with `/mcp` or
+`pi mcp`. Pi connects enabled servers in the background and controls their tool exposure through
+`codemode`, `tool_search`, or direct tools. The loader leaves these native tools unchanged.
 
 ## Cache-stable parent context
 
@@ -44,8 +45,8 @@ tools are monotonic within a branch, but inactive calls remain runtime-guarded a
 their current state is not valid.
 
 Native deferred tool loading can preserve a prefix only when prompt metadata is unchanged. Fallback providers
-may invalidate or rebuild cache when schemas are added. Prompt metadata supplied by an external MCP adapter is
-adapter-owned and outside this guarantee. Subagent child initial prompts and isolated utility completions use
+may invalidate or rebuild cache when schemas are added. Native MCP prompt metadata and tool exposure
+are Pi-owned and outside this guarantee. Subagent child initial prompts and isolated utility completions use
 separate provider requests and are outside the parent invariant.
 
 ## Context overflow guard

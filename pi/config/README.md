@@ -1,5 +1,7 @@
 # Local Pi configuration
 
-This directory contains optional Pi-specific configuration. `mcp.json` and `models.json` are machine- and account-specific, while `models-store.json` is Pi runtime cache state. They remain local and are ignored by Git and npm packaging. Pi settings remain user-owned: installation never supplies an `enabledModels` scope and preserves any scope the user configures globally.
+This directory contains optional Pi-specific configuration. Personal `models.json` and the runtime cache `models-store.json` remain local and are ignored by Git and npm packaging. Pi settings remain user-owned: installation never supplies an `enabledModels` scope and preserves any scope the user configures globally.
+
+MCP is configured directly in `~/.pi/agent/mcp.json` or a trusted project's `.pi/mcp.json` using Pi's built-in support. This repository does not install an MCP adapter or manage MCP server configuration. The historical `mcp.json` filename remains ignored to prevent accidentally publishing old personal configuration.
 
 The tracked `keybindings.json` file contains the public keyboard bindings used by the Pi resources.

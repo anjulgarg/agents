@@ -6,7 +6,6 @@ import type { ComponentDefinition, ComponentId } from "../../src/domain/contract
 import {
 	components,
 	createResolver,
-	localPiConfigFiles,
 	profiles,
 	RegistryError,
 	resolveProfile,
@@ -82,7 +81,7 @@ async function errorCode(action: () => Promise<unknown>): Promise<string | undef
 describe("component registry", () => {
 	it("contains the exact approved inventory and valid source resources", async () => {
 		await expect(validateRegistry(components, process.cwd())).resolves.toBeUndefined();
-		expect(components.length).toBe(3 + 33 + 4 + (localPiConfigFiles.mcp ? 2 : 0));
+		expect(components.length).toBe(3 + 33 + 4);
 		expect(components.filter(({ category }) => category === "skill").map(({ id }) => id)).toEqual(
 			skillIds,
 		);
@@ -91,7 +90,6 @@ describe("component registry", () => {
 		).toEqual(extensionIds);
 		expect(components.slice(36).map(({ id }) => id)).toEqual([
 			"pi-config:keybindings",
-			...(localPiConfigFiles.mcp ? ["pi-package:mcp-adapter", "pi-config:mcp-sentry"] : []),
 			"pi-theme:foreman",
 			"pi-prompt:orchestrate",
 			"instructions:shared",
@@ -121,11 +119,14 @@ describe("component registry", () => {
 			"pi-extension:plan-mode",
 			"skill:foreman-plan",
 		]);
-		if (localPiConfigFiles.mcp) {
-			expect(resolveSelection(["pi-config:mcp-sentry"])).toEqual([
-				"pi-config:mcp-sentry",
-				"pi-package:mcp-adapter",
-			]);
+	});
+
+	it("leaves MCP installation and server configuration to Pi", () => {
+		expect(JSON.stringify(components)).not.toMatch(/(?:mcp-adapter|mcp-sentry|mcp\.json)/);
+		for (const id of ["pi-package:mcp-adapter", "pi-config:mcp-sentry"] as const) {
+			expect(() => resolveSelection([id])).toThrowError(
+				expect.objectContaining({ code: "unknown-component" }),
+			);
 		}
 	});
 
