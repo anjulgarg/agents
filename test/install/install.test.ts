@@ -99,7 +99,7 @@ describe("transactional install", () => {
 			(entry: any) => typeof entry === "object" && entry.source === sourceRoot,
 		);
 		expect(local.skills).toEqual([]);
-		expect(local.extensions).toHaveLength(33);
+		expect(local.extensions).toHaveLength(29);
 		expect(
 			local.extensions.every(
 				(path: string) => path.startsWith("+pi/extensions/") && !path.includes("test"),
@@ -208,12 +208,10 @@ describe("transactional install", () => {
 		expect(Object.keys(receipt.components)).toEqual(["pi-extension:todo"]);
 	});
 
-	it("migrates the context guard package filter without changing its component identity", async () => {
+	it("retires the compaction extensions from the receipt and package filters", async () => {
 		const target = await home();
 		const agentDir = join(target, ".pi/agent");
-		const legacyExtension = join(agentDir, "extensions/proactive-compaction.ts");
-		await mkdir(dirname(legacyExtension), { recursive: true });
-		await cp(join(sourceRoot, "pi/extensions/context-overflow-guard.ts"), legacyExtension);
+		await mkdir(agentDir, { recursive: true });
 		await writeFile(
 			join(agentDir, "settings.json"),
 			JSON.stringify({
@@ -221,7 +219,11 @@ describe("transactional install", () => {
 					"npm:other@1",
 					{
 						source: sourceRoot,
-						extensions: ["+pi/extensions/proactive-compaction.ts"],
+						extensions: [
+							"+pi/extensions/compaction-model.ts",
+							"+pi/extensions/context-overflow-guard.ts",
+							"+pi/extensions/todo.ts",
+						],
 						skills: [],
 						prompts: [],
 						themes: [],
@@ -235,32 +237,32 @@ describe("transactional install", () => {
 			JSON.stringify({
 				schemaVersion: 1,
 				source: { kind: "local", root: sourceRoot, revision: null },
-				components: {
-					"pi-extension:proactive-compaction": {
-						installedAt: "2026-01-01T00:00:00Z",
-						sourceDigest: "legacy-name",
-						outputs: [],
-					},
-				},
+				components: Object.fromEntries(
+					[
+						"pi-extension:compaction-model",
+						"pi-extension:proactive-compaction",
+						"pi-extension:todo",
+					].map((id) => [
+						id,
+						{ installedAt: "2026-01-01T00:00:00Z", sourceDigest: "retired", outputs: [] },
+					]),
+				),
 			}),
 		);
 
 		await applyPlan(
 			{ home: target, sourceRoot },
-			await planInstall({ home: target, sourceRoot, now: fixed }, [
-				"pi-extension:proactive-compaction",
-			]),
+			await planInstall({ home: target, sourceRoot, now: fixed }, ["pi-extension:todo"]),
 		);
 
 		const settings = await object(join(agentDir, "settings.json"));
 		const local = settings.packages.find(
 			(entry: any) => typeof entry === "object" && entry.source === sourceRoot,
 		);
-		expect(local.extensions).toEqual(["+pi/extensions/context-overflow-guard.ts"]);
+		expect(local.extensions).toEqual(["+pi/extensions/todo.ts"]);
 		expect(settings.packages).toContain("npm:other@1");
-		expect(await exists(legacyExtension)).toBe(false);
 		const receipt = await object(join(target, ".agents/anjulgarg-agents.json"));
-		expect(receipt.components["pi-extension:proactive-compaction"]).toBeDefined();
+		expect(Object.keys(receipt.components)).toEqual(["pi-extension:todo"]);
 	});
 
 	it("preserves user-owned model scope and runtime model files", async () => {

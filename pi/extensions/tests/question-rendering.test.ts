@@ -125,7 +125,7 @@ assert(
 	JSON.stringify({ customOptions, inlineResult }),
 );
 const removeControlSequences = (line: string): string =>
-	line.replaceAll("\x1b_pi:c\x07", "").replace(/\x1b\[[0-9;]*m/g, "");
+	line.replace(/\x1b_pi:[^\x07]*\x07/g, "").replace(/\x1b\[[0-9;]*m/g, "");
 const plainCustomInputLines = customInputLines.map(removeControlSequences);
 const plainExpandedInputLines = expandedCustomInputLines.map(removeControlSequences);
 assert(

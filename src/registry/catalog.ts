@@ -19,16 +19,13 @@ const extensions = [
 	["changes", "changes.ts"],
 	["codex-usage", "codex-usage.ts"],
 	["codex-web-search", "codex-web-search.ts"],
-	["compaction-model", "compaction-model.ts"],
 	["context", "context.ts"],
-	["proactive-compaction", "context-overflow-guard.ts"],
 	["conversation-separator", "conversation-separator.ts"],
 	["escape-unsend", "escape-unsend.ts"],
 	["find", "find/index.ts"],
 	["foreman-theme", "foreman-theme.ts"],
 	["git-checkpoint", "git-checkpoint.ts"],
 	["handoff", "handoff.ts"],
-	["hide-thinking-history", "hide-thinking-history.ts"],
 	["jobs", "jobs/index.ts"],
 	["lsp", "lsp/index.ts"],
 	["memory", "memory/index.ts"],
@@ -43,7 +40,6 @@ const extensions = [
 	["subagent", "subagent/index.ts"],
 	["todo", "todo.ts"],
 	["token-speed", "token-speed.ts"],
-	["tool-loader", "tool-loader.ts"],
 	["utility-model", "utility-model.ts"],
 	["worktree", "worktree.ts"],
 ] as const;
@@ -91,7 +87,6 @@ function extensionDependencies(slug: string): ComponentId[] {
  */
 function extensionLegacyPaths(slug: string, entrypoint: string): string[] {
 	const paths = [`.pi/agent/extensions/${entrypoint}`];
-	if (slug === "proactive-compaction") paths.push(".pi/agent/extensions/proactive-compaction.ts");
 	if (slug === "foreman-theme") paths.push(".pi/agent/extensions/claude-code-ui.ts");
 	if (slug === "subagent")
 		paths.push(".pi/agent/teams/product.json", ".pi/agent/extensions/team/index.ts");
@@ -100,10 +95,6 @@ function extensionLegacyPaths(slug: string, entrypoint: string): string[] {
 
 /** Display metadata for extensions whose slug does not read well as a title. */
 const extensionMetadata: Partial<Record<string, { label: string; description: string }>> = {
-	"proactive-compaction": {
-		label: "Context Overflow Guard",
-		description: "Protects active tool loops from context overflow while Pi owns compaction.",
-	},
 	// Shares its name with pi-theme:foreman, so the label calls out that this is the UI extension.
 	"foreman-theme": {
 		label: "Foreman UI",
@@ -144,7 +135,7 @@ const otherComponents: ComponentDefinition[] = [
 			{
 				strategy: "owned-json",
 				destination: ".pi/agent/keybindings.json",
-				pointers: ["/tui.editor.cursorLineEnd", "/tui.input.newLine", "/app.thinking.cycle"],
+				pointers: ["/tui.input.newLine", "/app.thinking.cycle"],
 			},
 		],
 		dependsOn: [],

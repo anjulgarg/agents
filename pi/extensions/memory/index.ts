@@ -52,6 +52,7 @@ import {
 	ScrollViewportState,
 	shouldRevealToolDetails,
 } from "../lib/tui/index.ts";
+import { ensureToolSearchActive } from "../lib/deferred-tools.ts";
 
 const MAX_SNAPSHOT_COUNT = 3;
 const MAX_EXPORT_CHARS = MAX_MEMORY_CHARS * 2 + 300;
@@ -611,6 +612,7 @@ export function registerMemoryExtension(
 	pi.registerTool({
 		name: "memory",
 		label: "Memory",
+		exposure: "deferred",
 		renderShell: "self",
 		description:
 			"Queue durable guidance or stable facts in global or local project memory; global applies across repositories, while local is for project-specific decisions, conventions, or facts. Merging happens in the background. Do not save temporary task state, guesses, secrets, credentials, raw conversation, or information already captured by project instructions; sensitive-looking content is rejected before queueing.",
@@ -776,4 +778,6 @@ export function registerMemoryExtension(
 
 export default function memoryExtension(pi: ExtensionAPI): void {
 	registerMemoryExtension(pi);
+	pi.on("session_start", () => ensureToolSearchActive(pi));
+	pi.on("session_tree", () => ensureToolSearchActive(pi));
 }

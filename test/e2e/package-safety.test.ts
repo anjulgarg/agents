@@ -53,7 +53,7 @@ describe("package and repository safety", () => {
 			"dist/cli.js",
 			"pi/config/keybindings.json",
 			"pi/extensions/question.ts",
-			"pi/extensions/tool-loader.ts",
+			"pi/extensions/lib/deferred-tools.ts",
 			"pi/AGENTS.md",
 			"pi/prompts/orchestrate.md",
 			"skills/foreman-plan/SKILL.md",
@@ -87,7 +87,7 @@ describe("package and repository safety", () => {
 		expect(packed.unpackedSize).toBeLessThanOrEqual(2.5 * 1024 * 1024);
 	});
 
-	it("T6 installs the loader once and preserves unrelated Pi settings", async () => {
+	it("T6 installs each extension filter once and preserves unrelated Pi settings", async () => {
 		const { home } = await fixtureHome();
 		const settingsPath = join(home, ".pi/agent/settings.json");
 		await mkdir(join(home, ".pi/agent"), { recursive: true });
@@ -113,8 +113,8 @@ describe("package and repository safety", () => {
 			(entry): entry is { source: string; extensions?: string[] } =>
 				typeof entry === "object" && entry !== null && "source" in entry,
 		);
-		const loaderFilters = localPackages.flatMap((entry) =>
-			(entry.extensions ?? []).filter((filter) => filter === "+pi/extensions/tool-loader.ts"),
+		const subagentFilters = localPackages.flatMap((entry) =>
+			(entry.extensions ?? []).filter((filter) => filter === "+pi/extensions/subagent/index.ts"),
 		);
 		expect(settings.enabledModels).toEqual(["provider/model"]);
 		expect(settings.custom).toEqual({ keep: true });
@@ -126,7 +126,7 @@ describe("package and repository safety", () => {
 			"runtime-model-cache\n",
 		);
 		expect(localPackages).toHaveLength(1);
-		expect(loaderFilters).toEqual(["+pi/extensions/tool-loader.ts"]);
+		expect(subagentFilters).toEqual(["+pi/extensions/subagent/index.ts"]);
 	});
 
 	it("T7 remains npm-private, unpublished, and excludes live model calls", async () => {

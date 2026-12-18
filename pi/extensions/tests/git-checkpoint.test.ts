@@ -17,6 +17,15 @@ import { promisify } from "node:util";
 /** Resolve typebox the same way the global `pi` install does, then re-exec if needed. */
 function ensurePiModulePath(): void {
 	if (process.env.PI_CHECKPOINT_TEST_READY === "1") return;
+	// Inside this repository, pi and typebox resolve from the local install.
+	try {
+		import.meta.resolve("@earendil-works/pi-coding-agent");
+		import.meta.resolve("@earendil-works/pi-tui");
+		import.meta.resolve("typebox");
+		return;
+	} catch {
+		// Fall back to the global pi install below.
+	}
 
 	const candidates: string[] = [];
 	const which = spawnSync("which", ["pi"], { encoding: "utf8" });
@@ -73,6 +82,7 @@ ensurePiModulePath();
 
 const {
 	applyRestore,
+	captureTree,
 	CheckpointsView,
 	cleanupPlan,
 	default: gitCheckpoint,
@@ -444,6 +454,33 @@ async function testRestorePreservesStaging(): Promise<void> {
 	}
 }
 
+async function testSameSizeEditInIndexTimestampWindow(): Promise<void> {
+	const repo = track(makeRepo());
+	const file = join(repo, "a.txt");
+	fs.writeFileSync(file, "v1\n");
+	git(repo, ["add", "a.txt"]);
+	git(repo, ["commit", "-qm", "baseline"]);
+	const runner = makeRunner(repo);
+	const repoInfo = (await resolveRepo(runner))!;
+	const before = await captureTree(runner, repoInfo);
+
+	// Pin the index and the cached file to one past second, then make a same-size edit
+	// carrying that same mtime: only git's racy-entry check can tell the content changed.
+	const window = new Date(Math.floor(Date.now() / 1000) * 1000 - 5_000);
+	fs.utimesSync(file, window, window);
+	git(repo, ["update-index", "--refresh"]);
+	fs.utimesSync(join(repoInfo.gitDir, "index"), window, window);
+	fs.writeFileSync(file, "v2\n");
+	fs.utimesSync(file, window, window);
+
+	const after = await captureTree(runner, repoInfo);
+	assert(
+		"snapshot detects a same-size edit made in the index timestamp window",
+		after !== before,
+		`before=${before} after=${after}`,
+	);
+}
+
 async function testRestoreFailsClosed(): Promise<void> {
 	const { repo, runner, first } = await setupRestoreRepo();
 	const repoInfo = (await resolveRepo(runner))!;
@@ -600,6 +637,16 @@ class FakePi {
 	}
 }
 
+function testDisabledOnWindows(): void {
+	const pi = new FakePi();
+	gitCheckpoint(pi as never, "win32");
+	assert(
+		"checkpoints register nothing on Windows",
+		pi.hooks.size === 0 && pi.commands.size === 0 && pi.tools.size === 0,
+		`hooks=${[...pi.hooks.keys()]} commands=${[...pi.commands.keys()]} tools=${[...pi.tools.keys()]}`,
+	);
+}
+
 async function testExtensionWiring(): Promise<void> {
 	const repo = track(makeRepo());
 	fs.writeFileSync(join(repo, "a.txt"), "one\n");
@@ -715,10 +762,12 @@ try {
 	await testRestore();
 	await testRestorePreservesStaging();
 	await testRestoreFailsClosed();
+	await testSameSizeEditInIndexTimestampWindow();
 	await testBinaryRoundTrip();
 	await testIgnoredFilesUntouched();
 	await testLinkedWorktree();
 	await testEmptyPatchDetection();
+	testDisabledOnWindows();
 	await testExtensionWiring();
 	console.log("All git-checkpoint tests passed");
 } finally {

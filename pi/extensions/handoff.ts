@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { ensureToolSearchActive } from "./lib/deferred-tools.ts";
 import { Type } from "typebox";
 
 export const HANDOFF_COMMAND = "handoff";
@@ -18,6 +19,9 @@ interface PendingHandoff {
 
 export default function handoffExtension(pi: ExtensionAPI) {
 	let pending: PendingHandoff | undefined;
+
+	pi.on("session_start", () => ensureToolSearchActive(pi));
+	pi.on("session_tree", () => ensureToolSearchActive(pi));
 
 	pi.on("agent_settled", () => {
 		if (pending && !pending.prepared) {
@@ -84,6 +88,7 @@ export default function handoffExtension(pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "handoff",
 		label: "Handoff",
+		exposure: "deferred",
 		description: [
 			"Finalize the active /handoff command by returning its prepared work summary for submission in a new active Pi session.",
 			HANDOFF_PROMPT_GUIDELINES[0],

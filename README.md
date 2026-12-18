@@ -19,6 +19,7 @@ and standards, then extend the workflow with your own tools and integrations.
 
 - **Pi configuration** with extensions for planning, handoffs, subagents, worktrees,
   checkpoints, memory, jobs, LSP navigation, usage, and focused transcript workflows.
+  Git checkpoints are disabled on Windows; the extension loads but registers nothing there.
 - **Engineering skills** for planning, pull requests, deep code review, specialist review,
   harness-neutral worker orchestration, GitHub workflows, and estimation readiness.
 - **Prompts, themes, and instructions** that coordinate repeatable work across supported

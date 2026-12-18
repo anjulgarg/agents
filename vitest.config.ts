@@ -1,4 +1,10 @@
+import { realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import process from "node:process";
+
+// macOS exposes the temp directory through a symlink (/var -> /private/var). The installer and
+// session stores reject symlinked roots by design, so tests use the resolved path.
+process.env.TMPDIR = realpathSync(tmpdir());
 
 const DEFAULT_EXTENSION_TEST_CONCURRENCY = 4;
 

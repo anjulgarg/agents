@@ -221,7 +221,7 @@ const fixtureServer = path.join(
 // --- fake server process: shutdown ---
 
 {
-	const child = spawn("bun", [fixtureServer], {
+	const child = spawn(process.execPath, [fixtureServer], {
 		stdio: ["pipe", "pipe", "pipe"],
 		env: { ...process.env, FAKE_LSP_MODE: "normal" },
 	});

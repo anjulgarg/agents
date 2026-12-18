@@ -72,3 +72,29 @@ ensure `mcp` is enabled under Built-in extensions. Keep server definitions in Pi
 `~/.pi/agent/mcp.json` or trusted project `.pi/mcp.json`, translating any adapter-specific options
 first. Restart Pi and inspect `/mcp`. Remove obsolete local copies under `pi/config/` only after
 preserving the intended native server configuration.
+
+## Retired compaction extensions
+
+Pi owns compaction, so the stack no longer ships `pi-extension:compaction-model` or
+`pi-extension:proactive-compaction` (the context overflow guard). Later installs drop both IDs from
+the receipt and their filters from the local package entry in `~/.pi/agent/settings.json`.
+
+The installer does not delete user-owned files. If an old direct copy remains at
+`~/.pi/agent/extensions/proactive-compaction.ts` or `~/.pi/agent/extensions/context-overflow-guard.ts`,
+remove it by hand. The saved `/compaction-model` choice in `~/.pi/agent/state/compaction-model.json`
+is no longer read and can be deleted. Restart Pi afterwards.
+
+## Retired tool loader and thinking filter
+
+Pi 1.10 provides both features natively, so the stack no longer ships `pi-extension:tool-loader` or
+`pi-extension:hide-thinking-history`. Later installs drop both IDs from the receipt and their filters
+from the local package entry.
+
+- `load_tools` and `/tools:load` are gone. `subagent`, `memory`, and `handoff` now register with Pi's
+  `deferred` exposure, and the model loads them with Pi's built-in `tool_search`, which these
+  extensions activate at session start.
+- To keep thinking blocks out of the transcript, add `"hideThinkingBlock": true` to
+  `~/.pi/agent/settings.json`. `ctrl+t` still expands them when needed.
+
+The managed keybindings no longer set `tui.editor.cursorLineEnd`, because it matched Pi's default.
+An existing copy of that entry in `~/.pi/agent/keybindings.json` is harmless and can stay.

@@ -6,6 +6,7 @@ import { unbindSubagentControl } from "./control.ts";
 import { registerProviderRecovery } from "../lib/provider-recovery.ts";
 import { SubagentDashboard } from "./ui.ts";
 import { SUBAGENT_MANAGEMENT_TOOLS } from "./tools.ts";
+import { ensureToolSearchActive } from "../lib/deferred-tools.ts";
 import type { SubagentRuntime } from "./runtime.ts";
 
 export function registerSubagentLifecycle(pi: ExtensionAPI, runtime: SubagentRuntime): void {
@@ -118,9 +119,11 @@ export function registerSubagentLifecycle(pi: ExtensionAPI, runtime: SubagentRun
 					!SUBAGENT_MANAGEMENT_TOOLS.includes(name as (typeof SUBAGENT_MANAGEMENT_TOOLS)[number]),
 			);
 		const hasManagementState = sessions.length > 0 || runtime.hasActiveBranchRuns(ctx);
+		// The deferred root tool is loaded through tool_search; only management tools follow state.
 		pi.setActiveTools([
-			...new Set([...active, "subagent", ...(hasManagementState ? SUBAGENT_MANAGEMENT_TOOLS : [])]),
+			...new Set([...active, ...(hasManagementState ? SUBAGENT_MANAGEMENT_TOOLS : [])]),
 		]);
+		ensureToolSearchActive(pi);
 	});
 
 	pi.on("session_start", (_event, ctx) => {
@@ -134,7 +137,8 @@ export function registerSubagentLifecycle(pi: ExtensionAPI, runtime: SubagentRun
 					!SUBAGENT_MANAGEMENT_TOOLS.includes(name as (typeof SUBAGENT_MANAGEMENT_TOOLS)[number]),
 			);
 		pi.setActiveTools([
-			...new Set([...active, "subagent", ...(hasPersistedRuns ? SUBAGENT_MANAGEMENT_TOOLS : [])]),
+			...new Set([...active, ...(hasPersistedRuns ? SUBAGENT_MANAGEMENT_TOOLS : [])]),
 		]);
+		ensureToolSearchActive(pi);
 	});
 }

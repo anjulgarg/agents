@@ -67,7 +67,7 @@ Ephemeral children remain one-shot and non-resumable, but their final read-only 
 
 A persistent child cannot invoke subagent or subagent-management tools. Dependency outputs may still be supplied through `inputFrom` when spawning or resuming.
 
-Children inherit the parent's active tool allowlist. When that allowlist has no native MCP access (`codemode`, `tool_search`, MCP tools, or resource tools), the child uses Pi's `--no-mcp` flag instead of connecting configured servers. Native MCP tools remain available when inherited; no adapter-specific config or flag is used.
+Children inherit the parent's active tool allowlist. When that allowlist has no native MCP access (`codemode`, `tool_search`, MCP tools, or resource tools), the child uses Pi's `--no-mcp` flag instead of connecting configured servers. Native MCP tools remain available when inherited; no adapter-specific config or flag is used. Because the parent keeps `tool_search` active for its deferred tools, children usually inherit it and connect configured MCP servers.
 
 ## Progress checkpoints and timeouts
 

@@ -484,16 +484,23 @@ assert(
 );
 
 const failedToolCallId = "bash-failed-duration";
+// Pi reports a non-zero exit as an isError result; older versions threw instead.
 let failedMessage = "";
+let failedIsError = false;
 try {
-	await bashTool.execute?.(
+	const failedResult = (await bashTool.execute?.(
 		failedToolCallId,
 		{ command: "sleep 0.05; exit 3" },
 		undefined,
 		undefined,
 		{ cwd: process.cwd() },
-	);
+	)) as { content?: Array<{ type: string; text?: string }>; isError?: boolean } | undefined;
+	failedIsError = failedResult?.isError === true;
+	failedMessage = (failedResult?.content ?? [])
+		.map((part) => (part.type === "text" ? (part.text ?? "") : ""))
+		.join("\n");
 } catch (error) {
+	failedIsError = true;
 	failedMessage = error instanceof Error ? error.message : String(error);
 }
 const failedPatches = await emitResults("tool_result", {
@@ -527,10 +534,11 @@ const restoredFailure =
 		.join("\n") ?? "";
 assert(
 	"failed Bash duration is persisted beside its exit status",
-	failedMessage.includes("Command exited with code 3") &&
+	failedIsError &&
+		failedMessage.includes("Command exited with code 3") &&
 		typeof failedDetails?.durationMs === "number" &&
 		/\$ sleep 0\.05; exit 3 · exit 3 · \d+\.\ds/.test(restoredFailure),
-	JSON.stringify({ failedDetails, restoredFailure }),
+	JSON.stringify({ failedIsError, failedMessage, failedDetails, restoredFailure }),
 );
 
 const editTool = registered.find((candidate) => candidate.name === "edit")!;
