@@ -85,6 +85,10 @@ agents doctor
 The catalog covers `skill`, `pi-extension`, `pi-config`, `pi-package`, `pi-prompt`, `pi-theme`,
 and `instructions` resources. Dependencies are resolved automatically.
 
+Both `default` and `pi` install [shared instructions](pi/AGENTS.md) for Pi, Claude Code, Codex,
+Cursor, and OpenCode. They ask agents to lead with the answer, keep routine replies under
+100 words when practical, and verify their work before reporting back.
+
 ## Explore the stack
 
 - [Architecture and component catalog](docs/architecture.md)
