@@ -128,6 +128,11 @@ export async function captureTree(git: GitRunner, repo: RepoInfo): Promise<strin
 		if (fs.existsSync(realIndex)) {
 			// Copying preserves the stat cache, so unchanged files are not re-hashed.
 			fs.copyFileSync(realIndex, tempIndex);
+			// Git re-checks the content of entries modified no earlier than the index file
+			// ("racy git"). Keep the real index's mtime on the copy so a same-size edit made in
+			// the same timestamp window is still detected rather than trusted from the cache.
+			const { atime, mtime } = fs.statSync(realIndex);
+			fs.utimesSync(tempIndex, atime, mtime);
 		} else {
 			await must(git, ["read-tree", "--empty"], { env: { GIT_INDEX_FILE: tempIndex } });
 		}
@@ -473,7 +478,19 @@ export class CheckpointsView implements Component {
 	invalidate(): void {}
 }
 
-export default function gitCheckpoint(pi: ExtensionAPI): void {
+/** Snapshots run git through `env` with a temp index, which Windows cannot do. */
+export function isCheckpointPlatformSupported(
+	platform: NodeJS.Platform = process.platform,
+): boolean {
+	return platform !== "win32";
+}
+
+export default function gitCheckpoint(
+	pi: ExtensionAPI,
+	platform: NodeJS.Platform = process.platform,
+): void {
+	// Disabled on Windows: no hooks, command, or tool are registered.
+	if (!isCheckpointPlatformSupported(platform)) return;
 	const repoCache = new Map<string, RepoInfo | null>();
 	const lastByWorktree = new Map<
 		string,

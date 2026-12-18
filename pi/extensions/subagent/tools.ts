@@ -503,6 +503,7 @@ export function registerSubagentTools(
 	pi.registerTool({
 		name: "subagent",
 		label: "Subagent",
+		exposure: "deferred",
 		renderShell: "self",
 		description: [
 			"Spawn one or more full Pi coding subagents with isolated context windows.",

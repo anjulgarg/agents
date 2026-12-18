@@ -27,6 +27,15 @@ import { fileURLToPath } from "node:url";
  */
 function ensurePiModulePath(): void {
 	if (process.env.PI_DASHBOARD_TEST_READY === "1") return;
+	// Inside this repository, pi and typebox resolve from the local install.
+	try {
+		import.meta.resolve("@earendil-works/pi-coding-agent");
+		import.meta.resolve("@earendil-works/pi-tui");
+		import.meta.resolve("typebox");
+		return;
+	} catch {
+		// Fall back to the global pi install below.
+	}
 	const candidates: string[] = [];
 	const require = createRequire(import.meta.url);
 	try {

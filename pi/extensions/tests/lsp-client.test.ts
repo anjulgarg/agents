@@ -36,7 +36,7 @@ async function withFakeClient(
 ): Promise<void> {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "lsp-client-"));
 	fs.writeFileSync(path.join(root, "sample.ts"), "const foo = 1;\n");
-	const child = spawn("bun", [fixtureServer], {
+	const child = spawn(process.execPath, [fixtureServer], {
 		stdio: ["pipe", "pipe", "pipe"],
 		env: { ...process.env, ...env },
 	});

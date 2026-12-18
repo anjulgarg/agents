@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 
 import {
@@ -196,7 +196,9 @@ export function worktreeCompletions(
 		? fuzzyFilter(
 				worktrees,
 				prefix,
-				(worktree) => `${worktreeTitle(worktree)} ${worktree.path} ${shortenPath(worktree.path)}`,
+				// Match the branch and the worktree's own folder: shared parent directories would
+				// otherwise let a fuzzy query match every worktree.
+				(worktree) => `${worktreeTitle(worktree)} ${basename(worktree.path)}`,
 			)
 		: worktrees;
 	if (filtered.length === 0) return null;

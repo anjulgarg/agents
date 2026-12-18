@@ -35,7 +35,7 @@ async function withFakeClient(
 ): Promise<void> {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "lsp-life-"));
 	fs.writeFileSync(path.join(root, "sample.ts"), "const foo = 1;\n");
-	const child = spawn("bun", [fixtureServer], {
+	const child = spawn(process.execPath, [fixtureServer], {
 		stdio: ["pipe", "pipe", "pipe"],
 		env: { ...process.env, ...env },
 	});
@@ -166,11 +166,13 @@ await withFakeClient({ FAKE_LSP_MODE: "normal" }, async (client, root, child) =>
 	const manager = new LspManager();
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "lsp-hang-"));
 	fs.writeFileSync(path.join(root, "tsconfig.json"), "{}");
-	// Point PATH at a hanging fake by wrapping bun script as typescript-language-server name
+	// Point PATH at a hanging fake by wrapping the fixture script as typescript-language-server name
 	const bin = path.join(root, "bin");
 	fs.mkdirSync(bin);
 	const wrapper = path.join(bin, "typescript-language-server");
-	fs.writeFileSync(wrapper, `#!/bin/sh\nexec bun "${fixtureServer}"\n`, { mode: 0o755 });
+	fs.writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${fixtureServer}"\n`, {
+		mode: 0o755,
+	});
 	const prevPath = process.env.PATH;
 	process.env.PATH = `${bin}${path.delimiter}${prevPath ?? ""}`;
 	process.env.FAKE_LSP_MODE = "slow-init";
@@ -205,7 +207,7 @@ await withFakeClient({ FAKE_LSP_MODE: "normal" }, async (client, root, child) =>
 	fs.mkdirSync(bin);
 	fs.writeFileSync(
 		path.join(bin, "typescript-language-server"),
-		`#!/bin/sh\nexec bun "${fixtureServer}"\n`,
+		`#!/bin/sh\nexec "${process.execPath}" "${fixtureServer}"\n`,
 		{ mode: 0o755 },
 	);
 	const prevPath = process.env.PATH;

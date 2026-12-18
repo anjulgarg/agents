@@ -7,29 +7,22 @@ removing capabilities.
 ## Tool availability
 
 A fresh session provides the normal coding surface: file inspection and editing, shell commands,
-search, LSP navigation, questions, background jobs, todos, checkpoints, and web search. It also
-provides `load_tools`, which can activate these generic optional capabilities:
+search, LSP navigation, questions, background jobs, todos, checkpoints, and web search. Three larger
+tools register with Pi's `deferred` exposure, so they are not declared to the model until needed:
 
 - `subagent`
 - `memory`
 - `handoff`
 
-The model can call `load_tools` when work requires one of them. It accepts either one legacy `capability` value or a `capabilities` array to load several capabilities atomically. Operators can load one or several directly:
+The model finds and loads them with Pi's built-in `tool_search` tool. Pi registers `tool_search`
+inactive, so these extensions activate it at session start, the same way Pi's MCP extension does for
+deferred MCP tools. Tools loaded by `tool_search` are recorded in the session and stay declared on
+that branch; a new session returns to the smaller default surface. Subagent children do not activate
+`tool_search` themselves and never receive `subagent` or `handoff`.
 
-```text
-/tools:load subagent memory
-```
-
-Loading is additive and idempotent. A loaded capability stays active for the rest of the session;
-a new or replacement session returns to the smaller default surface. Invalid command input prints
-usage, and a capability whose root tool is not installed reports `unavailable` without changing the
-active tools. Consecutive loader calls use the same compact soft-group tree as other grouped tools;
-successful collapsed receipts stay hidden until details are expanded.
-
-MCP uses Pi's built-in support, not `load_tools` or an external adapter. Configure servers in
-`~/.pi/agent/mcp.json` or a trusted project's `.pi/mcp.json`, and manage them with `/mcp` or
-`pi mcp`. Pi connects enabled servers in the background and controls their tool exposure through
-`codemode`, `tool_search`, or direct tools. The loader leaves these native tools unchanged.
+MCP uses Pi's built-in support. Configure servers in `~/.pi/agent/mcp.json` or a trusted project's
+`.pi/mcp.json`, and manage them with `/mcp` or `pi mcp`. Pi connects enabled servers in the background
+and controls their tool exposure through `codemode`, `tool_search`, or direct tools.
 
 ## Cache-stable parent context
 
@@ -39,29 +32,20 @@ snapshot supersedes older snapshots, while older entries remain in the branch so
 remain reusable for providers that support prefix caching. This is a cache-stability design, not a claim
 that every provider will cache the prefix.
 
-Optional capability state is branch-local. Resume, reload, and fork restore the latest valid state visible on
-the selected branch; a new or empty branch remains lazy until `load_tools` is called. Parent management
-tools are monotonic within a branch, but inactive calls remain runtime-guarded and are rejected when
-their current state is not valid.
+Deferred tool loading is branch-local and owned by Pi. Parent subagent management tools are monotonic
+within a branch, but inactive calls remain runtime-guarded and are rejected when their current state is
+not valid.
 
 Native deferred tool loading can preserve a prefix only when prompt metadata is unchanged. Fallback providers
 may invalidate or rebuild cache when schemas are added. Native MCP prompt metadata and tool exposure
 are Pi-owned and outside this guarantee. Subagent child initial prompts and isolated utility completions use
 separate provider requests and are outside the parent invariant.
 
-## Context overflow guard
+## Compaction
 
-Pi remains the sole owner of conversation compaction. The context-overflow-guard extension does not call
-`ctx.compact()` or maintain a second compaction threshold. During an active tool loop, it only guards an
-outgoing request when context is near capacity and Pi has no legal cut point, or when provider usage already
-exceeds the model window. The guard temporarily limits tool-result text sent to the model to 48,000 characters,
-preserving newer output first. Stored session results remain unchanged, and the guard clears when the agent
-settles or Pi compacts. The installer retains the historical component ID
-`pi-extension:proactive-compaction` as a compatibility alias while migrating package filters and direct legacy
-copies to `pi/extensions/context-overflow-guard.ts`.
-
-For more native headroom, users can configure Pi directly. Settings remain user-owned and are not installed by
-the stack:
+Pi owns conversation compaction. The stack ships no compaction extension, model override, or overflow
+guard. For more native headroom, users can configure Pi directly. Settings remain user-owned and are not
+installed by the stack:
 
 ```json
 {

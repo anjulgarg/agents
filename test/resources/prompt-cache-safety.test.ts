@@ -59,7 +59,6 @@ const STATIC_PROMPT_TOOL_NAMES = new Set([
 	"todo",
 	"question",
 	"checkpoint",
-	"load_tools",
 	"lsp",
 	"worktree_cleanup",
 ]);

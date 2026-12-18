@@ -13,6 +13,15 @@ import { fileURLToPath } from "node:url";
 /** Resolve pi/typebox the same way the global `pi` install does, then re-exec if needed. */
 function ensurePiModulePath(): void {
 	if (process.env.PI_SUBAGENT_TEST_READY === "1") return;
+	// Inside this repository, pi and typebox resolve from the local install.
+	try {
+		import.meta.resolve("@earendil-works/pi-coding-agent");
+		import.meta.resolve("@earendil-works/pi-tui");
+		import.meta.resolve("typebox");
+		return;
+	} catch {
+		// Fall back to the global pi install below.
+	}
 
 	const candidates: string[] = [];
 
@@ -284,6 +293,10 @@ class FakePi {
 		this.entries.push({ type: "custom", customType, data });
 	}
 
+	getAllTools(): RegisteredTool[] {
+		return [...this.tools.values()];
+	}
+
 	getActiveTools(): string[] {
 		return [...this.activeTools];
 	}
@@ -448,6 +461,12 @@ async function testPromptFreeStableSubagentMetadata(): Promise<void> {
 				metadataAbsent &&
 				missingContracts.length === 0,
 			`returned=${JSON.stringify(returned)} event=${JSON.stringify(event)} missing=${missingContracts.join(", ")} metadata=${formalMetadata}`,
+		);
+		assert(
+			`${name} (root tool is deferred and left for tool_search to load)`,
+			(rootTool as { exposure?: string } | undefined)?.exposure === "deferred" &&
+				!pi.activeTools.includes("subagent"),
+			`exposure=${(rootTool as { exposure?: string } | undefined)?.exposure} active=${pi.activeTools.join(",")}`,
 		);
 
 		await callTool(pi, "subagent", { task: "activate management tools" }, ctx);

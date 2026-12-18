@@ -274,7 +274,7 @@ export class RpcChild {
 			"--tools",
 			options.tools.join(","),
 			"--exclude-tools",
-			"subagent",
+			"subagent,handoff",
 			"--append-system-prompt",
 			options.systemPromptFile,
 			...(options.disableMcp ? ["--no-mcp"] : []),

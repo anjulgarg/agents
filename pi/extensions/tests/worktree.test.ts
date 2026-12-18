@@ -87,6 +87,19 @@ try {
 			filtered[0]?.description?.includes(feature),
 		JSON.stringify({ emptyPrefix, filtered }),
 	);
+
+	// Parent directories are shared, so letters from them must not make every worktree match.
+	const sharedParent = [
+		{ ...worktrees[0]!, path: "/repos/footer-tools/main" },
+		{ ...worktrees[1]!, path: "/repos/footer-tools/feature" },
+	];
+	const byFolder = worktreeCompletions(sharedParent, "feature", main);
+	const byParent = worktreeCompletions(sharedParent, "tools", main);
+	assert(
+		"worktree completions match the branch and folder name, not shared parent paths",
+		byFolder?.length === 1 && byFolder[0]?.value === "feature/footer" && byParent === null,
+		JSON.stringify({ byFolder, byParent }),
+	);
 } finally {
 	rmSync(root, { recursive: true, force: true });
 }

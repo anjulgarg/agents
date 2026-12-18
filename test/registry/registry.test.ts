@@ -20,16 +20,13 @@ const extensionIds = [
 	"pi-extension:changes",
 	"pi-extension:codex-usage",
 	"pi-extension:codex-web-search",
-	"pi-extension:compaction-model",
 	"pi-extension:context",
-	"pi-extension:proactive-compaction",
 	"pi-extension:conversation-separator",
 	"pi-extension:escape-unsend",
 	"pi-extension:find",
 	"pi-extension:foreman-theme",
 	"pi-extension:git-checkpoint",
 	"pi-extension:handoff",
-	"pi-extension:hide-thinking-history",
 	"pi-extension:jobs",
 	"pi-extension:lsp",
 	"pi-extension:memory",
@@ -44,7 +41,6 @@ const extensionIds = [
 	"pi-extension:subagent",
 	"pi-extension:todo",
 	"pi-extension:token-speed",
-	"pi-extension:tool-loader",
 	"pi-extension:utility-model",
 	"pi-extension:worktree",
 ];
@@ -81,14 +77,14 @@ async function errorCode(action: () => Promise<unknown>): Promise<string | undef
 describe("component registry", () => {
 	it("contains the exact approved inventory and valid source resources", async () => {
 		await expect(validateRegistry(components, process.cwd())).resolves.toBeUndefined();
-		expect(components.length).toBe(3 + 33 + 4);
+		expect(components.length).toBe(3 + 29 + 4);
 		expect(components.filter(({ category }) => category === "skill").map(({ id }) => id)).toEqual(
 			skillIds,
 		);
 		expect(
 			components.filter(({ category }) => category === "pi-extension").map(({ id }) => id),
 		).toEqual(extensionIds);
-		expect(components.slice(36).map(({ id }) => id)).toEqual([
+		expect(components.slice(32).map(({ id }) => id)).toEqual([
 			"pi-config:keybindings",
 			"pi-theme:foreman",
 			"pi-prompt:orchestrate",

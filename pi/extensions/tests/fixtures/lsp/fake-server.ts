@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 /**
  * Controllable fake LSP server for tests.
  * Speaks Content-Length JSON-RPC on stdio.
