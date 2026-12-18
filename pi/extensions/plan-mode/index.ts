@@ -6,7 +6,7 @@
  *
  * Features:
  * - /plan command or Shift+Tab to toggle plan / auto mode
- * - Edit, write, job, and unsafe bash calls are blocked while planning
+ * - Only approved inspection tools and actions can run while planning
  * - Safe read-only bash commands remain available
  * - Extracts numbered plan steps from "Plan:" sections
  * - On execute, sends the approved plan back to the parent agent
@@ -18,7 +18,7 @@ import { readFile } from "node:fs/promises";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, TextContent } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { extractPlanItems, isSafeCommand } from "./utils.ts";
+import { extractPlanItems, isPlanToolAllowed } from "./utils.ts";
 
 /** Emitted on the inter-extension bus so the footer can show the current mode. */
 export const MODE_EVENT = "agent-mode:change";
@@ -32,7 +32,6 @@ interface PlanningSkill {
 	baseDir: string;
 }
 
-const PLAN_MODE_BLOCKED_TOOLS = new Set<string>(["edit", "write", "job"]);
 const BUILD_MODE_GUIDANCE =
 	"[BUILD MODE ACTIVE]\nPlan-mode restrictions are disabled. Full tool access is available; do not claim that a build-mode switch is still required.";
 
@@ -118,7 +117,7 @@ export default function planModeExtension(pi: ExtensionAPI): void {
 
 		if (planModeEnabled) {
 			enablePlanModeTools();
-			ctx.ui.notify("Plan mode enabled. Edit, write, and job calls blocked.");
+			ctx.ui.notify("Plan mode enabled. Only read-only tools can run.");
 		} else {
 			restoreNormalModeTools();
 			ctx.ui.notify("Auto mode enabled. Full access restored.");
@@ -140,26 +139,18 @@ export default function planModeExtension(pi: ExtensionAPI): void {
 	// Keep all tool definitions active so provider prefixes and tool schemas stay stable.
 	// Enforce plan-mode safety at execution time, including stale calls from prior prompts.
 	pi.on("tool_call", async (event) => {
-		if (!planModeEnabled) return;
+		if (!planModeEnabled || isPlanToolAllowed(event.toolName, event.input)) return;
 
-		if (PLAN_MODE_BLOCKED_TOOLS.has(event.toolName)) {
-			return {
-				block: true,
-				terminate: true,
-				reason: `Plan mode: ${event.toolName} tool calls are blocked. Use /plan to disable plan mode first.`,
-			};
-		}
-
-		if (event.toolName !== "bash") return;
-
-		const command = typeof event.input?.command === "string" ? event.input.command : "";
-		if (!isSafeCommand(command)) {
-			return {
-				block: true,
-				terminate: true,
-				reason: `Plan mode: command blocked (not allowlisted). Use /plan to disable plan mode first.\nCommand: ${command}`,
-			};
-		}
+		const detail = event.toolName === "bash" ? "\nCommand: " + event.input?.command : "";
+		return {
+			block: true,
+			terminate: true,
+			reason:
+				"Plan mode blocked " +
+				event.toolName +
+				". Only inspection is allowed until you leave plan mode." +
+				detail,
+		};
 	});
 
 	async function loadPlanningSkill(
@@ -213,11 +204,10 @@ ${READ_ONLY_DELIVERY_CONTRACT}`
 					content: `[PLAN MODE ACTIVE]
 You are in plan mode - a read-only exploration mode for safe code analysis.
 
-Restrictions:
-- Edit, write, and job tool calls are blocked
-- Other currently active tools remain available
-- Bash is restricted to an allowlist of read-only commands (also enforced for stale job calls)
-- Do not implement changes while plan mode remains active
+Use read, grep, find, ls, tool search, questions, web search, LSP queries and status or list operations.
+Bash accepts simple inspection commands only. Use dedicated tools for complex searches.
+Do not implement changes, rename symbols, write memory, start jobs or delegate while planning.
+Newly discovered tools are subject to the same restrictions.
 
 ${workflow}`,
 					display: false,
@@ -325,9 +315,7 @@ ${approvedPlan}`;
 	// Restore state on session start/resume
 	pi.on("session_start", async (_event, ctx) => {
 		planningGuidanceInjected = false;
-		if (pi.getFlag("plan") === true) {
-			planModeEnabled = true;
-		}
+		const requestedPlan = pi.getFlag("plan") === true;
 
 		const planModeEntry = ctx.sessionManager
 			.getBranch()
@@ -337,11 +325,9 @@ ${approvedPlan}`;
 			)
 			.pop() as { data?: PlanModeState } | undefined;
 
-		if (planModeEntry?.data) {
-			planModeEnabled = planModeEntry.data.enabled ?? planModeEnabled;
-			executionMode = planModeEntry.data.executing ?? executionMode;
-			toolsBeforePlanMode = planModeEntry.data.toolsBeforePlanMode ?? toolsBeforePlanMode;
-		}
+		planModeEnabled = requestedPlan || planModeEntry?.data?.enabled === true;
+		executionMode = !planModeEnabled && planModeEntry?.data?.executing === true;
+		toolsBeforePlanMode = planModeEntry?.data?.toolsBeforePlanMode;
 
 		buildModeGuidancePending = !planModeEnabled && !executionMode;
 		if (planModeEnabled) {

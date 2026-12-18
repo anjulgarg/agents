@@ -404,3 +404,109 @@ function createJobHarness(initialTools: string[]) {
 		JSON.stringify({ editInAuto, unsafeBashInAuto }),
 	);
 }
+
+{
+	const harness = createJobHarness(["read", "tool_search", "bash"]);
+	const call = harness.handlers.get("tool_call")!;
+	await harness.togglePlan();
+	const blocked = [
+		{ toolName: "lsp", input: { action: "rename" } },
+		{ toolName: "lsp", input: { action: "future_action" } },
+		{ toolName: "lsp", input: {} },
+		{ toolName: "checkpoint", input: { action: "create" } },
+		{ toolName: "todo", input: { action: "replace" } },
+		{ toolName: "subagent", input: { access: "read-only" } },
+		...[
+			"memory",
+			"handoff",
+			"subagent",
+			"subagent_resume",
+			"subagent_steer",
+			"job_cancel",
+			"worktree_cleanup",
+			"codemode",
+			"mcp__example__update",
+			"unknown",
+		].map((toolName) => ({ toolName, input: {} })),
+		...[
+			"ls; touch marker",
+			"ls\ntrue",
+			"cat $(pwd)",
+			"ls > marker",
+			"git branch new",
+			"git diff --output=marker",
+			"rg --pre helper file",
+			"find . -delete",
+			"env sh",
+			"curl -o marker example.org",
+		].map((command) => ({ toolName: "bash", input: { command } })),
+	];
+	for (const event of blocked) {
+		const result = await call(event, harness.context);
+		assert(
+			"blocks " + JSON.stringify(event),
+			result?.block === true && result.terminate === true,
+			JSON.stringify(result),
+		);
+	}
+	for (const event of [
+		...[
+			"read",
+			"find",
+			"grep",
+			"ls",
+			"tool_search",
+			"question",
+			"job_status",
+			"subagent_result",
+		].map((toolName) => ({ toolName, input: {} })),
+		...[
+			"definition",
+			"references",
+			"hover",
+			"diagnostics",
+			"workspace_symbols",
+			"document_symbols",
+			"status",
+		].map((action) => ({ toolName: "lsp", input: { action } })),
+		...["todo", "checkpoint"].map((toolName) => ({ toolName, input: { action: "list" } })),
+		...[
+			"git diff --stat",
+			"git status -sb",
+			"git log -5 --oneline",
+			"rg -n todo src",
+			"cat README.md",
+		].map((command) => ({ toolName: "bash", input: { command } })),
+	]) {
+		assert(
+			"allows inspection " + event.toolName,
+			(await call(event, harness.context)) === undefined,
+			JSON.stringify(event),
+		);
+	}
+	await harness.togglePlan();
+	for (const event of blocked)
+		assert(
+			"auto mode restores " + event.toolName,
+			(await call(event, harness.context)) === undefined,
+			JSON.stringify(event),
+		);
+}
+
+await handlers.get("session_start")?.(
+	{},
+	{
+		...context,
+		sessionManager: {
+			getBranch: () => [
+				{ type: "custom", customType: "plan-mode", data: { enabled: false, executing: true } },
+			],
+		},
+	},
+);
+assert(
+	"--plan takes priority over a resumed execution entry",
+	(await handlers.get("tool_call")?.({ toolName: "lsp", input: { action: "rename" } }, context))
+		?.block === true,
+	"resumed in auto mode",
+);

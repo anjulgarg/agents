@@ -4,7 +4,7 @@ Read-only exploration mode for safe code analysis.
 
 ## Features
 
-- **Built-in write tools disabled**: Disables edit/write while preserving other active tools
+- **Tool policy**: Checks each action before execution, including deferred tools
 - **Bash allowlist**: Only read-only bash commands are allowed
 - **Foreman planning workflow**: Loads the active `foreman-plan` skill for proportional discovery, separate design and plan approvals, and high-fidelity validation
 - **Plan extraction**: Extracts the final numbered execution summary from `Plan:` sections
@@ -32,8 +32,9 @@ Read-only exploration mode for safe code analysis.
 ### Plan Mode (Read-Only)
 
 - Built-in edit/write tools disabled
-- Other active tools remain available
-- Bash commands filtered through allowlist
+- Inspection, discovery, interactive questions, LSP queries, and listing existing tasks and checkpoints remain available
+- Mutations, delegation, job launches, MCP tools, code execution tools and unknown tools are blocked
+- Bash accepts a limited set of inspection commands
 - Active `foreman-plan` guidance is injected from Pi's discovered skill metadata, followed by a Pi-specific read-only delivery contract that keeps the plan in chat and ends it with a numbered `Plan:` summary
 - The current plan/build mode is reasserted as authoritative guidance after transitions and lifecycle boundaries so stale planning history cannot disable execution
 - Missing or unreadable guidance produces a warning and uses a safe approval-gated fallback
@@ -46,16 +47,18 @@ Read-only exploration mode for safe code analysis.
 - The parent executes steps in order using its available task-management capabilities
 - Execution mode ends independently when the agent run settles
 
-### Command Allowlist
+### Scope of the guard
 
-Safe commands (allowed):
+The guard checks model tool calls, including calls made after tool discovery. Only specific LSP
+queries are permitted. Rename is blocked. Plan mode also blocks every worker launch or resume,
+including requests labeled read-only, because workers can inherit shell access.
 
-- File inspection: `cat`, `head`, `tail`, `less`, `more`
-- Search: `grep`, `find`, `rg`, `fd`
-- Directory: `ls`, `pwd`, `tree`
-- Git read: `git status`, `git log`, `git diff`, `git branch`
-- Package info: `npm list`, `npm outdated`, `yarn info`
-- System info: `uname`, `whoami`, `date`, `uptime`
+Use file tools for complex searches. Bash accepts one simple invocation, such as `ls -la`,
+`cat README.md`, `rg -n name src`, `git status -sb` or `git diff --stat`. It rejects shell
+operators, substitutions, redirections and unsupported options. See `utils.ts` for the full list.
+
+This policy assumes trusted local tools and shell configuration. It does not provide OS isolation,
+cancel earlier work, intercept operator commands, or suppress Pi's own session and checkpoint bookkeeping.
 
 Blocked commands:
 

@@ -3,101 +3,84 @@
  * Extracted for testability.
  */
 
-// Destructive commands blocked in plan mode
-const DESTRUCTIVE_PATTERNS = [
-	/\brm\b/i,
-	/\brmdir\b/i,
-	/\bmv\b/i,
-	/\bcp\b/i,
-	/\bmkdir\b/i,
-	/\btouch\b/i,
-	/\bchmod\b/i,
-	/\bchown\b/i,
-	/\bchgrp\b/i,
-	/\bln\b/i,
-	/\btee\b/i,
-	/\btruncate\b/i,
-	/\bdd\b/i,
-	/\bshred\b/i,
-	/(^|[^<])>(?!>)/,
-	/>>/,
-	/\bnpm\s+(install|uninstall|update|ci|link|publish)/i,
-	/\byarn\s+(add|remove|install|publish)/i,
-	/\bpnpm\s+(add|remove|install|publish)/i,
-	/\bpip\s+(install|uninstall)/i,
-	/\bapt(-get)?\s+(install|remove|purge|update|upgrade)/i,
-	/\bbrew\s+(install|uninstall|upgrade)/i,
-	/\bgit\s+(add|commit|push|pull|merge|rebase|reset|checkout|branch\s+-[dD]|stash|cherry-pick|revert|tag|init|clone)/i,
-	/\bsudo\b/i,
-	/\bsu\b/i,
-	/\bkill\b/i,
-	/\bpkill\b/i,
-	/\bkillall\b/i,
-	/\breboot\b/i,
-	/\bshutdown\b/i,
-	/\bsystemctl\s+(start|stop|restart|enable|disable)/i,
-	/\bservice\s+\S+\s+(start|stop|restart)/i,
-	/\b(vim?|nano|emacs|code|subl)\b/i,
-];
-
-// Safe read-only commands allowed in plan mode
-const SAFE_PATTERNS = [
-	/^\s*cat\b/,
-	/^\s*head\b/,
-	/^\s*tail\b/,
-	/^\s*less\b/,
-	/^\s*more\b/,
-	/^\s*grep\b/,
-	/^\s*find\b/,
-	/^\s*ls\b/,
-	/^\s*pwd\b/,
-	/^\s*echo\b/,
-	/^\s*printf\b/,
-	/^\s*wc\b/,
-	/^\s*sort\b/,
-	/^\s*uniq\b/,
-	/^\s*diff\b/,
-	/^\s*file\b/,
-	/^\s*stat\b/,
-	/^\s*du\b/,
-	/^\s*df\b/,
-	/^\s*tree\b/,
-	/^\s*which\b/,
-	/^\s*whereis\b/,
-	/^\s*type\b/,
-	/^\s*env\b/,
-	/^\s*printenv\b/,
-	/^\s*uname\b/,
-	/^\s*whoami\b/,
-	/^\s*id\b/,
-	/^\s*date\b/,
-	/^\s*cal\b/,
-	/^\s*uptime\b/,
-	/^\s*ps\b/,
-	/^\s*top\b/,
-	/^\s*htop\b/,
-	/^\s*free\b/,
-	/^\s*git\s+(status|log|diff|show|branch|remote|config\s+--get)/i,
-	/^\s*git\s+ls-/i,
-	/^\s*npm\s+(list|ls|view|info|search|outdated|audit)/i,
-	/^\s*yarn\s+(list|info|why|audit)/i,
-	/^\s*node\s+--version/i,
-	/^\s*python\s+--version/i,
-	/^\s*curl\s/i,
-	/^\s*wget\s+-O\s*-/i,
-	/^\s*jq\b/,
-	/^\s*sed\s+-n/i,
-	/^\s*awk\b/,
-	/^\s*rg\b/,
-	/^\s*fd\b/,
-	/^\s*bat\b/,
-	/^\s*eza\b/,
-];
+// Match a single, simple invocation. Reject shell syntax before looking at the
+// executable, and accept only known options for programs with write actions.
+const inspectionCommands = new Set([
+	"pwd",
+	"ls",
+	"cat",
+	"head",
+	"tail",
+	"wc",
+	"grep",
+	"uname",
+	"whoami",
+]);
+const gitFlags: Record<string, RegExp> = {
+	status: /^(?:--short|--branch|--porcelain|-[sb]+)$/,
+	diff: /^(?:--stat|--cached|--staged|--name-only|--name-status|--numstat|--check|-U\d+)$/,
+	log: /^(?:--oneline|--stat|--graph|--decorate|--all|--max-count=\d+|-\d+)$/,
+	show: /^(?:--stat|--name-only|--oneline|HEAD|[0-9a-f]{7,40})$/,
+	branch: /^(?:--show-current|--list|--all|-[arv]+)$/,
+	"ls-files": /^(?:--cached|--modified|--others|--exclude-standard|--stage)$/,
+};
 
 export function isSafeCommand(command: string): boolean {
-	const isDestructive = DESTRUCTIVE_PATTERNS.some((p) => p.test(command));
-	const isSafe = SAFE_PATTERNS.some((p) => p.test(command));
-	return !isDestructive && isSafe;
+	if (/[^a-zA-Z0-9_./:=+@ \t-]/.test(command)) return false;
+	const [program, ...args] = command.trim().split(/[ \t]+/);
+	if (inspectionCommands.has(program)) return true;
+	if (program === "rg") {
+		return args.every(
+			(arg) =>
+				!arg.startsWith("-") ||
+				/^(?:-[inFlwH]+|--files|--hidden|--files-with-matches|--)$/.test(arg),
+		);
+	}
+	if (program !== "git") return false;
+	const [subcommand, ...options] = args;
+	if (!Object.hasOwn(gitFlags, subcommand)) return false;
+	return options.every((option) => gitFlags[subcommand].test(option));
+}
+
+const inspectionTools = new Set([
+	"read",
+	"grep",
+	"find",
+	"ls",
+	"question",
+	"tool_search",
+	"codex_web_search",
+	"ollama_web_search",
+	"ollama_web_fetch",
+	"job_status",
+	"job_result",
+	"subagent_status",
+	"subagent_result",
+	"subagent_sessions",
+]);
+const lspQueries = new Set([
+	"status",
+	"definition",
+	"references",
+	"hover",
+	"diagnostics",
+	"document_symbols",
+	"workspace_symbols",
+]);
+
+/** Discovery doesn't grant execution. Check even newly loaded and stale calls. */
+export function isPlanToolAllowed(name: string, input: Record<string, unknown>): boolean {
+	switch (name) {
+		case "bash":
+			return typeof input?.command === "string" && isSafeCommand(input.command);
+		case "lsp":
+			return typeof input?.action === "string" && lspQueries.has(input.action);
+		case "checkpoint":
+		case "todo":
+			return input?.action === "list";
+		default:
+			return inspectionTools.has(name);
+	}
 }
 
 export interface PlanItem {
