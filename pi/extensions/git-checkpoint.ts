@@ -48,6 +48,8 @@ const MAX_CHECKPOINTS = 50;
 const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const GIT_TIMEOUT_MS = 60_000;
 const DIFF_TIMEOUT_MS = 120_000;
+/** Automatic snapshots run before every prompt, so they give up quickly instead of blocking it. */
+export const AUTO_SNAPSHOT_TIMEOUT_MS = 15_000;
 
 export interface RepoInfo {
 	toplevel: string;
@@ -122,7 +124,11 @@ export async function resolveRepo(git: GitRunner): Promise<RepoInfo | null> {
 }
 
 /** Hash the whole work tree (tracked + untracked, honoring .gitignore) via a temp index. */
-export async function captureTree(git: GitRunner, repo: RepoInfo): Promise<string> {
+export async function captureTree(
+	git: GitRunner,
+	repo: RepoInfo,
+	timeoutMs: number = DIFF_TIMEOUT_MS,
+): Promise<string> {
 	const tempIndex = path.join(os.tmpdir(), `pi-checkpoint-index-${process.pid}-${randomUUID()}`);
 	try {
 		const realIndex = path.join(repo.gitDir, "index");
@@ -139,7 +145,7 @@ export async function captureTree(git: GitRunner, repo: RepoInfo): Promise<strin
 		}
 		await must(git, ["add", "-A"], {
 			env: { GIT_INDEX_FILE: tempIndex },
-			timeout: DIFF_TIMEOUT_MS,
+			timeout: timeoutMs,
 		});
 		return await must(git, ["write-tree"], { env: { GIT_INDEX_FILE: tempIndex } });
 	} finally {
@@ -212,9 +218,12 @@ async function commitTree(
 export async function snapshotOnce(
 	git: GitRunner,
 	repo: RepoInfo,
-	options?: { last?: { id: string; ref: string; commit: string; tree: string } | null },
+	options?: {
+		last?: { id: string; ref: string; commit: string; tree: string } | null;
+		timeoutMs?: number;
+	},
 ): Promise<SnapshotResult> {
-	const tree = await captureTree(git, repo);
+	const tree = await captureTree(git, repo, options?.timeoutMs);
 	const last = options?.last;
 	if (last?.tree === tree)
 		return { created: false, id: last.id, ref: last.ref, commit: last.commit, tree };
@@ -480,6 +489,11 @@ export class CheckpointsView implements Component {
 }
 
 /** Snapshots run git through `env` with a temp index, which Windows cannot do. */
+/** Subagent children share the parent's worktree; only the parent session snapshots it. */
+export function isCheckpointSessionSupported(env: NodeJS.ProcessEnv = process.env): boolean {
+	return env.PI_SUBAGENT_CHILD !== "1";
+}
+
 export function isCheckpointPlatformSupported(
 	platform: NodeJS.Platform = process.platform,
 ): boolean {
@@ -490,8 +504,8 @@ export default function gitCheckpoint(
 	pi: ExtensionAPI,
 	platform: NodeJS.Platform = process.platform,
 ): void {
-	// Disabled on Windows: no hooks, command, or tool are registered.
-	if (!isCheckpointPlatformSupported(platform)) return;
+	// Disabled on Windows and in subagent children: no hooks, command, or tool are registered.
+	if (!isCheckpointPlatformSupported(platform) || !isCheckpointSessionSupported()) return;
 	registerToolSearchHooks(pi);
 	const repoCache = new Map<string, RepoInfo | null>();
 	const lastByWorktree = new Map<
@@ -554,7 +568,10 @@ export default function gitCheckpoint(
 			const repo = await repoFor(cwd);
 			if (!repo) return null;
 			const git = createPiGitRunner(pi, repo.toplevel);
-			const snapshot = await snapshotOnce(git, repo, { last: lastByWorktree.get(repo.toplevel) });
+			const snapshot = await snapshotOnce(git, repo, {
+				last: lastByWorktree.get(repo.toplevel),
+				timeoutMs: reason === "auto" ? AUTO_SNAPSHOT_TIMEOUT_MS : DIFF_TIMEOUT_MS,
+			});
 			appendEntry(repo, snapshot, reason, note);
 			if (snapshot.created) {
 				const deleted = await pruneCheckpoints(git, {

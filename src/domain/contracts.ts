@@ -141,6 +141,8 @@ export interface ReceiptInspection {
 	schemaState: ReceiptSchemaState;
 	schemaVersion: number | null;
 	managedComponents: ReadonlySet<ComponentId>;
+	/** Where and at which commit the receipt's components were installed from. */
+	source?: { root: string; revision: string | null };
 	warning?: string;
 }
 
@@ -166,7 +168,7 @@ export interface InspectionContext {
 }
 
 export interface SystemInspection {
-	source: { kind: "local"; root: string; revision: null };
+	source: { kind: "local"; root: string; revision: string | null };
 	receipt: ReceiptInspection;
 	components: readonly ComponentInspection[];
 	unmanagedSkills: readonly UnmanagedSkillInspection[];

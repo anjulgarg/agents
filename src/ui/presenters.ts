@@ -58,6 +58,7 @@ export function renderList(
 	inspection: SystemInspection,
 	definitions: readonly ComponentDefinition[],
 	width: number,
+	interactive = true,
 ): string {
 	if (width < MINIMUM_WIDTH) return renderMinimumWidth(width);
 	const byId = new Map(definitions.map((definition) => [definition.id, definition]));
@@ -74,7 +75,7 @@ export function renderList(
 			lines.push(`UNMANAGED   ${skill.name} | ${skill.path}`);
 	}
 	for (const warning of inspection.warnings) lines.push(`WARNING     ${warning}`);
-	lines.push("", "Keys: Esc back • Ctrl+C quit");
+	if (interactive) lines.push("", "Keys: Esc back • Ctrl+C quit");
 	return linesAtWidth(lines, width);
 }
 
@@ -160,6 +161,7 @@ export function renderPreview(
 	plan: OperationPlanView,
 	width: number,
 	definitions: readonly ComponentDefinition[] = [],
+	interactive = true,
 ): string {
 	if (width < MINIMUM_WIDTH) return renderMinimumWidth(width);
 	const requested = new Set(plan.requested);
@@ -191,7 +193,7 @@ export function renderPreview(
 			`${change.action.toUpperCase()} ${change.path}${change.detail ? ` | ${change.detail}` : ""}`,
 		);
 	for (const warning of plan.warnings) lines.push(`WARNING ${warning}`);
-	lines.push("", "Enter continue • Esc cancel");
+	if (interactive) lines.push("", "Enter continue • Esc cancel");
 	return linesAtWidth(lines, width);
 }
 
@@ -218,19 +220,23 @@ export function renderProgress(message: string, width: number): string {
 	);
 }
 
-export function renderResult(result: OperationResultView, width: number): string {
+export function renderResult(
+	result: OperationResultView,
+	width: number,
+	interactive = true,
+): string {
 	return linesAtWidth(
 		[
 			"SUCCESS Operation completed",
 			result.message ?? `${result.changed ?? 0} change(s) applied.`,
 			result.operationId ? `Operation: ${result.operationId}` : "",
-			"Enter return to dashboard • Ctrl+C quit",
+			interactive ? "Enter return to dashboard • Ctrl+C quit" : "",
 		].filter(Boolean),
 		width,
 	);
 }
 
-export function renderDoctor(report: DoctorReportView, width: number): string {
+export function renderDoctor(report: DoctorReportView, width: number, interactive = true): string {
 	if (width < MINIMUM_WIDTH) return renderMinimumWidth(width);
 	const lines = ["Doctor | local configuration checks"];
 	for (const check of report.checks) {
@@ -238,7 +244,7 @@ export function renderDoctor(report: DoctorReportView, width: number): string {
 		if (check.remediation) lines.push(`  Remediation: ${check.remediation}`);
 	}
 	for (const warning of report.warnings ?? []) lines.push(`WARNING ${warning}`);
-	lines.push("", "Keys: Esc back • Ctrl+C quit");
+	if (interactive) lines.push("", "Keys: Esc back • Ctrl+C quit");
 	return linesAtWidth(lines, width);
 }
 

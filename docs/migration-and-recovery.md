@@ -50,7 +50,7 @@ The UI extension was renamed to match the theme it renders: `pi/extensions/claud
 
 ## Failure recovery
 
-If planning is refused, no destination was changed. Fix the reported unsafe path, malformed JSON, unsupported state, missing requirement, or lock and retry. A transaction failure automatically restores affected paths. Do not delete the operation data while recovery is in progress.
+If planning is refused, no destination was changed. Fix the reported unsafe path, malformed JSON, unsupported state, missing requirement, or lock and retry. A lock left by a crashed `agents` process is cleared on the next operation; if `.agents/.transactions` still holds an interrupted transaction, the lock stays until you recover it, and `agents doctor` reports both. A transaction failure automatically restores affected paths. Do not delete the operation data while recovery is in progress.
 
 For `rollback-failed`, stop immediately. Preserve the exact recovery path printed by the CLI, copy it to a user-only location, and manually restore each affected path before another install. Run `agents list` and `agents doctor` after restoration.
 
@@ -110,3 +110,15 @@ from the local package entry.
 
 The managed keybindings no longer set `tui.editor.cursorLineEnd`, because it matched Pi's default.
 An existing copy of that entry in `~/.pi/agent/keybindings.json` is harmless and can stay.
+
+## Updating
+
+Run `agents update` from the checkout Pi loads. It refuses a checkout with uncommitted changes,
+runs `git pull --ff-only`, reinstalls dependencies only when the manifests changed, rebuilds, and
+then reinstalls the components the receipt already manages. Run `/reload` in open Pi sessions
+afterwards. If the pull or build fails, nothing in your home was changed; fix the checkout and run
+the command again.
+
+Receipts written before this change carry no source commit. `agents doctor` then cannot say
+whether a drifted copy came from a newer source or a local edit; any `agents install` or
+`agents update` records the commit from then on.

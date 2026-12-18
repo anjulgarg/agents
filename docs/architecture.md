@@ -10,8 +10,11 @@ The repository is the authoritative local source. The CLI resolves selections th
 4. The planner produces creates, updates, and deletes without writing.
 5. Confirmation hands the plan to the transaction layer. It stages output, backs up affected paths, commits, and updates the receipt. A failure restores the backup.
 6. `agents list` and `agents doctor` verify the result. Pi loads extensions, prompts, and themes through one filtered local package entry in settings.
+7. `agents update` fast-forwards the checkout, reinstalls dependencies when `package.json` or `package-lock.json` changed, rebuilds, then starts the rebuilt CLI with `install --managed`, so the new catalog reinstalls exactly the components the receipt owns.
 
-Unknown skills, unrelated JSON fields and hooks, credentials, authentication, sessions, state, and Pi package caches are outside ownership. Operations reject unsafe links, source/home overlap, malformed managed JSON, unsupported receipt versions, and concurrent locks.
+The receipt records the source checkout and its Git commit. Inspection uses that commit to tell a drifted copy whose source changed since install (run `agents update`) from a copy edited locally (`agents install` replaces it).
+
+Unknown skills, unrelated JSON fields and hooks, credentials, authentication, sessions, state, and Pi package caches are outside ownership. Operations reject unsafe links, source/home overlap, malformed managed JSON, unsupported receipt versions, and concurrent locks. The lock file records the owning process; a lock left by a process that no longer runs is cleared automatically unless an interrupted transaction still needs recovery.
 
 ## Component catalog
 

@@ -1,10 +1,16 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
 import { afterEach, expect, it } from "vitest";
 import { runDoctor } from "../../src/doctor/index.ts";
 import { applyPlan, planInstall } from "../../src/install/index.ts";
 import { resolveProfile } from "../../src/registry/index.ts";
+import {
+	inspectSystem,
+	LOCAL_EDIT_REASON,
+	SOURCE_UPDATED_REASON,
+} from "../../src/status/inspect.ts";
 
 const temporary: string[] = [];
 const sourceRoot = resolve(".");
@@ -45,7 +51,7 @@ it("reports healthy installs and performs no writes", async () => {
 		home,
 		sourceRoot,
 		nodeVersion: "v22.19.0",
-		piVersion: "1.0.4",
+		piVersion: "1.10.0",
 		path: bin,
 	});
 	expect(report.healthy).toBe(true);
@@ -81,4 +87,77 @@ it("reports unsupported runtimes, missing commands, drift, stale filters, and le
 	);
 	expect(report.checks.find(({ id }) => id === "components")?.status).toBe("error");
 	expect(report.checks.find(({ id }) => id === "legacy")?.status).toBe("warning");
+});
+
+it("guides a first install and rejects a Pi older than the stack requires", async () => {
+	const { home, bin } = await fixture();
+	const report = await runDoctor({ home, sourceRoot, piVersion: "1.9.1", path: bin });
+	const pi = report.checks.find(({ id }) => id === "runtime:pi");
+	expect(pi).toMatchObject({ status: "error", remediation: expect.stringContaining("1.10.0") });
+	expect(report.checks.find(({ id }) => id === "install")).toMatchObject({
+		status: "warning",
+		remediation: "Run agents install.",
+	});
+	// Other agents' CLIs are only checked when their shared instructions are installed.
+	expect(report.checks.some(({ id }) => id === "command:claude")).toBe(false);
+});
+
+it("points drifted components and stale locks at the exact command to run", async () => {
+	const { home, bin } = await fixture();
+	await applyPlan(
+		{ home, sourceRoot },
+		await planInstall({ home, sourceRoot }, ["skill:foreman-plan"]),
+	);
+	await writeFile(join(home, ".agents/skills/foreman-plan/SKILL.md"), "drift");
+	const deadPid = spawnSync(process.execPath, ["-e", ""]).pid!;
+	await writeFile(
+		join(home, ".agents/.operation.lock"),
+		JSON.stringify({ pid: deadPid, startedAt: "2026-01-01T00:00:00Z" }),
+	);
+	const report = await runDoctor({ home, sourceRoot, piVersion: "1.10.0", path: bin });
+	expect(report.checks.find(({ id }) => id === "components")?.remediation).toBe(
+		"Run agents install --yes --component skill:foreman-plan",
+	);
+	expect(report.checks.find(({ id }) => id === "lock")).toMatchObject({
+		status: "warning",
+		message: expect.stringContaining(`process ${deadPid}`),
+	});
+});
+
+it("records the source commit and tells a source update apart from a local edit", async () => {
+	const { home, bin } = await fixture();
+	await applyPlan(
+		{ home, sourceRoot },
+		await planInstall({ home, sourceRoot }, ["skill:foreman-plan"]),
+	);
+	const receiptPath = join(home, ".agents/anjulgarg-agents.json");
+	const receipt = JSON.parse(await readFile(receiptPath, "utf8"));
+	const head = execFileSync("git", ["-C", sourceRoot, "rev-parse", "HEAD"], {
+		encoding: "utf8",
+	}).trim();
+	expect(receipt.source.revision).toBe(head);
+
+	await writeFile(join(home, ".agents/skills/foreman-plan/SKILL.md"), "local edit");
+	const edited = await inspectSystem({ home, sourceRoot });
+	expect(edited.components.find(({ id }) => id === "skill:foreman-plan")?.reasons).toContain(
+		LOCAL_EDIT_REASON,
+	);
+
+	// Pretend the install happened at the first commit, before the skill had its current form.
+	const [root] = execFileSync("git", ["-C", sourceRoot, "rev-list", "--max-parents=0", "HEAD"], {
+		encoding: "utf8",
+	})
+		.trim()
+		.split("\n");
+	receipt.source.revision = root;
+	await writeFile(receiptPath, JSON.stringify(receipt));
+	const outdated = await inspectSystem({ home, sourceRoot });
+	expect(outdated.components.find(({ id }) => id === "skill:foreman-plan")?.reasons).toContain(
+		SOURCE_UPDATED_REASON,
+	);
+	const report = await runDoctor({ home, sourceRoot, piVersion: "1.10.0", path: bin });
+	expect(report.checks.find(({ id }) => id === "source:revision")).toMatchObject({
+		status: "warning",
+		remediation: "Run agents update.",
+	});
 });

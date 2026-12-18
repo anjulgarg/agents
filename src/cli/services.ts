@@ -14,9 +14,10 @@ function doctorCheckView(
 		remediation:
 			check.status === "ok"
 				? undefined
-				: check.details?.length
-					? `Review: ${check.details.join(", ")}`
-					: "Resolve this check, then run agents doctor again.",
+				: (check.remediation ??
+					(check.details?.length
+						? `Review: ${check.details.join(", ")}`
+						: "Resolve this check, then run agents doctor again.")),
 	};
 }
 

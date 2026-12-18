@@ -118,12 +118,24 @@ export function registerSubagentLifecycle(pi: ExtensionAPI, runtime: SubagentRun
 				(name) =>
 					!SUBAGENT_MANAGEMENT_TOOLS.includes(name as (typeof SUBAGENT_MANAGEMENT_TOOLS)[number]),
 			);
-		const hasManagementState = sessions.length > 0 || runtime.hasActiveBranchRuns(ctx);
+		const hasManagementState =
+			sessions.length > 0 || runtime.hasActiveBranchRuns(ctx) || active.includes("subagent");
 		// The deferred root tool is loaded through tool_search; only management tools follow state.
 		pi.setActiveTools([
 			...new Set([...active, ...(hasManagementState ? SUBAGENT_MANAGEMENT_TOOLS : [])]),
 		]);
 		ensureToolSearchActive(pi);
+	});
+
+	// Loading the deferred subagent tool through tool_search already changes the tool list, so add
+	// the management tools in the same step. Adding them later, at the first spawn, would change
+	// the list a second time and invalidate the provider prompt cache again.
+	pi.on("tool_result", (event) => {
+		if (event.toolName !== "tool_search") return;
+		const active = pi.getActiveTools();
+		if (!active.includes("subagent")) return;
+		if (SUBAGENT_MANAGEMENT_TOOLS.every((name) => active.includes(name))) return;
+		pi.setActiveTools([...new Set([...active, ...SUBAGENT_MANAGEMENT_TOOLS])]);
 	});
 
 	pi.on("session_start", (_event, ctx) => {
@@ -137,7 +149,10 @@ export function registerSubagentLifecycle(pi: ExtensionAPI, runtime: SubagentRun
 					!SUBAGENT_MANAGEMENT_TOOLS.includes(name as (typeof SUBAGENT_MANAGEMENT_TOOLS)[number]),
 			);
 		pi.setActiveTools([
-			...new Set([...active, ...(hasPersistedRuns ? SUBAGENT_MANAGEMENT_TOOLS : [])]),
+			...new Set([
+				...active,
+				...(hasPersistedRuns || active.includes("subagent") ? SUBAGENT_MANAGEMENT_TOOLS : []),
+			]),
 		]);
 		ensureToolSearchActive(pi);
 	});

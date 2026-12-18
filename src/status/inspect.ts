@@ -15,6 +15,7 @@ import type {
 	SystemInspection,
 	UnmanagedSkillInspection,
 } from "../domain/contracts.ts";
+import { readSourceRevision, sourceChangedSince } from "../domain/source-revision.ts";
 import { components, INSTRUCTIONS_RESOURCE_REF } from "../registry/catalog.ts";
 import {
 	resolveContainedPath,
@@ -427,6 +428,32 @@ async function unmanagedSkills(
 	return { skills };
 }
 
+export const SOURCE_UPDATED_REASON =
+	"Source changed since install; run agents update to refresh this copy.";
+export const LOCAL_EDIT_REASON =
+	"Installed copy was edited after install; agents install will replace it.";
+
+/** Tell a newer source apart from a local edit using the commit recorded at install time. */
+async function explainCopyDrift(
+	receipt: SystemInspection["receipt"],
+	sourceRoot: string,
+	component: (typeof components)[number],
+	outputs: readonly OutputInspection[],
+): Promise<readonly OutputInspection[]> {
+	const revision = receipt.source?.revision;
+	const drifted = (output: OutputInspection) =>
+		output.state === "drifted" && output.strategy === "copy";
+	if (!revision || receipt.source?.root !== sourceRoot || !outputs.some(drifted)) return outputs;
+	const changed = await sourceChangedSince(
+		sourceRoot,
+		revision,
+		component.resources.filter(({ kind }) => kind !== "external").map(({ path }) => path),
+	);
+	if (changed === undefined) return outputs;
+	const reason = changed ? SOURCE_UPDATED_REASON : LOCAL_EDIT_REASON;
+	return outputs.map((output) => (drifted(output) ? { ...output, reason } : output));
+}
+
 export async function inspectSystem(context: InspectionContext): Promise<SystemInspection> {
 	const home = resolve(context.home);
 	const sourceRoot = resolve(context.sourceRoot);
@@ -452,12 +479,15 @@ export async function inspectSystem(context: InspectionContext): Promise<SystemI
 					reason: "Inspection failed safely.",
 				}));
 			}
+			const managed =
+				receipt.schemaState === "current" && receipt.managedComponents.has(component.id);
+			if (managed) outputs = await explainCopyDrift(receipt, sourceRoot, component, outputs);
 			const status = summarize(outputs);
 			const reasons = [...new Set(outputs.map(({ reason }) => reason))];
 			return {
 				id: component.id,
 				status,
-				managed: receipt.schemaState === "current" && receipt.managedComponents.has(component.id),
+				managed,
 				reasons,
 				outputs,
 			};
@@ -468,7 +498,7 @@ export async function inspectSystem(context: InspectionContext): Promise<SystemI
 		Boolean(warning),
 	);
 	return {
-		source: { kind: "local", root: sourceRoot, revision: null },
+		source: { kind: "local", root: sourceRoot, revision: await readSourceRevision(sourceRoot) },
 		receipt,
 		components: inspections,
 		unmanagedSkills: unmanaged.skills,

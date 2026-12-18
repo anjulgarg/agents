@@ -1,9 +1,5 @@
-import {
-	completeSimple,
-	type Api,
-	type Model,
-	type UserMessage,
-} from "@earendil-works/pi-ai/compat";
+import type { Api, Model, UserMessage } from "@earendil-works/pi-ai";
+import { completeDirectRequest, type DirectCompleteFunction } from "../lib/direct-completion.ts";
 import {
 	getMarkdownTheme,
 	type ExtensionAPI,
@@ -70,7 +66,7 @@ const MEMORY_SYSTEM_PROMPT = [
 
 type ModelType = Model<Api>;
 type ThinkingLevel = ReturnType<ExtensionAPI["getThinkingLevel"]>;
-type CompleteMemory = typeof completeSimple;
+type CompleteMemory = DirectCompleteFunction;
 
 type ModelRegistry = ExtensionContext["modelRegistry"];
 
@@ -101,6 +97,8 @@ interface QueueItem {
 	model: ModelType;
 	thinking: ThinkingLevel;
 	modelRegistry: ModelRegistry;
+	/** Tells the user when a background merge fails; absent without a UI. */
+	notifyFailure?: (message: string) => void;
 }
 
 interface MemoryToolDetails {
@@ -410,15 +408,13 @@ async function mergeOne(
 	item: QueueItem,
 	paths: MemoryPaths,
 	signal: AbortSignal,
-	completeMemory: CompleteMemory,
+	completeMemory: CompleteMemory | undefined,
 ): Promise<void> {
 	for (let attempt = 0; attempt < MERGE_ATTEMPTS; attempt++) {
 		if (signal.aborted) return;
 		const target = item.scope === "global" ? paths.globalPath : paths.localPath;
 		const before = await readAggregate(target);
 		if (signal.aborted) return;
-		const auth = await item.modelRegistry.getApiKeyAndHeaders(item.model);
-		if (!auth.ok) throw new Error(auth.error);
 		const message: UserMessage = {
 			role: "user",
 			content: [
@@ -426,18 +422,17 @@ async function mergeOne(
 			],
 			timestamp: Date.now(),
 		};
-		const response = await completeMemory(
+		const response = await completeDirectRequest(
+			item.modelRegistry,
 			item.model,
 			{ systemPrompt: MEMORY_SYSTEM_PROMPT, messages: [message], tools: [] },
 			{
-				...(auth.apiKey ? { apiKey: auth.apiKey } : {}),
-				headers: auth.headers,
-				env: auth.env,
 				reasoningEffort: item.thinking,
 				toolChoice: "none",
 				maxTokens: MAX_MEMORY_TOKENS,
 				signal,
 			},
+			completeMemory,
 		);
 		if (response.stopReason === "error")
 			throw new Error(response.errorMessage ?? "memory merge failed");
@@ -538,7 +533,7 @@ export function registerMemoryExtension(
 	pi: ExtensionAPI,
 	options: MemoryExtensionOptions = {},
 ): void {
-	const completeMemory = options.complete ?? completeSimple;
+	const completeMemory = options.complete;
 	let lastMemoryContext: MemoryContextCache | undefined;
 	pi.on("before_agent_start", async (_event, ctx) => {
 		try {
@@ -594,8 +589,13 @@ export function registerMemoryExtension(
 						shutdownController.signal,
 						completeMemory,
 					);
-				} catch {
-					// Durable memory is best effort and must never interrupt primary work.
+				} catch (error) {
+					// Durable memory is best effort and must never interrupt primary work, but a
+					// lost memory should not be silent.
+					if (!shutdownController.signal.aborted)
+						item.notifyFailure?.(
+							`Memory was not saved (${item.scope}): ${error instanceof Error ? error.message : String(error)}`,
+						);
 				}
 			}
 		} finally {
@@ -676,6 +676,9 @@ export function registerMemoryExtension(
 						model,
 						thinking,
 						modelRegistry: ctx.modelRegistry,
+						...(ctx.hasUI
+							? { notifyFailure: (text: string) => ctx.ui.notify(text, "warning") }
+							: {}),
 					});
 				}
 			} else {
@@ -696,6 +699,7 @@ export function registerMemoryExtension(
 					model,
 					thinking,
 					modelRegistry: ctx.modelRegistry,
+					...(ctx.hasUI ? { notifyFailure: (text: string) => ctx.ui.notify(text, "warning") } : {}),
 				});
 			}
 			void drain();

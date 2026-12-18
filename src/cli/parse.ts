@@ -3,7 +3,7 @@ import type { ComponentCategory, ComponentId } from "../domain/contracts.ts";
 import { COMPONENT_CATEGORIES } from "../domain/contracts.ts";
 import { getComponent, profiles } from "../registry/index.ts";
 
-export type CliCommand = "dashboard" | "install" | "remove" | "list" | "doctor";
+export type CliCommand = "dashboard" | "install" | "remove" | "list" | "doctor" | "update";
 
 export interface CliOptions {
 	readonly command: CliCommand;
@@ -15,6 +15,8 @@ export interface CliOptions {
 	readonly components: readonly ComponentId[];
 	readonly category?: ComponentCategory;
 	readonly all: boolean;
+	/** Select every component the install receipt already manages. */
+	readonly managed: boolean;
 }
 
 export class CliArgumentError extends Error {
@@ -25,7 +27,7 @@ export class CliArgumentError extends Error {
 	}
 }
 
-const commands = new Set(["install", "remove", "list", "doctor"]);
+const commands = new Set(["install", "remove", "list", "doctor", "update"]);
 
 export function parseCliArgs(argv: readonly string[]): CliOptions {
 	let parsed: ReturnType<typeof parseArgs>;
@@ -43,6 +45,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
 				component: { type: "string", multiple: true, default: [] },
 				category: { type: "string" },
 				all: { type: "boolean", default: false },
+				managed: { type: "boolean", default: false },
 			},
 		});
 	} catch (error) {
@@ -59,6 +62,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
 		component: string[];
 		category?: string;
 		all: boolean;
+		managed: boolean;
 	};
 	const rawCommand = parsed.positionals[0];
 	if (rawCommand && !commands.has(rawCommand))
@@ -72,11 +76,14 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
 	if (selectionUsed && command !== "install" && command !== "remove") {
 		throw new CliArgumentError("Selection options are valid only with install or remove.");
 	}
-	if (values.yes && command !== "install" && command !== "remove") {
-		throw new CliArgumentError("--yes is valid only with install or remove.");
+	if (values.managed && command !== "install") {
+		throw new CliArgumentError("--managed is valid only with install.");
+	}
+	if (values.yes && command !== "install" && command !== "remove" && command !== "update") {
+		throw new CliArgumentError("--yes is valid only with install, remove, or update.");
 	}
 	if (values.json && command === "dashboard") {
-		throw new CliArgumentError("--json requires list, doctor, install, or remove.");
+		throw new CliArgumentError("--json requires list, doctor, install, remove, or update.");
 	}
 	if (values.profile && !profiles.some(({ id }) => id === values.profile)) {
 		throw new CliArgumentError(`Unknown profile: ${values.profile}`);
@@ -93,7 +100,11 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
 			throw new CliArgumentError(`Unknown component: ${id}`);
 		}
 	}
-	if (values.json && (command === "install" || command === "remove") && !values.yes) {
+	if (
+		values.json &&
+		(command === "install" || command === "remove" || command === "update") &&
+		!values.yes
+	) {
 		throw new CliArgumentError("Non-interactive mutation requires explicit --yes confirmation.");
 	}
 	return {
@@ -106,5 +117,6 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
 		components: componentIds,
 		category: category as ComponentCategory | undefined,
 		all: values.all,
+		managed: values.managed,
 	};
 }

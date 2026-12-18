@@ -4,6 +4,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ComponentDefinition, ComponentId, OutputDefinition } from "../domain/contracts.ts";
 import { isRecord, decodeJsonPointer, primaryResource } from "../domain/util.ts";
 import { components, INSTRUCTIONS_RESOURCE_REF } from "../registry/catalog.ts";
+import { readSourceRevision } from "../domain/source-revision.ts";
 import { resolveContainedPath } from "../registry/destinations.ts";
 import {
 	getComponent,
@@ -437,7 +438,11 @@ async function buildPlan(
 			kind: "file",
 			data: json({
 				schemaVersion: 1,
-				source: { kind: "local", root: roots.sourceRoot, revision: null },
+				source: {
+					kind: "local",
+					root: roots.sourceRoot,
+					revision: await readSourceRevision(roots.sourceRoot),
+				},
 				components: entries,
 			}),
 			mode: 0o600,

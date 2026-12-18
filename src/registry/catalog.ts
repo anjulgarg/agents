@@ -6,7 +6,8 @@ import type {
 } from "../domain/contracts.ts";
 
 const NODE: Requirement = { kind: "runtime", runtime: "node", range: ">=22.19.0" };
-const PI: Requirement = { kind: "runtime", runtime: "pi", range: ">=1.0.4" };
+export const PI_MIN_VERSION = "1.10.0";
+const PI: Requirement = { kind: "runtime", runtime: "pi", range: `>=${PI_MIN_VERSION}` };
 
 export const INSTRUCTIONS_RESOURCE_REF = "{{resource:pi/AGENTS.md}}";
 

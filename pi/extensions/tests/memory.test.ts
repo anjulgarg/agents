@@ -417,7 +417,11 @@ const mergeTool = mergePi.tools.get("memory");
 const mergeContext = {
 	...context,
 	model: { id: "captured-model", provider: "test", api: "openai-completions" },
-	modelRegistry: { getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "test-key" }) },
+	modelRegistry: {
+		getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "test-key" }),
+		getProviderAuth: async () => undefined,
+		getRegisteredProviderConfig: () => undefined,
+	},
 };
 await mergeTool.execute(
 	"merge-one",
@@ -447,6 +451,34 @@ assert(
 	"central local mirror retains rolling snapshots",
 	readFileSync(`${paths.mirrorPath}.1`, "utf8").includes("First complete aggregate"),
 	readFileSync(`${paths.mirrorPath}.1`, "utf8"),
+);
+
+const failingPi = makePi();
+memory.registerMemoryExtension(failingPi as any, {
+	complete: async () =>
+		({ role: "assistant", content: [], stopReason: "error", errorMessage: "rate limited" }) as any,
+});
+const failureNotices: Array<{ text: string; level: string }> = [];
+await failingPi.tools
+	.get("memory")
+	.execute(
+		"failing",
+		{ scope: "local", content: "A fact that cannot be merged." },
+		undefined,
+		undefined,
+		{
+			...mergeContext,
+			hasUI: true,
+			ui: { notify: (text: string, level: string) => failureNotices.push({ text, level }) },
+		},
+	);
+await waitFor(() => failureNotices.length > 0);
+assert(
+	"a failed background merge warns the user instead of failing silently",
+	failureNotices.length === 1 &&
+		failureNotices[0]!.level === "warning" &&
+		failureNotices[0]!.text.includes("rate limited"),
+	JSON.stringify(failureNotices),
 );
 
 await memory.atomicWrite(paths.globalPath, globalContent);

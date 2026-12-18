@@ -1,14 +1,18 @@
-import {
-	completeSimple,
-	type Api,
-	type AssistantMessage,
-	type Context as ModelContext,
-	type Model,
-	type SimpleStreamOptions,
-} from "@earendil-works/pi-ai/compat";
+import type {
+	Api,
+	AssistantMessage,
+	Context as ModelContext,
+	Model,
+	SimpleStreamOptions,
+} from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-export type DirectCompleteFunction = typeof completeSimple;
+/** A test-only stand-in for the provider call; production goes through ModelRegistry.complete(). */
+export type DirectCompleteFunction = (
+	model: Model<Api>,
+	context: ModelContext,
+	options?: SimpleStreamOptions,
+) => Promise<AssistantMessage>;
 
 type ModelRegistry = ExtensionContext["modelRegistry"];
 
@@ -84,8 +88,5 @@ export async function completeDirectRequest(
 			requestOptions.signal,
 		);
 	}
-	if (override) {
-		return withCancellation(override(requestModel, context, options), requestOptions.signal);
-	}
-	return withCancellation(completeSimple(requestModel, context, options), requestOptions.signal);
+	return withCancellation(override(requestModel, context, options), requestOptions.signal);
 }

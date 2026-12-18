@@ -329,10 +329,6 @@ export function formatJobResultReport(result: JobResult): string {
 		.join("\n");
 }
 
-function activateManagementTools(pi: ExtensionAPI): void {
-	pi.setActiveTools([...new Set([...pi.getActiveTools(), ...JOB_MANAGEMENT_TOOLS])]);
-}
-
 const JobParams = Type.Object({
 	command: Type.String({
 		description: "Shell command to run asynchronously in the background",
@@ -432,7 +428,6 @@ export function registerJobTools(
 			const timeoutMs = resolveJobTimeoutMs(params.timeout);
 
 			const job = manager.start({ command, cwd, label: label || undefined, timeoutMs });
-			activateManagementTools(pi);
 			options.onJobStarted?.(job);
 
 			const details: JobStartDetails = {

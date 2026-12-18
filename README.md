@@ -19,24 +19,25 @@ and standards, then extend the workflow with your own tools and integrations.
 
 - **Pi configuration** with extensions for planning, handoffs, subagents, worktrees,
   checkpoints, memory, jobs, LSP navigation, usage, and focused transcript workflows.
-  Git checkpoints are disabled on Windows; the extension loads but registers nothing there.
-- **Engineering skills** for planning, pull requests, deep code review, specialist review,
-  harness-neutral worker orchestration, GitHub workflows, and estimation readiness.
+  Git checkpoints are disabled on Windows and inside subagents; the extension loads but registers
+  nothing there.
+- **Engineering skills** for planning (`foreman-plan`), deep and specialist code review
+  (`foreman-review`), and harness-neutral worker orchestration (`foreman-worker`).
 - **Prompts, themes, and instructions** that coordinate repeatable work across supported
   coding-agent harnesses.
 - **The `agents` CLI**, which installs selected components transactionally into an alternate home,
   preserves unrelated files, and supports status, diagnostics, removal, backup, and rollback.
 
-The public repository contains the reusable tools and public Pi setup. Personal model choices, MCP
-endpoints, keybindings, and other private Pi settings stay local and are intentionally excluded from
-the public package. MCP uses Pi's built-in support and user-owned `~/.pi/agent/mcp.json` or
+The public repository contains the reusable tools and public Pi setup, including shared
+keybindings. Personal model choices, MCP endpoints, and other private Pi settings stay local and are
+intentionally excluded from the public package. MCP uses Pi's built-in support and user-owned `~/.pi/agent/mcp.json` or
 project `.pi/mcp.json`; the stack does not install an MCP adapter or manage servers. That boundary
 lets you build the workflow without publishing credentials,
 sessions, or personal runtime state.
 
 ## Quick start
 
-Prerequisites: Node.js 22.19.0 or newer, npm, Git, and Pi 1.0.4 or newer for Pi resources.
+Prerequisites: Node.js 22.19.0 or newer, npm, Git, and Pi 1.10.0 or newer for Pi resources.
 
 ```bash
 npm ci
@@ -60,8 +61,16 @@ agents doctor --home /absolute/fixture-home
 ```
 
 Use `agents list` to inspect availability and drift, or add `--json` for machine-readable output.
-Use `agents doctor` when something looks unexpected. To remove a selected component, run
-`agents remove --component <id> --yes`. After updating an active Pi session, run `/reload`. Every
+Use `agents doctor` when something looks unexpected; it prints plain text when not run in a
+terminal and gives the exact command to fix each problem. To remove a selected component, run
+`agents remove --component <id> --yes`.
+
+To update, run `agents update`. It fast-forwards this checkout (it refuses uncommitted changes),
+reinstalls dependencies when they changed, rebuilds, and reinstalls every component you already
+have with `agents install --managed`. Pi loads extensions straight from the checkout, while skills
+and instructions are copies, so `agents list` and `agents doctor` tell a newer source apart from a
+local edit using the commit recorded at install time. After updating, run `/reload` in open Pi
+sessions. Every
 mutation presents a plan, requires confirmation unless `--yes` is supplied, and can roll back a
 failed transaction.
 

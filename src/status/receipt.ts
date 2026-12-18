@@ -83,10 +83,18 @@ export async function readReceipt(
 		if (id === "instructions:shared" && entry.outputs.some(isPiInstructionOutput))
 			managed.add("instructions:pi");
 	}
+	const source =
+		typeof value.source.root === "string"
+			? {
+					root: value.source.root,
+					revision: typeof value.source.revision === "string" ? value.source.revision : null,
+				}
+			: undefined;
 	return {
 		path,
 		schemaState: "current",
 		schemaVersion: 1,
 		managedComponents: managed,
+		...(source ? { source } : {}),
 	};
 }

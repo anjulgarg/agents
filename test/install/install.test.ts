@@ -9,6 +9,7 @@ import {
 	symlink,
 	writeFile,
 } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -470,6 +471,50 @@ describe("transactional install", () => {
 	});
 
 	// T7: exclusive per-home lock rejects a second operation.
+	it("clears a lock left by a process that no longer exists", async () => {
+		const target = await home();
+		const plan = await planInstall({ home: target, sourceRoot }, ["skill:foreman-plan"]);
+		const deadPid = spawnSync(process.execPath, ["-e", ""]).pid!;
+		await mkdir(join(target, ".agents"), { recursive: true });
+		await writeFile(
+			join(target, ".agents/.operation.lock"),
+			JSON.stringify({ pid: deadPid, startedAt: "2026-01-01T00:00:00Z" }),
+		);
+		await applyPlan({ home: target, sourceRoot }, plan);
+		expect(await exists(join(target, ".agents/skills/foreman-plan/SKILL.md"))).toBe(true);
+		expect(await exists(join(target, ".agents/.operation.lock"))).toBe(false);
+	});
+
+	it("keeps a stale lock while an interrupted transaction needs recovery", async () => {
+		const target = await home();
+		const plan = await planInstall({ home: target, sourceRoot }, ["skill:foreman-plan"]);
+		const deadPid = spawnSync(process.execPath, ["-e", ""]).pid!;
+		await mkdir(join(target, ".agents/.transactions/interrupted"), { recursive: true });
+		await writeFile(
+			join(target, ".agents/.operation.lock"),
+			JSON.stringify({ pid: deadPid, startedAt: "2026-01-01T00:00:00Z" }),
+		);
+		await expect(applyPlan({ home: target, sourceRoot }, plan)).rejects.toMatchObject({
+			code: "operation-in-progress",
+			message: expect.stringContaining("needs recovery"),
+		});
+		expect(await exists(join(target, ".agents/.operation.lock"))).toBe(true);
+	});
+
+	it("names the process holding a live lock", async () => {
+		const target = await home();
+		const plan = await planInstall({ home: target, sourceRoot }, ["skill:foreman-plan"]);
+		await mkdir(join(target, ".agents"), { recursive: true });
+		await writeFile(
+			join(target, ".agents/.operation.lock"),
+			JSON.stringify({ pid: process.pid, startedAt: "2026-01-01T00:00:00Z" }),
+		);
+		await expect(applyPlan({ home: target, sourceRoot }, plan)).rejects.toMatchObject({
+			code: "operation-in-progress",
+			message: expect.stringContaining(`process ${process.pid}`),
+		});
+	});
+
 	it("rejects lock contention without changing the plan targets", async () => {
 		const target = await home();
 		const plan = await planInstall({ home: target, sourceRoot }, ["skill:foreman-plan"]);

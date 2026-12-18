@@ -396,7 +396,7 @@ function testCwdAndTimeoutResolution(): void {
 async function testStartActivationAndValidation(): Promise<void> {
 	const { pi, manager, tool } = setup(["bash", "job"]);
 	assert(
-		"management tools stay inactive until the first job starts",
+		"registering the job tools does not change the active tools",
 		pi.getActiveTools().join(",") === "bash,job",
 		pi.getActiveTools().join(","),
 	);
@@ -428,8 +428,8 @@ async function testStartActivationAndValidation(): Promise<void> {
 		`${text}\n${JSON.stringify(started.details)}`,
 	);
 	assert(
-		"management tools activate after the first start without dropping other tools",
-		pi.getActiveTools().join(",") === "bash,job,job_status,job_result,job_cancel",
+		"starting a job leaves the active tools alone so the prompt cache survives",
+		pi.getActiveTools().join(",") === "bash,job",
 		pi.getActiveTools().join(","),
 	);
 
@@ -1243,8 +1243,8 @@ async function testLifecycleAndPersistence(): Promise<void> {
 		}),
 	);
 	assert(
-		"a session without job history keeps job active and drops the management tools",
-		fresh.getActiveTools().join(",") === "bash,job",
+		"a fresh session activates job and every management tool up front",
+		[...fresh.getActiveTools()].sort().join(",") === "bash,job,job_cancel,job_result,job_status",
 		fresh.getActiveTools().join(","),
 	);
 

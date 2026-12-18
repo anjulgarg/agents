@@ -469,6 +469,15 @@ async function testPromptFreeStableSubagentMetadata(): Promise<void> {
 			`exposure=${(rootTool as { exposure?: string } | undefined)?.exposure} active=${pi.activeTools.join(",")}`,
 		);
 
+		// tool_search loads the root tool; the management tools must arrive in the same step.
+		pi.activeTools.push("subagent");
+		await pi.emit("tool_result", { toolName: "tool_search" }, ctx);
+		assert(
+			`${name} (loading the root tool activates every management tool at once)`,
+			managementTools.every((toolName) => pi.activeTools.includes(toolName)),
+			`active=${pi.activeTools.join(",")}`,
+		);
+
 		await callTool(pi, "subagent", { task: "activate management tools" }, ctx);
 		const managementContracts = [
 			["subagent_status", "race-safe abort tokens"],
@@ -525,17 +534,17 @@ async function testNonBlockingReturn(): Promise<void> {
 		);
 		await pi.emit("session_start", {}, ctx);
 		assert(
-			`${name} (fresh sessions expose only the spawn tool)`,
-			pi.activeTools.includes("subagent") &&
-				![
-					"subagent_status",
-					"subagent_result",
-					"subagent_steer",
-					"subagent_abort",
-					"subagent_resume",
-					"subagent_sessions",
-					"subagent_close",
-				].some((tool) => pi.activeTools.includes(tool)),
+			`${name} (a loaded spawn tool brings every management tool, so spawning changes nothing)`,
+			[
+				"subagent",
+				"subagent_status",
+				"subagent_result",
+				"subagent_steer",
+				"subagent_abort",
+				"subagent_resume",
+				"subagent_sessions",
+				"subagent_close",
+			].every((tool) => pi.activeTools.includes(tool)),
 			`tools=${pi.activeTools.join(",")}`,
 		);
 		// Point cwd at an empty dir so worktree isn't needed; shared mode only.

@@ -82,6 +82,7 @@ ensurePiModulePath();
 
 const {
 	applyRestore,
+	AUTO_SNAPSHOT_TIMEOUT_MS,
 	captureTree,
 	CheckpointsView,
 	cleanupPlan,
@@ -647,6 +648,42 @@ function testDisabledOnWindows(): void {
 	);
 }
 
+function testDisabledInSubagentChild(): void {
+	const previous = process.env.PI_SUBAGENT_CHILD;
+	process.env.PI_SUBAGENT_CHILD = "1";
+	try {
+		const pi = new FakePi();
+		gitCheckpoint(pi as never, "darwin");
+		assert(
+			"checkpoints register nothing in a subagent child",
+			pi.hooks.size === 0 && pi.commands.size === 0 && pi.tools.size === 0,
+			`hooks=${[...pi.hooks.keys()]} commands=${[...pi.commands.keys()]} tools=${[...pi.tools.keys()]}`,
+		);
+	} finally {
+		if (previous === undefined) delete process.env.PI_SUBAGENT_CHILD;
+		else process.env.PI_SUBAGENT_CHILD = previous;
+	}
+}
+
+async function testAutoSnapshotTimeout(): Promise<void> {
+	const repo = track(makeRepo());
+	fs.writeFileSync(join(repo, "a.txt"), "one\n");
+	const runner = makeRunner(repo);
+	const repoInfo = (await resolveRepo(runner))!;
+	const addTimeouts: Array<number | undefined> = [];
+	const recording: GitRunner = (args, options) => {
+		if (args[0] === "add") addTimeouts.push(options?.timeout);
+		return runner(args, options);
+	};
+	await snapshotOnce(recording, repoInfo, { timeoutMs: AUTO_SNAPSHOT_TIMEOUT_MS });
+	await captureTree(recording, repoInfo);
+	assert(
+		"automatic snapshots use a short timeout while manual captures keep the long one",
+		addTimeouts[0] === AUTO_SNAPSHOT_TIMEOUT_MS && (addTimeouts[1] ?? 0) > AUTO_SNAPSHOT_TIMEOUT_MS,
+		JSON.stringify(addTimeouts),
+	);
+}
+
 async function testExtensionWiring(): Promise<void> {
 	const repo = track(makeRepo());
 	fs.writeFileSync(join(repo, "a.txt"), "one\n");
@@ -768,6 +805,8 @@ try {
 	await testLinkedWorktree();
 	await testEmptyPatchDetection();
 	testDisabledOnWindows();
+	testDisabledInSubagentChild();
+	await testAutoSnapshotTimeout();
 	await testExtensionWiring();
 	console.log("All git-checkpoint tests passed");
 } finally {

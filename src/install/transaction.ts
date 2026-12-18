@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { cp, lstat, mkdir, open, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type {
 	OperationContext,
@@ -9,6 +9,7 @@ import type {
 	PlannedChange,
 } from "./contracts.ts";
 import { AgentsError } from "./contracts.ts";
+import { acquireOperationLock } from "./lock.ts";
 import { assertSnapshotEqual, getPlanInternal, readSnapshot, type Snapshot } from "./planner.ts";
 import { validateDestination, validateSafeRoots } from "./safety.ts";
 
@@ -74,20 +75,7 @@ export async function applyPlan(
 		else throw error;
 	}
 	await mkdir(agents, { recursive: true });
-	const lockPath = join(agents, ".operation.lock");
-	let lock;
-	try {
-		lock = await open(lockPath, "wx", 0o600);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "EEXIST")
-			throw new AgentsError(
-				"operation-in-progress",
-				"Another agents operation is in progress.",
-				undefined,
-				{ cause: error },
-			);
-		throw error;
-	}
+	const lock = await acquireOperationLock(agents);
 	const transactionRoot = join(agents, ".transactions", operationId);
 	const backupRoot = join(transactionRoot, "backup");
 	const stageRoot = join(transactionRoot, "stage");
@@ -178,8 +166,7 @@ export async function applyPlan(
 			{ cause: error },
 		);
 	} finally {
-		await lock.close().catch(() => undefined);
-		await rm(lockPath, { force: true }).catch(() => undefined);
+		await lock.release();
 		await rmdir(join(agents, ".transactions")).catch(() => undefined);
 		if (!agentsExisted) await rmdir(agents).catch(() => undefined);
 	}

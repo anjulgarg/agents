@@ -1,4 +1,4 @@
-import type { UserMessage } from "@earendil-works/pi-ai/compat";
+import type { UserMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { completeDirectRequest } from "../lib/direct-completion.ts";

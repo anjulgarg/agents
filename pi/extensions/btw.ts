@@ -1,4 +1,4 @@
-import type { AssistantMessage, UserMessage } from "@earendil-works/pi-ai/compat";
+import type { AssistantMessage, UserMessage } from "@earendil-works/pi-ai";
 import {
 	getMarkdownTheme,
 	type ExtensionAPI,

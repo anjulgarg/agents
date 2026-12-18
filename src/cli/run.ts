@@ -6,8 +6,17 @@ import type { ComponentId, InspectionContext } from "../domain/contracts.ts";
 import { compareComponents, components, resolveProfile } from "../registry/index.ts";
 import { App } from "../ui/App.ts";
 import type { AgentsUiServices, OperationPlanView } from "../ui/contracts.ts";
-import { renderError, renderList, renderPreview, renderResult } from "../ui/presenters.ts";
+import {
+	renderDoctor,
+	renderError,
+	renderList,
+	renderPreview,
+	renderResult,
+} from "../ui/presenters.ts";
 import { CliArgumentError, parseCliArgs } from "./parse.ts";
+import { shortRevision } from "../domain/source-revision.ts";
+import { spawn } from "node:child_process";
+import { updateSource, type SourceUpdate } from "./update.ts";
 
 export interface CliIo {
 	readonly stdout: { write(value: string): unknown; columns?: number; isTTY?: boolean };
@@ -19,6 +28,28 @@ export interface RunCliDependencies {
 	readonly services: AgentsUiServices;
 	readonly sourceRoot: string;
 	readonly renderInteractive?: typeof render;
+	/** Pull and rebuild the source checkout (`agents update`). */
+	readonly updateSource?: (sourceRoot: string) => Promise<SourceUpdate>;
+	/** Run this CLI again in a fresh process, so the updated code performs the install. */
+	readonly relaunch?: (
+		args: readonly string[],
+		capture: boolean,
+	) => Promise<{ code: number; stdout: string }>;
+}
+
+function relaunchCli(
+	args: readonly string[],
+	capture: boolean,
+): Promise<{ code: number; stdout: string }> {
+	return new Promise((resolve) => {
+		const child = spawn(process.execPath, [...process.execArgv, process.argv[1]!, ...args], {
+			stdio: capture ? ["inherit", "pipe", "inherit"] : "inherit",
+		});
+		let stdout = "";
+		child.stdout?.on("data", (chunk) => (stdout += chunk));
+		child.on("error", () => resolve({ code: 1, stdout }));
+		child.on("close", (code) => resolve({ code: code ?? 1, stdout }));
+	});
 }
 
 function writeLine(stream: { write(value: string): unknown }, value: string): void {
@@ -26,14 +57,21 @@ function writeLine(stream: { write(value: string): unknown }, value: string): vo
 }
 
 function hasExplicitSelection(options: ReturnType<typeof parseCliArgs>): boolean {
-	return Boolean(options.profile || options.components.length || options.category || options.all);
+	return Boolean(
+		options.profile ||
+		options.components.length ||
+		options.category ||
+		options.all ||
+		options.managed,
+	);
 }
 
 function operationSelection(
 	options: ReturnType<typeof parseCliArgs>,
 	defaultInstall: boolean,
+	managedIds: readonly ComponentId[] = [],
 ): readonly ComponentId[] {
-	const selected = new Set<ComponentId>(options.components);
+	const selected = new Set<ComponentId>([...options.components, ...managedIds]);
 	if (options.profile) for (const id of resolveProfile(options.profile)) selected.add(id);
 	if (options.category)
 		for (const component of components)
@@ -89,21 +127,75 @@ export async function runCli(
 				io.stdout,
 				options.json
 					? JSON.stringify(listJson(inspection))
-					: renderList(inspection, components, io.stdout.columns ?? 80),
+					: renderList(inspection, components, io.stdout.columns ?? 80, false),
 			);
 			return 0;
 		}
-		if (options.command === "doctor" && options.json) {
+		if (options.command === "doctor" && (options.json || !io.stdout.isTTY)) {
+			// Without a terminal, print the report instead of starting the interactive UI.
 			const report = await dependencies.services.runDoctor(context);
-			writeLine(io.stdout, JSON.stringify(doctorJson(report)));
+			writeLine(
+				io.stdout,
+				options.json
+					? JSON.stringify(doctorJson(report))
+					: renderDoctor(report, io.stdout.columns ?? 100, false),
+			);
 			return report.checks.some(({ severity }) => severity === "failure") ? 1 : 0;
 		}
-		const mutation = options.command === "install" || options.command === "remove";
+		const mutation =
+			options.command === "install" || options.command === "remove" || options.command === "update";
 		if (mutation && !io.stdout.isTTY && !options.yes) {
 			throw new CliArgumentError("Non-interactive mutation requires explicit --yes confirmation.");
 		}
+		const managedIds =
+			options.managed || options.command === "update"
+				? (await dependencies.services.inspect(context)).components
+						.filter(({ managed }) => managed)
+						.map(({ id }) => id)
+				: [];
+		if ((options.managed || options.command === "update") && !managedIds.length) {
+			throw new CliArgumentError("Nothing is installed yet. Run agents install first.");
+		}
+		if (options.command === "update") {
+			const update = await (dependencies.updateSource ?? updateSource)(context.sourceRoot);
+			if (!options.json)
+				writeLine(
+					io.stdout,
+					update.from === update.to
+						? `Source is up to date at ${shortRevision(update.to)}.`
+						: `Updated source ${shortRevision(update.from)} -> ${shortRevision(update.to)}${update.installedDependencies ? " (dependencies reinstalled)" : ""}.`,
+				);
+			const installArgs = [
+				"install",
+				"--managed",
+				...(options.yes ? ["--yes"] : []),
+				...(options.json ? ["--json"] : []),
+				...(options.home ? ["--home", context.home] : []),
+			];
+			const install = await (dependencies.relaunch ?? relaunchCli)(installArgs, options.json);
+			if (options.json) {
+				let installResult: unknown = null;
+				try {
+					installResult = JSON.parse(install.stdout);
+				} catch {
+					/* The child reported its own error on stderr. */
+				}
+				writeLine(
+					io.stdout,
+					JSON.stringify({
+						schemaVersion: 1,
+						status: install.code === 0 ? "success" : "failure",
+						update,
+						install: installResult,
+					}),
+				);
+			} else if (install.code === 0) {
+				writeLine(io.stdout, "Run /reload in open Pi sessions to load the update.");
+			}
+			return install.code;
+		}
 		if (mutation && options.yes) {
-			const ids = operationSelection(options, true);
+			const ids = operationSelection(options, true, managedIds);
 			if (options.command === "remove" && !ids.length) {
 				throw new CliArgumentError("Remove requires --component, --profile, --category, or --all.");
 			}
@@ -115,13 +207,15 @@ export async function runCli(
 			if (options.json) {
 				writeLine(io.stdout, JSON.stringify({ schemaVersion: 1, status: "success", plan, result }));
 			} else {
-				writeLine(io.stdout, renderPreview(plan, io.stdout.columns ?? 80, components));
-				writeLine(io.stdout, renderResult(result, io.stdout.columns ?? 80));
+				writeLine(io.stdout, renderPreview(plan, io.stdout.columns ?? 80, components, false));
+				writeLine(io.stdout, renderResult(result, io.stdout.columns ?? 80, false));
 			}
 			return 0;
 		}
 		const initialSelection =
-			mutation && hasExplicitSelection(options) ? operationSelection(options, false) : undefined;
+			mutation && hasExplicitSelection(options)
+				? operationSelection(options, false, managedIds)
+				: undefined;
 		const instance = (dependencies.renderInteractive ?? render)(
 			React.createElement(App, {
 				command: options.command,
