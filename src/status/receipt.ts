@@ -4,13 +4,18 @@ import type { ComponentId, ReadOnlyFileSystem, ReceiptInspection } from "../doma
 import { isRecord } from "../domain/util.ts";
 
 const componentIdPattern =
-	/^(?:skill|pi-extension|pi-config|pi-package|pi-prompt|pi-theme|instructions|harness):[a-z0-9]+(?:-[a-z0-9]+)*$/;
+	/^(?:skill|pi-skill|pi-extension|pi-config|pi-package|pi-prompt|pi-theme|instructions|harness):[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /**
  * Ids of retired categories stay parseable so an upgrade over an older install keeps
  * inferring ownership for every component that is still in the catalog.
  */
 const retiredComponentIdPattern = /^pi-team:[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+// Older "instructions:shared" receipts included both Pi and the other agents.
+export function isPiInstructionOutput(output: unknown): boolean {
+	return isRecord(output) && output.path === ".pi/agent/AGENTS.md";
+}
 
 function malformed(path: string, warning: string): ReceiptInspection {
 	return {
@@ -75,6 +80,8 @@ export async function readReceipt(
 			return malformed(path, "Install receipt is malformed; ownership was not inferred.");
 		}
 		if (!retired) managed.add(id as ComponentId);
+		if (id === "instructions:shared" && entry.outputs.some(isPiInstructionOutput))
+			managed.add("instructions:pi");
 	}
 	return {
 		path,

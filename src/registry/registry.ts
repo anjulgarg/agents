@@ -7,7 +7,7 @@ import type {
 	OutputDefinition,
 	ProfileDefinition,
 } from "../domain/contracts.ts";
-import { components, piComponentIds, skillIds } from "./catalog.ts";
+import { components, piComponentIds, piSkillIds, skillIds } from "./catalog.ts";
 
 export type RegistryErrorCode =
 	| "duplicate-id"
@@ -32,14 +32,14 @@ export const profiles: readonly ProfileDefinition[] = [
 	{
 		id: "default",
 		label: "Default",
-		description: "Complete available agent configuration.",
-		components: components.map(({ id }) => id),
+		description: "Pi resources and all three skills for Pi only.",
+		components: [...piComponentIds, "instructions:pi", ...piSkillIds],
 	},
 	{
 		id: "pi",
 		label: "Pi",
-		description: "All Pi resources and required shared instructions.",
-		components: [...piComponentIds, "instructions:shared"],
+		description: "Pi resources and the required planning skill for Pi only.",
+		components: [...piComponentIds, "instructions:pi"],
 	},
 	{
 		id: "skills",

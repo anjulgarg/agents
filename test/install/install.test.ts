@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ComponentId } from "../../src/domain/contracts.ts";
 import { AgentsError, applyPlan, planInstall, planRemove } from "../../src/install/index.ts";
 import { resolveProfile } from "../../src/registry/index.ts";
+import { readReceipt } from "../../src/status/receipt.ts";
 
 const roots: string[] = [];
 const sourceRoot = resolve(".");
@@ -63,6 +64,36 @@ const fixed = () => new Date("2026-01-01T00:00:00.000Z");
 
 // T1: complete profile, exact Pi package model, and idempotency.
 describe("transactional install", () => {
+	it("splits a legacy instruction receipt without changing other agents or accepting their drift", async () => {
+		const target = await home();
+		const context = { home: target, sourceRoot, now: fixed };
+		const receiptPath = join(target, ".agents/anjulgarg-agents.json");
+		await applyPlan(
+			context,
+			await planInstall(context, ["instructions:pi", "instructions:shared"]),
+		);
+		const receipt = await object(receiptPath);
+		const shared = receipt.components["instructions:shared"];
+		const previous = structuredClone(shared);
+		shared.outputs.push(...receipt.components["instructions:pi"].outputs);
+		delete receipt.components["instructions:pi"];
+		await writeFile(receiptPath, JSON.stringify(receipt));
+		expect((await readReceipt(target)).managedComponents.has("instructions:pi")).toBe(true);
+		const external = join(target, ".claude/AGENTS.md");
+		await writeFile(external, "personal edits");
+		await applyPlan(context, await planInstall(context, resolveProfile("pi")));
+		const upgraded = (await object(receiptPath)).components;
+		expect(upgraded["instructions:shared"]).toEqual(previous);
+		expect(upgraded["instructions:pi"].outputs.map(({ path }: { path: string }) => path)).toEqual([
+			".pi/agent/AGENTS.md",
+		]);
+		expect(await text(external)).toBe("personal edits");
+		await applyPlan(context, await planRemove(context, resolveProfile("pi")));
+		expect(await text(external)).toBe("personal edits");
+		expect(await exists(join(target, ".pi/agent/AGENTS.md"))).toBe(false);
+		expect((await object(receiptPath)).components).toEqual({ "instructions:shared": previous });
+	});
+
 	it("replaces Pi instructions instead of retaining duplicate managed blocks", async () => {
 		const target = await home();
 		const destination = join(target, ".pi/agent/AGENTS.md");
@@ -74,13 +105,11 @@ describe("transactional install", () => {
 
 		await applyPlan(
 			{ home: target, sourceRoot },
-			await planInstall({ home: target, sourceRoot, now: fixed }, ["instructions:shared"]),
+			await planInstall({ home: target, sourceRoot, now: fixed }, ["instructions:pi"]),
 		);
 
 		expect(await text(destination)).toBe(await text(join(sourceRoot, "pi/AGENTS.md")));
-		const second = await planInstall({ home: target, sourceRoot, now: fixed }, [
-			"instructions:shared",
-		]);
+		const second = await planInstall({ home: target, sourceRoot, now: fixed }, ["instructions:pi"]);
 		expect(second.changes).toEqual([]);
 	});
 

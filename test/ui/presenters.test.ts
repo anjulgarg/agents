@@ -24,7 +24,7 @@ const byInspection = new Map(statuses.components.map((item) => [item.id, item]))
 const plan = {
 	operation: "install" as const,
 	requested: ["pi-extension:plan-mode" as const],
-	resolved: ["pi-extension:plan-mode" as const, "skill:foreman-plan" as const],
+	resolved: ["pi-extension:plan-mode" as const, "pi-skill:foreman-plan" as const],
 	changes: [
 		{
 			action: "write",

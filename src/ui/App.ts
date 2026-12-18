@@ -46,11 +46,12 @@ export interface AppProps {
 const categories: readonly ("all" | ComponentCategory)[] = ["all", ...COMPONENT_CATEGORIES];
 
 function initialInstallSelection(inspection: SystemInspection): Set<ComponentId> {
+	const defaults = new Set(resolveProfile("default"));
 	const installed = inspection.components
-		.filter(({ status }) => status === "installed")
+		.filter(({ id, status }) => defaults.has(id) && status === "installed")
 		.map(({ id }) => id);
 	if (installed.length) return new Set(installed);
-	return new Set(resolveProfile("default"));
+	return defaults;
 }
 
 function selectableForRemove(inspection: SystemInspection): Set<ComponentId> {

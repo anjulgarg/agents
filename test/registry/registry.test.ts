@@ -77,7 +77,7 @@ async function errorCode(action: () => Promise<unknown>): Promise<string | undef
 describe("component registry", () => {
 	it("contains the exact approved inventory and valid source resources", async () => {
 		await expect(validateRegistry(components, process.cwd())).resolves.toBeUndefined();
-		expect(components.length).toBe(3 + 29 + 4);
+		expect(components.length).toBe(3 + 29 + 5 + 3);
 		expect(components.filter(({ category }) => category === "skill").map(({ id }) => id)).toEqual(
 			skillIds,
 		);
@@ -88,7 +88,11 @@ describe("component registry", () => {
 			"pi-config:keybindings",
 			"pi-theme:foreman",
 			"pi-prompt:orchestrate",
+			"instructions:pi",
 			"instructions:shared",
+			"pi-skill:foreman-plan",
+			"pi-skill:foreman-review",
+			"pi-skill:foreman-worker",
 		]);
 		expect(JSON.stringify(components)).not.toMatch(/(?:enabledModels|models(?:-store)?\.json)/);
 	});
@@ -96,16 +100,20 @@ describe("component registry", () => {
 	it("resolves exact deterministic profile closures", () => {
 		const defaultIds = resolveProfile("default");
 		const piIds = resolveProfile("pi");
-		expect(defaultIds).toHaveLength(components.length);
+		expect(defaultIds).toHaveLength(components.length - 4);
 		expect(piIds).toHaveLength(
 			components.filter(({ category }) =>
 				["pi-extension", "pi-config", "pi-package", "pi-prompt", "pi-theme"].includes(category),
 			).length + 2,
 		);
 		expect(resolveProfile("skills")).toEqual(skillIds);
-		expect(new Set(defaultIds)).toEqual(new Set(components.map(({ id }) => id)));
-		expect(piIds).toContain("instructions:shared");
-		expect(piIds.filter((id) => id.startsWith("skill:"))).toEqual(["skill:foreman-plan"]);
+		expect(new Set(defaultIds)).toEqual(
+			new Set([...piIds, "pi-skill:foreman-review", "pi-skill:foreman-worker"]),
+		);
+		expect(piIds).toContain("instructions:pi");
+		expect(defaultIds).not.toContain("instructions:shared");
+		expect(defaultIds.some((id) => id.startsWith("skill:"))).toBe(false);
+		expect(piIds.filter((id) => id.startsWith("pi-skill:"))).toEqual(["pi-skill:foreman-plan"]);
 		expect(profiles.map(({ id }) => id)).toEqual(["default", "pi", "skills"]);
 		expect(resolveProfile("default")).toEqual(defaultIds);
 	});
@@ -113,7 +121,7 @@ describe("component registry", () => {
 	it("adds mandatory dependencies and stable-sorts by category then label", () => {
 		expect(resolveSelection(["pi-extension:plan-mode"])).toEqual([
 			"pi-extension:plan-mode",
-			"skill:foreman-plan",
+			"pi-skill:foreman-plan",
 		]);
 	});
 

@@ -67,28 +67,33 @@ failed transaction.
 
 ## Profiles and components
 
-| Profile   | Includes                                          |
-| --------- | ------------------------------------------------- |
-| `default` | Every approved component available in the catalog |
-| `pi`      | Pi resources plus shared instructions             |
-| `skills`  | All retained cross-harness skills                 |
+| Profile   | Includes                                                    |
+| --------- | ----------------------------------------------------------- |
+| `default` | Pi resources, Pi instructions and all three skills for Pi   |
+| `pi`      | Pi resources, Pi instructions and the planning skill for Pi |
+| `skills`  | Shared skills for agents that read `~/.agents/skills`       |
 
-Components can also be selected directly:
+The `default` and `pi` profiles keep instructions and skills under `~/.pi/agent`. They leave
+Claude Code, Cursor, Codex, OpenCode and shared skills alone. Foreman still records the
+installation in `~/.agents/anjulgarg-agents.json`.
+
+Choose other agents explicitly. `instructions:shared` applies [Foreman guidance](pi/AGENTS.md)
+to Claude Code, Cursor, Codex and OpenCode together. This replaces Claude and Cursor's
+`AGENTS.md` files. Review existing files before opting in. Selecting `--all` includes both
+shared instructions and shared skills.
 
 ```bash
-agents install --category skill --yes
-agents install --component skill:foreman-plan --yes
-agents remove --component skill:foreman-plan --yes
+agents install --component instructions:shared
+agents install --profile skills
+agents install --component pi-skill:foreman-review
+agents install --component skill:foreman-plan
+agents remove --component skill:foreman-plan
 agents list
 agents doctor
 ```
 
-The catalog covers `skill`, `pi-extension`, `pi-config`, `pi-package`, `pi-prompt`, `pi-theme`,
-and `instructions` resources. Dependencies are resolved automatically.
-
-Both `default` and `pi` install [shared instructions](pi/AGENTS.md) for Pi, Claude Code, Codex,
-Cursor, and OpenCode. They ask agents to lead with the answer, keep routine replies under
-100 words when practical, and verify their work before reporting back.
+The catalog covers `skill`, `pi-skill`, `pi-extension`, `pi-config`, `pi-package`, `pi-prompt`,
+`pi-theme` and `instructions`. Dependencies resolve automatically.
 
 ## Explore the stack
 

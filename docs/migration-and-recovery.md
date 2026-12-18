@@ -15,6 +15,18 @@ agents install --home "$fixture" --component skill:foreman-plan --yes
 
 Legacy direct extension copies are recognized before a receipt. Installing the matching component removes only approved legacy destinations and replaces loading with the filtered local package entry. Unknown skills and unrelated harness files remain untouched. Never invoke the retired Python installer to build a migration fixture; copy current repository resources into the old destination shape.
 
+## Upgrading from shared instructions
+
+Earlier versions bundled Pi with four other agents under `instructions:shared`. The installer now
+tracks Pi separately as `instructions:pi`. Upgrading or removing the `pi` or `default` profile
+leaves previous cross-agent files and shared skills in place. The old receipt is split on the
+next transaction. No reinstall of those other agents is required.
+
+To manage the other agents together, select `instructions:shared` explicitly. Review and back up
+their files before removal. Removing the shared component deletes its Claude and Cursor copies
+and removes the managed blocks from Claude Code, Codex and OpenCode. The `skills` profile manages
+only the shared copies. Pi-specific copies use `pi-skill:` IDs.
+
 ## Retired teams components
 
 The `pi-extension:team` and `pi-team:product` components were removed from the catalog. An older receipt that still lists them stays valid and keeps inferring ownership for every remaining component. Installing `pi-extension:subagent`, any profile, or the default selection prunes the retired artifacts: `.pi/agent/teams/product.json`, the legacy `.pi/agent/extensions/team/index.ts` copy, the `+pi/extensions/team/index.ts` local package filter, and the retired receipt entries. An empty `.pi/agent/teams` directory is inert and can be removed manually. The complete pre-removal implementation stays available in Git under the `archive/teams` tag.

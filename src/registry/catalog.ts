@@ -71,10 +71,22 @@ const skillComponents: ComponentDefinition[] = skills.map((slug) => ({
 	requirements: [NODE],
 }));
 
+// Pi also discovers ~/.agents/skills. Its own profiles must never install there.
+const piSkills: ComponentDefinition[] = skills.map((slug) => ({
+	id: `pi-skill:${slug}`,
+	category: "pi-skill",
+	label: title(slug),
+	description: `${title(slug)} for Pi only.`,
+	resources: [{ path: `skills/${slug}`, kind: "directory" }],
+	outputs: [{ strategy: "copy", destination: `.pi/agent/skills/${slug}` }],
+	dependsOn: [],
+	requirements: [NODE, PI],
+}));
+
 function extensionDependencies(slug: string): ComponentId[] {
 	switch (slug) {
 		case "plan-mode":
-			return ["skill:foreman-plan"];
+			return ["pi-skill:foreman-plan"];
 		default:
 			return [];
 	}
@@ -164,15 +176,24 @@ const otherComponents: ComponentDefinition[] = [
 		requirements: [NODE, PI],
 	},
 	{
+		id: "instructions:pi",
+		category: "instructions",
+		label: "Pi Instructions",
+		description: "Always-on guidance for Pi only.",
+		resources: [{ path: "pi/AGENTS.md", kind: "file" }],
+		outputs: [{ strategy: "copy", destination: ".pi/agent/AGENTS.md" }],
+		dependsOn: [],
+		requirements: [],
+	},
+	{
 		id: "instructions:shared",
 		category: "instructions",
-		label: "Shared Instructions",
-		description: "Always-on guidance shared across supported harnesses.",
+		label: "Other Agents’ Instructions",
+		description: "Opt in to instructions for Claude Code, Cursor, Codex and OpenCode.",
 		resources: [{ path: "pi/AGENTS.md", kind: "file" }],
 		outputs: [
 			block(".codex/AGENTS.md"),
 			block(".config/opencode/AGENTS.md"),
-			{ strategy: "copy", destination: ".pi/agent/AGENTS.md" },
 			{ strategy: "copy", destination: ".claude/AGENTS.md" },
 			block(".claude/CLAUDE.md", "@AGENTS.md"),
 			{ strategy: "copy", destination: ".cursor/AGENTS.md" },
@@ -186,9 +207,11 @@ export const components: readonly ComponentDefinition[] = [
 	...skillComponents,
 	...extensionComponents,
 	...otherComponents,
+	...piSkills,
 ];
 
-export const skillIds = skills.map((slug) => `skill:${slug}` as ComponentId);
+export const skillIds = skillComponents.map(({ id }) => id);
+export const piSkillIds = piSkills.map(({ id }) => id);
 export const piComponentIds = components
 	.filter(
 		({ category }) =>

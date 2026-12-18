@@ -90,7 +90,8 @@ export interface SelectorRenderState {
 }
 
 const categoryLabels: Record<ComponentDefinition["category"], string> = {
-	skill: "Skills",
+	skill: "Shared Skills",
+	"pi-skill": "Pi Skills",
 	"pi-extension": "Pi Extensions",
 	"pi-config": "Pi Configuration",
 	"pi-package": "Pi Packages",

@@ -80,7 +80,7 @@ export class FakeServices implements AgentsUiServices {
 	}
 	private plan(operation: "install" | "remove", ids: readonly ComponentId[]): OperationPlanView {
 		const resolved = ids.includes("pi-extension:plan-mode")
-			? [...ids, "skill:foreman-plan" as ComponentId]
+			? [...ids, "pi-skill:foreman-plan" as ComponentId]
 			: ids;
 		const plan = {
 			operation,

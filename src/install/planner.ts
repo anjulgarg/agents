@@ -11,7 +11,7 @@ import {
 	validateRegistry,
 	RegistryError,
 } from "../registry/registry.ts";
-import { readReceipt } from "../status/receipt.ts";
+import { isPiInstructionOutput, readReceipt } from "../status/receipt.ts";
 import {
 	AgentsError,
 	type InstallStateV1,
@@ -153,8 +153,19 @@ async function loadState(home: string): Promise<InstallStateV1 | undefined> {
 	if (inspected.schemaState === "malformed")
 		throw new AgentsError("unsupported-state", "Install receipt is malformed.");
 	if (inspected.schemaState === "absent") return undefined;
-	const value = await parseObject(inspected.path, false);
-	return value as unknown as InstallStateV1;
+	const state = (await parseObject(inspected.path, false)) as unknown as InstallStateV1;
+	const shared = state.components["instructions:shared"];
+	if (shared?.outputs.some(isPiInstructionOutput)) {
+		state.components["instructions:pi"] ??= {
+			...shared,
+			outputs: shared.outputs.filter(isPiInstructionOutput),
+		};
+		state.components["instructions:shared"] = {
+			...shared,
+			outputs: shared.outputs.filter((output) => !isPiInstructionOutput(output)),
+		};
+	}
+	return state;
 }
 
 function managedBlock(
@@ -380,6 +391,18 @@ async function buildPlan(
 	const entries: InstallStateV1["components"] = {} as InstallStateV1["components"];
 	for (const id of [...managed].sort()) {
 		const component = getComponent(id);
+		// Don't read or re-baseline unrelated files, including previous cross-agent installs.
+		const previous = state?.components[id];
+		if (
+			previous &&
+			!selected.has(id) &&
+			component.outputs.every(
+				({ destination }) => !desired.has(resolveContainedPath(roots.home, destination)),
+			)
+		) {
+			entries[id] = previous;
+			continue;
+		}
 		const resourceDigests: string[] = [];
 		for (const resource of component.resources)
 			if (resource.kind !== "external")

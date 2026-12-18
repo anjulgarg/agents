@@ -5,6 +5,7 @@ export const COMPONENT_CATEGORIES = [
 	"pi-package",
 	"pi-prompt",
 	"pi-theme",
+	"pi-skill",
 	"instructions",
 ] as const;
 

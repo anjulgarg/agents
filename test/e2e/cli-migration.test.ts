@@ -13,6 +13,19 @@ function jsonOutput(output: string): any {
 	return JSON.parse(output);
 }
 
+function expectDefaultInstall(listed: {
+	components: { id: string; status: string; managed: boolean }[];
+}): void {
+	const defaults = new Set<string>(resolveProfile("default"));
+	for (const component of listed.components) {
+		const selected = defaults.has(component.id);
+		expect(component).toMatchObject({
+			managed: selected,
+			status: selected ? "installed" : "available",
+		});
+	}
+}
+
 async function install(home: string, selection: readonly string[] = []): Promise<any> {
 	const result = await runAgents(home, ["install", ...selection, "--yes", "--json"]);
 	expect(result, result.stderr).toMatchObject({ code: 0, stderr: "" });
@@ -29,9 +42,50 @@ describe("temporary-home CLI parity", () => {
 		expect(listed.code).toBe(0);
 		const inspection = jsonOutput(listed.stdout);
 		expect(inspection.components).toHaveLength(components.length);
+		expectDefaultInstall(inspection);
+	});
+
+	it.each(["pi", "default"])("keeps %s installation and removal inside Pi", async (profile) => {
+		const { home } = await fixtureHome();
+		const paths = [
+			".claude/AGENTS.md",
+			".claude/CLAUDE.md",
+			".cursor/AGENTS.md",
+			".codex/AGENTS.md",
+			".config/opencode/AGENTS.md",
+			".agents/skills/foreman-plan/SKILL.md",
+		];
+		for (const path of paths) {
+			await mkdir(dirname(join(home, path)), { recursive: true });
+			await writeFile(join(home, path), "keep " + path);
+		}
+		const result = await install(home, ["--profile", profile]);
 		expect(
-			inspection.components.every(({ status, managed }: any) => status === "installed" && managed),
+			result.plan.changes.every(
+				({ path }: { path: string }) =>
+					path.startsWith(join(home, ".pi") + "/") ||
+					path === join(home, ".agents/anjulgarg-agents.json"),
+			),
 		).toBe(true);
+		for (const path of paths) expect(await readFile(join(home, path), "utf8")).toBe("keep " + path);
+		const removed = await runAgents(home, ["remove", "--profile", profile, "--yes", "--json"]);
+		expect(removed.code, removed.stderr).toBe(0);
+		for (const path of paths) expect(await readFile(join(home, path), "utf8")).toBe("keep " + path);
+	});
+
+	it("installs other agents' guidance only when selected", async () => {
+		const { home } = await fixtureHome();
+		await install(home, ["--component", "instructions:shared"]);
+		const files = await inventory(home);
+		for (const path of [
+			".claude/AGENTS.md",
+			".claude/CLAUDE.md",
+			".cursor/AGENTS.md",
+			".codex/AGENTS.md",
+			".config/opencode/AGENTS.md",
+		])
+			expect(files[path]).toBeDefined();
+		expect(files[".pi/agent/AGENTS.md"]).toBeUndefined();
 	});
 
 	it("T1 installs a category into its own empty home", async () => {
@@ -65,8 +119,8 @@ describe("temporary-home CLI parity", () => {
 		const { home } = await fixtureHome();
 		const result = await install(home, ["--component", "pi-extension:plan-mode"]);
 		expect(result.plan.requested).toEqual(["pi-extension:plan-mode"]);
-		expect(result.plan.resolved).toEqual(["pi-extension:plan-mode", "skill:foreman-plan"]);
-		expect(await readFile(join(home, ".agents/skills/foreman-plan/SKILL.md"), "utf8")).toContain(
+		expect(result.plan.resolved).toEqual(["pi-extension:plan-mode", "pi-skill:foreman-plan"]);
+		expect(await readFile(join(home, ".pi/agent/skills/foreman-plan/SKILL.md"), "utf8")).toContain(
 			"foreman-plan",
 		);
 	});
@@ -159,9 +213,7 @@ describe("temporary-home CLI parity", () => {
 		expect(settings.packages).toContain("./packages/pi-mcp-adapter");
 		expect(settings.packages).not.toContain("npm:pi-mcp-adapter@2.15.0");
 		const after = jsonOutput((await runAgents(home, ["list", "--json"])).stdout);
-		expect(
-			after.components.every(({ status, managed }: any) => status === "installed" && managed),
-		).toBe(true);
+		expectDefaultInstall(after);
 		expect(after.unmanagedSkills.map(({ name }: any) => name)).toContain("find-skills");
 		expect(await readFile(join(home, ".agents/skills/find-skills/SKILL.md"), "utf8")).toBe(
 			"unmanaged\n",

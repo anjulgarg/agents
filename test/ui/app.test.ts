@@ -1,7 +1,7 @@
 import React from "react";
 import { render } from "ink-testing-library";
 import { afterEach, describe, expect, it } from "vitest";
-import { components } from "../../src/registry/index.ts";
+import { components, resolveProfile } from "../../src/registry/index.ts";
 import { App } from "../../src/ui/App.ts";
 import { FakeServices, inspection } from "./fakes.ts";
 
@@ -59,7 +59,7 @@ describe("interactive dashboard and selector", () => {
 		view.stdin.write("\r");
 		await pause();
 		expect(view.lastFrame()).toContain("Review install");
-		expect(view.lastFrame()).toContain("Dependency-added: skill:foreman-plan");
+		expect(view.lastFrame()).toContain("Dependency-added: pi-skill:foreman-plan");
 		expect(view.lastFrame()).toContain("Requirements:");
 		view.stdin.write("\r");
 		await pause();
@@ -76,7 +76,9 @@ describe("interactive dashboard and selector", () => {
 			React.createElement(App, { command: "install", services: fresh, context }),
 		);
 		await pause();
-		expect(install.lastFrame()).toContain(`Selected ${components.length}/${components.length}`);
+		expect(install.lastFrame()).toContain(
+			`Selected ${resolveProfile("default").length}/${components.length}`,
+		);
 		install.stdin.write("\u001B");
 		await pause();
 		expect(fresh.applyCalls).toBe(0);
@@ -97,5 +99,22 @@ describe("interactive dashboard and selector", () => {
 		await pause();
 		expect(legacy.applyCalls).toBe(0);
 		remove.unmount();
+	});
+
+	it("does not preselect shared components from a prior install", async () => {
+		const installed = { status: "installed" as const, managed: true };
+		const services = new FakeServices(
+			inspection({
+				"instructions:shared": installed,
+				"skill:foreman-plan": installed,
+				"instructions:pi": installed,
+			}),
+		);
+		const view = render(React.createElement(App, { command: "install", services, context }));
+		await pause();
+		view.stdin.write("\r");
+		await pause();
+		expect(services.plans[0]?.requested).toEqual(["instructions:pi"]);
+		view.unmount();
 	});
 });
