@@ -111,27 +111,19 @@ export function cleanStepText(text: string): string {
 
 export function extractPlanItems(message: string): PlanItem[] {
 	const items: PlanItem[] = [];
-	const headerMatch = message.match(/\*{0,2}Plan:\*{0,2}\s*\n/i);
+	// A discussion of a "draft plan:" or "rollback plan:" is not an execution offer.
+	const headerMatch = /^[ \t]*(?:#{1,6}[ \t]+)?\*{0,2}Plan:\*{0,2}[ \t]*\r?\n(?=\s*1[.)]\s)/im.exec(
+		message,
+	);
 	if (!headerMatch) return items;
 
-	const planSection = message.slice(message.indexOf(headerMatch[0]) + headerMatch[0].length);
-	const numberedPattern = /^\s*(\d+)[.)]\s+\*{0,2}([^*\n]+)/gm;
+	const planSection = message.slice(headerMatch.index + headerMatch[0].length);
+	const numberedPattern = /^[ \t]*\d+[.)][ \t]+(.+)$/gm;
 
 	for (const match of planSection.matchAll(numberedPattern)) {
-		const text = match[2]
-			.trim()
-			.replace(/\*{1,2}$/, "")
-			.trim();
-		if (
-			text.length > 5 &&
-			!text.startsWith("`") &&
-			!text.startsWith("/") &&
-			!text.startsWith("-")
-		) {
-			const cleaned = cleanStepText(text);
-			if (cleaned.length > 3) {
-				items.push({ step: items.length + 1, text: cleaned, completed: false });
-			}
+		const cleaned = cleanStepText(match[1].trim());
+		if (cleaned) {
+			items.push({ step: items.length + 1, text: cleaned, completed: false });
 		}
 	}
 	return items;

@@ -35,14 +35,16 @@ interface PlanningSkill {
 const BUILD_MODE_GUIDANCE =
 	"[BUILD MODE ACTIVE]\nPlan-mode restrictions are disabled. Full tool access is available; do not claim that a build-mode switch is still required.";
 
-// Pi-specific delivery contract injected alongside the planning skill. The skill itself
-// stays harness-neutral and never gates implementation; plan-mode behavior lives here.
-const READ_ONLY_DELIVERY_CONTRACT = `Read-only delivery contract (overrides only the skill's artifact-location, file-writing, and plan-path return instructions):
-- Keep every discovery, design approval, separate plan confirmation, fidelity, and validation requirement in the skill.
-- Remain read-only. Do not create or modify the repository plan document while plan mode is active.
-- After explicit plan confirmation, use the skill's plan template as the plan structure but present the completed, validated plan in chat.
-- Conclude the chat response with a "Plan:" header and a numbered execution summary. Each item must identify one ordered feature or integration outcome so approval and execution controls can be offered.
-- Do not implement the plan. Wait for the user to transition explicitly into execution.`;
+const EXECUTE_PLAN = "Execute the plan (track progress)";
+
+// Applies even when the installed skill is missing or predates adaptive planning.
+const READ_ONLY_DELIVERY_CONTRACT = `Read-only delivery contract. These rules override any conflicting skill instructions.
+- Inspect first. Ask only about material choices. Reuse decisions the user already made.
+- For a simple fix, give one step with verification. For a feature or moderate refactor, give a short plan in chat.
+- For complex or high-risk work, obtain design approval before detailing the plan. During design discussion, omit the execution summary.
+- Never ask separately for permission to draft a plan. Keep it in chat, even for complex work. Do not write files.
+- Only when ready for execution, finish with a standalone "Plan:" heading and numbered steps. Include how to verify the result.
+- The Execute choice approves the plan and starts work within scope. Do not ask for duplicate approval or implement while planning.`;
 
 interface PlanModeState {
 	enabled: boolean;
@@ -188,14 +190,12 @@ export default function planModeExtension(pi: ExtensionAPI): void {
 			}
 
 			const workflow = planningSkill
-				? `Follow the Foreman planning skill below, then apply the read-only delivery contract that follows it. Resolve the skill's relative references from ${planningSkill.skill.baseDir}.
+				? `Use the Foreman planning skill subject to the read-only rules below. Resolve relative references from ${planningSkill.skill.baseDir}.
 
 <foreman_plan_skill path=${JSON.stringify(planningSkill.skill.filePath)}>
 ${planningSkill.content}
-</foreman_plan_skill>
-
-${READ_ONLY_DELIVERY_CONTRACT}`
-				: `The foreman-plan skill could not be loaded. Use this safe fallback: inspect first, choose a proportional discovery depth, obtain explicit design approval, then separately ask whether to create the implementation plan. Only after both approvals, return a detailed numbered plan under a "Plan:" header. Never implement it.`;
+</foreman_plan_skill>`
+				: "The foreman-plan skill could not be loaded. Follow the planning rules below.";
 
 			planningGuidanceInjected = true;
 			return {
@@ -209,7 +209,9 @@ Bash accepts simple inspection commands only. Use dedicated tools for complex se
 Do not implement changes, rename symbols, write memory, start jobs or delegate while planning.
 Newly discovered tools are subject to the same restrictions.
 
-${workflow}`,
+${workflow}
+
+${READ_ONLY_DELIVERY_CONTRACT}`,
 					display: false,
 				},
 			};
@@ -223,9 +225,7 @@ ${workflow}`,
 
 [EXECUTING PLAN - Full tool access enabled]
 
-Execute the approved plan in order. Track progress with the task-management
-capabilities available to you, and record each step immediately after its work is
-verified instead of batching progress updates at the end.`,
+Execute within the approved scope. For multi-step work, use task-management tools to record each verified step.`,
 					display: false,
 				},
 			};
@@ -256,8 +256,10 @@ verified instead of batching progress updates at the end.`,
 	pi.on("agent_end", async (event, ctx) => {
 		if (!planModeEnabled || !ctx.hasUI) return;
 
-		const lastAssistant = [...event.messages].reverse().find(isAssistantMessage);
-		const approvedPlan = lastAssistant ? getTextContent(lastAssistant) : "";
+		const lastAssistant = event.messages.at(-1);
+		if (!lastAssistant || !isAssistantMessage(lastAssistant)) return;
+		if (lastAssistant.stopReason && lastAssistant.stopReason !== "stop") return;
+		const approvedPlan = getTextContent(lastAssistant);
 		const steps = extractPlanItems(approvedPlan).map((item) => item.text);
 		if (steps.length === 0) return;
 
@@ -269,12 +271,12 @@ verified instead of batching progress updates at the end.`,
 		};
 
 		const choice = await ctx.ui.select("Plan mode - what next?", [
-			"Execute the plan (track progress)",
+			EXECUTE_PLAN,
 			"Stay in plan mode",
 			"Refine the plan",
 		]);
 
-		if (choice?.startsWith("Execute")) {
+		if (choice === EXECUTE_PLAN) {
 			planModeEnabled = false;
 			executionMode = true;
 			planningGuidanceInjected = false;
@@ -285,7 +287,7 @@ verified instead of batching progress updates at the end.`,
 
 			const execMessage = `${BUILD_MODE_GUIDANCE}
 
-Execute the user-approved plan below in order. Track progress with your available task-management capabilities and record each step immediately after verification instead of batching updates at the end.
+Execute the approved plan within scope without asking again. If the scope or risk materially changes, pause for that decision. For multi-step work, use task-management tools and record each step immediately after verification.
 
 Approved plan:
 ${approvedPlan}`;

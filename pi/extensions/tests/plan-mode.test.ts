@@ -17,7 +17,8 @@ const appended: Array<{ type: string; data: any }> = [];
 const statusUpdates: Array<{ name: string; value: unknown }> = [];
 let activeTools = ["read", "bash", "edit", "write"];
 const activeToolSetChanges: string[][] = [];
-let selection = "Execute the plan (track progress)";
+let selection: string | undefined = "Execute the plan (track progress)";
+let executionOffers = 0;
 
 const pi = {
 	on: (event: string, handler: EventHandler) => {
@@ -51,7 +52,10 @@ assert(
 const context = {
 	hasUI: true,
 	ui: {
-		select: async () => selection,
+		select: async () => {
+			executionOffers++;
+			return selection;
+		},
 		setStatus: (name: string, value: unknown) => statusUpdates.push({ name, value }),
 		theme: { fg: (_color: string, text: string) => text },
 		notify: () => undefined,
@@ -94,8 +98,12 @@ assert(
 	planningContext?.systemPrompt === undefined &&
 		planningContext?.message?.display === false &&
 		String(planningContext?.message?.content).includes("[PLAN MODE ACTIVE]") &&
-		String(planningContext?.message?.content).includes("## Adaptive discovery") &&
-		String(planningContext?.message?.content).includes("## Plan confirmation gate") &&
+		String(planningContext?.message?.content).includes("### Direct work") &&
+		String(planningContext?.message?.content).includes("### Short plan") &&
+		String(planningContext?.message?.content).includes("### Detailed plan") &&
+		String(planningContext?.message?.content).includes(
+			"Never ask separately for permission to draft",
+		) &&
 		String(planningContext?.message?.content).includes("Read-only delivery contract") &&
 		String(planningContext?.message?.content).includes(foremanPlanRoot),
 	JSON.stringify(planningContext),
@@ -120,12 +128,52 @@ assert(
 	!handlers.has("context"),
 	JSON.stringify([...handlers.keys()]),
 );
+for (const message of [
+	{
+		role: "assistant",
+		content: [{ type: "text", text: "Draft plan:\n1. Discuss migration options" }],
+	},
+	{ role: "assistant", content: [{ type: "text", text: "Should we use the staged migration?" }] },
+	{ ...planEvent.messages[0], stopReason: "aborted" },
+	{ role: "toolResult" },
+]) {
+	await handlers.get("agent_end")?.({ messages: [...planEvent.messages, message] }, context);
+}
+assert(
+	"design discussion and interrupted turns never offer execution",
+	executionOffers === 0 && sent.length === 0,
+	JSON.stringify(sent),
+);
+
+const shortPlan = {
+	messages: [
+		{
+			role: "assistant",
+			stopReason: "stop",
+			content: [{ type: "text", text: "Plan:\n1. Fix the parser and rerun the failing test." }],
+		},
+	],
+};
+for (const choice of [undefined, "Stay in plan mode"]) {
+	selection = choice;
+	await handlers.get("agent_end")?.(shortPlan, context);
+	const blocked = await handlers.get("tool_call")?.({ toolName: "edit", input: {} }, context);
+	assert(
+		"a one-step proposal stays read-only until Execute",
+		blocked?.block === true && sent.length === 0,
+		JSON.stringify(sent),
+	);
+}
+assert("one execution choice per short plan", executionOffers === 2, String(executionOffers));
+selection = "Execute the plan (track progress)";
 await handlers.get("agent_end")?.(planEvent, context);
 const execution = sent[0];
 const executionText = execution?.message.content ?? "";
 assert(
 	"execute sends one generic hidden follow-up with the approved plan",
 	sent.length === 1 &&
+		executionOffers === 3 &&
+		executionText.includes("within scope without asking again") &&
 		execution.message.customType === undefined &&
 		execution.message.display === false &&
 		execution.options.triggerTurn === true &&
@@ -238,12 +286,16 @@ function createJobHarness(initialTools: string[]) {
 		harness.context,
 	);
 	assert(
-		"plan mode uses an approval-gated fallback when the Foreman skill is unavailable",
+		"the missing-skill fallback uses the same adaptive approvals and execution control",
 		fallbackPlanningContext?.systemPrompt === undefined &&
 			String(fallbackPlanningContext?.message?.content).includes(
 				"The foreman-plan skill could not be loaded",
 			) &&
-			String(fallbackPlanningContext?.message?.content).includes("explicit design approval"),
+			String(fallbackPlanningContext?.message?.content).includes("obtain design approval") &&
+			String(fallbackPlanningContext?.message?.content).includes("The Execute choice approves") &&
+			String(fallbackPlanningContext?.message?.content).includes(
+				"Never ask separately for permission to draft",
+			),
 		JSON.stringify(fallbackPlanningContext),
 	);
 	assert(

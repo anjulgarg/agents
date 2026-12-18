@@ -6,7 +6,7 @@ Read-only exploration mode for safe code analysis.
 
 - **Tool policy**: Checks each action before execution, including deferred tools
 - **Bash allowlist**: Only read-only bash commands are allowed
-- **Foreman planning workflow**: Loads the active `foreman-plan` skill for proportional discovery, separate design and plan approvals, and high-fidelity validation
+- **Foreman planning workflow**: Uses the active `foreman-plan` skill to match planning depth to risk
 - **Plan extraction**: Extracts the final numbered execution summary from `Plan:` sections
 - **Approved execution handoff**: Returns the complete approved plan to the parent agent with full tool access
 - **Session persistence**: State survives session resume
@@ -18,14 +18,22 @@ Read-only exploration mode for safe code analysis.
 
 ## Usage
 
-1. Enable plan mode with `/plan`, `Shift+Tab`, or the `--plan` flag
-2. Ask the agent to analyze a change
-3. The agent follows the active `foreman-plan` skill to inspect, clarify, and obtain design approval
-4. After design approval, separately confirm that the implementation plan should be created
-5. The agent returns the validated plan in chat and concludes with a numbered `Plan:` execution summary
-6. Choose "Execute the plan" when prompted
-7. The parent agent receives the complete approved plan with full tool access
-8. Execution mode ends when that agent run settles
+In normal coding sessions, Foreman recommends three levels of planning.
+
+| Work                                             | Before implementation                               |
+| ------------------------------------------------ | --------------------------------------------------- |
+| Clear, reversible fix or small refactor          | Implement and verify directly                       |
+| Feature or moderate refactor                     | Approve a short plan in chat                        |
+| Complex or high-risk change, such as a migration | Agree on the design, then approve the detailed plan |
+
+Use `/plan`, `Shift+Tab`, or `--plan` to keep exploration read-only. Even a small fix gets
+a one-step proposal with a verification check. Plans stay in chat. Once a design is agreed,
+the agent can draft the plan without asking again.
+
+The agent ends a ready proposal with a standalone `Plan:` heading and numbered steps.
+Choose **Execute the plan** to approve it and start work within scope. Dismissing the
+prompt, staying in plan mode, or asking for refinements keeps the session read-only.
+Toggling plan mode off restores normal tools without starting the plan.
 
 ## How It Works
 

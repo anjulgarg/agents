@@ -1,63 +1,52 @@
 ---
 name: foreman-plan
-description: Clarify requirements and design proportionately, then generate a high-fidelity repository implementation plan only after explicit user confirmation. Use for ambiguous changes, feature planning, architecture decisions, or orchestration-ready engineering handoffs.
+description: Choose a planning depth for features, refactors, migrations and design decisions. Use for planning requests and implementation handoffs.
 ---
 
 # foreman-plan
 
-Discover first. Write a plan only after the user approves both the design and plan generation.
+Inspect the relevant code, constraints and tests first. Choose the lightest workflow that covers the risk.
+Ask only questions whose answers could change the outcome, scope or safety. Reuse decisions and approvals
+the user already gave for this scope.
 
-```dot
-digraph ForemanPlan {
-    rankdir=LR;
-    node [shape=box];
+## Choose the workflow
 
-    inspect [label="INSPECT"];
-    discover [label="DISCOVER"];
-    design [label="AGREE DESIGN"];
-    gate [label="CREATE PLAN?"];
-    research [label="TARGETED RESEARCH"];
-    write [label="WRITE REPOSITORY PLAN"];
-    validate [label="VALIDATE HANDOFF"];
-    stop [label="STOP"];
+### Direct work
 
-    inspect -> discover -> design -> gate;
-    gate -> stop [label="no"];
-    gate -> research [label="yes"];
-    research -> write -> validate -> stop;
-}
-```
+For a clear, reversible fix or small refactor that follows an established pattern, implement and verify
+without asking for a plan or design approval. If the user asked only for a plan, give the approach and
+verification in a sentence or two and stop.
 
-## Adaptive discovery
+### Short plan
 
-Inspect the project and use the smallest adequate mode.
+For an ordinary feature or moderate refactor, describe the change, boundaries and verification in a few
+lines of chat. Recommend an approach and mention alternatives only when the choice matters. Ask once
+for approval to execute the plan. On approval, proceed within scope.
 
-### Direct
+### Detailed plan
 
-Use only when no material choice remains, the change is local to one established component or contract, and reversal is cheap. State inferred requirements, assumptions, boundaries, and verification briefly; confirm the design without manufacturing alternatives.
+For changes spanning systems, migrations, breaking contracts, sensitive data or costly reversals,
+first explain the proposed design, material trade-offs and risks. Obtain design approval before preparing
+the detailed plan. Once the design is agreed, prepare and validate the plan directly. Summarize the
+outcomes, verification and rollback in chat. Ask for approval to execute the plan.
 
-### Short design
+## Approval and scope
 
-Use when a limited material choice could change scope, architecture, behavior, or safety:
+- Never ask separately for permission to draft the plan. Design approval alone does not authorize implementation.
+- For an implementation request, plan approval authorizes execution within scope. Verify and report the result.
+- Revisit only material changes to scope or risk. Preserve required safety checks and authorization for external actions.
+- For planning-only requests, deliver the requested plan and stop. In a read-only mode, keep it in chat and wait for the explicit execution control.
 
-- Ask one focused question at a time only when its answer changes the design.
-- Offer 2 to 3 viable approaches, real trade-offs, and a recommendation.
-- Present a concise design covering boundaries, behavior, failure handling, and tests; obtain approval.
+## Plan documents
 
-### Full design
+Save a file only for complex work or an explicit file request, and only when writes are allowed.
+For a requested small plan, save the concise version without expanding it into a full handoff.
+Follow the repository's conventions or use `docs/plans/YYYY-MM-DD-<topic>.md`.
+When saving a plan, report its path and summarize the scope in one sentence.
 
-Use when work crosses subsystems, changes shared or public contracts, requires migration or rollout, creates material security or operational risk, is costly to reverse, or is explicitly requested. Resolve components, interfaces, data flow, migration, errors, security, compatibility, and validation. Stay proportional and avoid file-by-file implementation instructions.
-
-## Plan confirmation gate
-
-After design approval, explicitly ask whether to create the repository implementation plan. Do not infer consent from skill invocation or design approval. If declined, stop with the approved design in chat.
-
-If approved:
-
-1. Inspect repository planning conventions, baseline commit, relevant components and contracts, exemplar paths and symbols, concrete mutation boundaries, dependencies, and available test, lint, typecheck, build, migration, security, and operational commands.
-2. Use the repository's established plan location; otherwise write `docs/plans/YYYY-MM-DD-<topic>.md`.
-3. Copy and complete [plan-template.md](plan-template.md). Remove instructional comments and placeholders.
-4. Validate the written plan before reporting completion.
+For a detailed implementation handoff, inspect the baseline, relevant contracts, dependencies,
+test commands and rollout constraints. Use [plan-template.md](plan-template.md) for the document.
+Remove placeholders and instructional comments. The remaining sections apply only to detailed handoffs.
 
 ## Plan fidelity
 
@@ -98,11 +87,4 @@ Before finishing, ensure:
 - Concurrency, idempotency, security, privacy, observability, rollout, rollback, dependency, and documentation impacts are explicit.
 - The plan contains everything an independent implementation agent needs without repeated orchestrator clarification.
 
-Return the plan path and a one-sentence scope summary.
-
-## Rules
-
-- Match repository patterns and preserve unrelated work.
-- Ask nothing that cannot change the design or plan.
-- Create no document before the explicit plan confirmation gate.
-- Do not commit unless requested.
+Preserve unrelated work. Do not commit unless requested.
