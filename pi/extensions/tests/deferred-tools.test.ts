@@ -1,4 +1,7 @@
 import { ensureToolSearchActive, TOOL_SEARCH_TOOL_NAME } from "../lib/deferred-tools.ts";
+import gitCheckpoint from "../git-checkpoint.ts";
+import lspExtension from "../lsp/index.ts";
+import questionExtension from "../question.ts";
 
 function assert(name: string, condition: boolean, details: string): void {
 	if (!condition) throw new Error(`FAIL: ${name}\n${details}`);
@@ -21,6 +24,42 @@ function fakePi(tools: Array<{ name: string; reachesTools?: () => "all" }>, acti
 }
 
 const searchTool = { name: TOOL_SEARCH_TOOL_NAME, reachesTools: () => "all" as const };
+
+for (const [name, register] of [
+	["lsp", lspExtension],
+	["question", questionExtension],
+	["checkpoint", gitCheckpoint],
+] as const) {
+	if (name === "checkpoint" && process.platform === "win32") continue;
+	const { pi, state } = fakePi([searchTool], ["read"]);
+	const hooks = new Map<string, Function[]>();
+	let tool: any;
+	register({
+		...pi,
+		registerCommand() {},
+		registerTool(definition: any) {
+			if (definition.name === name) tool = definition;
+		},
+		on(event: string, handler: Function) {
+			hooks.set(event, [...(hooks.get(event) ?? []), handler]);
+		},
+	} as any);
+	assert(
+		`${name} defers its schema without changing the system prompt when loaded`,
+		tool?.exposure === "deferred" && !tool.promptSnippet && !tool.promptGuidelines,
+		JSON.stringify(tool),
+	);
+	for (const event of ["session_start", "session_tree"]) {
+		state.active = ["read"];
+		for (const hook of hooks.get(event) ?? [])
+			await hook({}, { sessionManager: { getEntries: () => [] } });
+		assert(
+			`${name} alone enables discovery on ${event}`,
+			state.active.join(",") === "read,tool_search",
+			JSON.stringify(state),
+		);
+	}
+}
 
 const inactive = fakePi([{ name: "read" }, searchTool], ["read"]);
 ensureToolSearchActive(inactive.pi);

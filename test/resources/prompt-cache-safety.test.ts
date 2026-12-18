@@ -54,14 +54,7 @@ interface SourceInput {
 	text: string;
 }
 
-const STATIC_PROMPT_TOOL_NAMES = new Set([
-	"job",
-	"todo",
-	"question",
-	"checkpoint",
-	"lsp",
-	"worktree_cleanup",
-]);
+const STATIC_PROMPT_TOOL_NAMES = new Set(["job", "todo", "worktree_cleanup"]);
 
 const STARTUP_ACTIVATION_EVENTS = new Set(["session_start"]);
 

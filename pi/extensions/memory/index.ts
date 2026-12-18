@@ -52,7 +52,7 @@ import {
 	ScrollViewportState,
 	shouldRevealToolDetails,
 } from "../lib/tui/index.ts";
-import { ensureToolSearchActive } from "../lib/deferred-tools.ts";
+import { registerToolSearchHooks } from "../lib/deferred-tools.ts";
 
 const MAX_SNAPSHOT_COUNT = 3;
 const MAX_EXPORT_CHARS = MAX_MEMORY_CHARS * 2 + 300;
@@ -778,6 +778,5 @@ export function registerMemoryExtension(
 
 export default function memoryExtension(pi: ExtensionAPI): void {
 	registerMemoryExtension(pi);
-	pi.on("session_start", () => ensureToolSearchActive(pi));
-	pi.on("session_tree", () => ensureToolSearchActive(pi));
+	registerToolSearchHooks(pi);
 }

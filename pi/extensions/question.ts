@@ -15,6 +15,7 @@ import {
 	type Focusable,
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { registerToolSearchHooks } from "./lib/deferred-tools.ts";
 import { emptyCollapsedToolRender, shouldRevealToolDetails } from "./lib/tui/index.ts";
 
 const RESET_FG = "\x1b[39m";
@@ -133,23 +134,17 @@ function resultContent(details: QuestionDetails): string {
 }
 
 export default function questionExtension(pi: ExtensionAPI) {
+	registerToolSearchHooks(pi);
 	pi.registerTool({
 		name: "question",
+		exposure: "deferred",
 		label: "Question",
 		renderShell: "self",
-		description:
-			"Ask one to four focused interactive questions in one tabbed panel. Single and multiple selections always offer custom input. Questions also support all-of-the-above and direct freeform input. Use only when user input is required to proceed.",
-		promptSnippet: "Ask focused interactive questions together in a tabbed panel",
-		promptGuidelines: [
-			"Use question only when missing user input materially changes the result; otherwise make a safe, explicit assumption.",
-			"Group independent questions into one question call instead of asking them sequentially.",
-			"Give every question a unique, concise, one-word title.",
-			"Use question mode single for one choice, multiple for several choices, and input for direct freeform text.",
-			"Single and multiple questions always include a custom input option.",
-			"For every single or multiple question with options, set recommended: true on your preferred option or options and place them first.",
-			"Mark exactly one option recommended for single choice and one or more options for multiple choice.",
-			"For question options, provide stable values, concise labels, and descriptions only when they clarify a real trade-off.",
-		],
+		description: [
+			"Ask up to four interactive questions together when user input materially changes the result.",
+			"Use unique one-word titles and stable option values. List recommended options first, marking exactly one for single choice and at least one for multiple choice.",
+			"Custom input is included automatically.",
+		].join(" "),
 		parameters: QuestionParams,
 		prepareArguments(args): any {
 			if (!args || typeof args !== "object") return args;

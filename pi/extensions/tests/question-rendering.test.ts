@@ -11,6 +11,7 @@ function assert(name: string, condition: boolean, details: string): void {
 
 let questionTool: any;
 questionExtension({
+	on() {},
 	registerTool: (tool: any) => {
 		questionTool = tool;
 	},

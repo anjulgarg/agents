@@ -30,6 +30,7 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, Text, type Component, type TUI } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { registerToolSearchHooks } from "./lib/deferred-tools.ts";
 import {
 	ExpandableToolRender,
 	emptyCollapsedToolRender,
@@ -491,6 +492,7 @@ export default function gitCheckpoint(
 ): void {
 	// Disabled on Windows: no hooks, command, or tool are registered.
 	if (!isCheckpointPlatformSupported(platform)) return;
+	registerToolSearchHooks(pi);
 	const repoCache = new Map<string, RepoInfo | null>();
 	const lastByWorktree = new Map<
 		string,
@@ -767,18 +769,12 @@ export default function gitCheckpoint(
 
 	pi.registerTool({
 		name: "checkpoint",
+		exposure: "deferred",
 		label: "Checkpoint",
 		description: [
-			"Create or list git checkpoints: restorable snapshots of the working tree (tracked and",
-			"untracked files) stored under refs/pi/checkpoints without touching the index, working",
-			"tree, or user commits. Users restore checkpoints with /rewind; this tool cannot rewind.",
+			"Create or list Git checkpoints before risky edits. Snapshots include tracked and untracked files without changing the working tree, staging, or user commits.",
+			"Only the user can restore via /rewind.",
 		].join(" "),
-		promptSnippet: "Snapshot the working tree as a restorable git checkpoint",
-		promptGuidelines: [
-			"Create a checkpoint before risky multi-file edits the user may want to undo.",
-			"Checkpoints are read-only for the repository: they never modify code, staging, or commits.",
-			"Only the user can restore a checkpoint, via /rewind.",
-		],
 		parameters: Type.Object({
 			action: Type.Union([Type.Literal("create"), Type.Literal("list")], {
 				description: "create a new checkpoint or list recent checkpoints",

@@ -413,19 +413,11 @@ export function registerJobTools(
 		name: "job",
 		label: "Job",
 		renderShell: "self",
-		description: [
-			"Start one long-running external command as an asynchronous background job.",
-			JOB_ASYNC_GUIDANCE,
-			"Continue useful work or end the turn after starting a job.",
-			"Use it for builds, installs, full test suites, and other long or parallel external work;",
-			"short foreground commands stay on bash.",
-		].join(" "),
-		promptSnippet: "Run one long external command asynchronously with a completion wake",
+		description: "Run a long or parallel shell command in the background. " + JOB_ASYNC_GUIDANCE,
+		promptSnippet: "Run background commands",
 		promptGuidelines: [
-			"Use job for long-running or parallel external commands such as builds, installs, and full test suites; keep short foreground commands on bash.",
-			"After starting a job, continue useful work or end the turn instead of waiting for it.",
-			"Never poll job_status in a loop. Take one bounded snapshot only when a decision depends on it.",
-			"Wait for the completion wake before claiming job work finished, and read output with job_result after that wake.",
+			"Keep short commands on bash. After starting a job, continue useful work or end the turn.",
+			"Never poll job_status in a loop. Read job_result after the completion wake before reporting success.",
 		],
 		parameters: JobParams,
 

@@ -231,6 +231,7 @@ assert(
 	let statusCommand: any;
 	const handlers = new Map<string, Function>();
 	lspExtension({
+		getAllTools: () => [],
 		on: (event: string, handler: Function) => handlers.set(event, handler),
 		registerTool: (t: any) => {
 			tool = t;
@@ -305,11 +306,11 @@ assert(
 		JSON.stringify(lspStyleCalls),
 	);
 	assert(
-		"prompt guidelines mention lsp preference",
-		Array.isArray(tool.promptGuidelines) &&
-			tool.promptGuidelines.some((g: string) => g.includes("Prefer the lsp tool")),
+		"the loaded LSP description carries navigation and verification guidance",
+		tool.description === LSP_GUIDANCE &&
+			tool.description.includes("Prefer LSP over grep") &&
+			tool.description.includes("diagnostics on edited files"),
 	);
-	assert("exports LSP_GUIDANCE", LSP_GUIDANCE.includes("Prefer the lsp tool"));
 
 	const emit = (event: string, payload: any = {}) => {
 		handlers.get(event)?.(payload, {});

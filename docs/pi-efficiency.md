@@ -6,13 +6,19 @@ removing capabilities.
 
 ## Tool availability
 
-A fresh session provides the normal coding surface: file inspection and editing, shell commands,
-search, LSP navigation, questions, background jobs, todos, checkpoints, and web search. Three larger
-tools register with Pi's `deferred` exposure, so they are not declared to the model until needed:
+A fresh session provides file inspection and editing, shell commands, file search, background jobs,
+todos, tool discovery and provider-specific web search. Pi loads these tool definitions on demand:
 
+- `lsp` for JavaScript and TypeScript navigation, diagnostics and rename
+- `question` for interactive choices
+- `checkpoint` for creating and listing Git snapshots on supported platforms
 - `subagent`
 - `memory`
 - `handoff`
+
+Automatic Git snapshots and the slash commands for checkpoints and LSP status still work before
+the model loads the corresponding tools. The first use can take an extra discovery call. Each
+deferred tool carries its usage guidance in its description to keep the system prompt stable.
 
 The model finds and loads them with Pi's built-in `tool_search` tool. Pi registers `tool_search`
 inactive, so these extensions activate it at session start, the same way Pi's MCP extension does for

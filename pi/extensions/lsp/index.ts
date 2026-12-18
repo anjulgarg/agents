@@ -17,6 +17,7 @@ import {
 	type TUI,
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { registerToolSearchHooks } from "../lib/deferred-tools.ts";
 
 import {
 	SoftGroupTracker,
@@ -60,9 +61,9 @@ const ACTIONS = [
 ] as const;
 
 const LSP_GUIDANCE = [
-	"Prefer the lsp tool over grep for definitions, references, types, and diagnostics in TypeScript/JavaScript/TSX/JSX files when the language server is available.",
-	"After editing TS/JS sources, call lsp action=diagnostics on touched files before assuming the change type-checks.",
-	"If lsp status reports a missing server or an action fails, fall back to grep, the project build, and tests.",
+	"Prefer LSP over grep for TypeScript/JavaScript definitions, references, types and symbols. Rename edits files.",
+	"Check diagnostics on edited files. Use the build for project-wide checks. Fall back to search, build and tests if unavailable.",
+	"Requires typescript-language-server. Use project-relative paths and one-based positions.",
 ].join(" ");
 
 const LspParams = Type.Object({
@@ -260,6 +261,7 @@ export class LspStatusView implements Component {
 }
 
 export default function lspExtension(pi: ExtensionAPI) {
+	registerToolSearchHooks(pi);
 	const manager = new LspManager();
 	const groupTracker = new SoftGroupTracker();
 	bindSoftGroupTracker(pi as any, groupTracker, ["lsp"]);
@@ -292,20 +294,9 @@ export default function lspExtension(pi: ExtensionAPI) {
 
 	pi.registerTool({
 		name: "lsp",
+		exposure: "deferred",
 		label: "LSP",
-		description: [
-			"TypeScript/JavaScript language-server navigation and diagnostics:",
-			"status, definition, references, hover, diagnostics, document_symbols, workspace_symbols, rename.",
-			"Uses typescript-language-server when installed; does not auto-install.",
-			"Paths are project-relative; line/column are one-based.",
-		].join(" "),
-		promptSnippet:
-			"Compiler-accurate TS/JS definitions, references, types, diagnostics, and rename",
-		promptGuidelines: [
-			LSP_GUIDANCE,
-			"Use project-relative paths and one-based line/column. Leading @ is accepted.",
-			"Do not open every project file to force workspace diagnostics; use per-file diagnostics or the build.",
-		],
+		description: LSP_GUIDANCE,
 		parameters: LspParams,
 		executionMode: "sequential",
 		renderShell: "self",

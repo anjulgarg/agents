@@ -726,14 +726,10 @@ export default function todoExtension(pi: ExtensionAPI) {
 		label: "Todo",
 		renderShell: "self",
 		description:
-			"Manage the standalone todo list. Actions: list, add, edit, move, remove, start, complete, reopen, replace, update.",
-		promptSnippet: "Track and maintain multi-step work as a todo list",
+			"Manage tasks by ID. Move positions are one-based. Use update for atomic status changes.",
+		promptSnippet: "Track multi-step work",
 		promptGuidelines: [
-			"Use todo to track multi-step work: add each step, start the active one, then complete it after its work is verified.",
-			"Todo status is open (○), in_progress (●), or done (✓). Use update for atomic status changes; start, complete, and reopen by ID are idempotent.",
-			"Use todo edit, move, or remove by ID when the user requests list maintenance; move positions are one-based.",
-			"When executing a user-approved plan, replace the todo list with its steps before starting; Todo confirms before discarding open work.",
-			"Use replace rather than add to start a fresh list when beginning unrelated work. The first replacement item starts automatically when no item is active, and the widget auto-hides when all items are complete.",
+			"Replace the list for a new task or approved plan. Start the active step and complete it only after verification.",
 		],
 		parameters: TodoParams,
 		executionMode: "sequential",
