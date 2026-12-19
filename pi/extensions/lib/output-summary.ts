@@ -8,7 +8,7 @@ export const summaryParams = {
 	summarize: Type.Optional(
 		Type.Boolean({
 			description:
-				"Request a summary for large logs or diagnostics only when omissions are acceptable and sharing with the compaction model is safe. Omit for exact evidence, code and diffs.",
+				"Use summarize: true when you expect large, repetitive logs or diagnostics, a lossy summary is enough, and sharing the output with the compaction model is safe. Omit for sensitive output, code, diffs, or exact evidence.",
 		}),
 	),
 	summaryFocus: Type.Optional(
