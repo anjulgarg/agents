@@ -17,17 +17,18 @@ responses suppress the `(blank)` sentinel, while historical no-op turns render w
 
 ## Ephemeral and persistent modes
 
-Ephemeral mode is the default. It starts a sessionless one-shot child and does not retain a resumable conversation.
+Saved interactive Pi sessions default to **persistent** children. Their conversations are stored on disk, and any dedicated worktree is retained. Unsaved and noninteractive parents default to **ephemeral** children. Set `mode` explicitly for one-shot work that must not create a resumable child session:
 
 ```json
 {
-	"task": "Inspect the parser and report likely defects"
+	"task": "Inspect the parser and report likely defects",
+	"mode": "ephemeral"
 }
 ```
 
 The `task` field carries the complete parent-authored delegation brief directly. Parents must not create prompt or system-prompt files merely for native children to read. Existing files should be referenced only when they are source material to inspect. The extension retains ownership of its fixed child safety prompt and passes that prompt through an internal mode-`0600` temporary file required by Pi's `--append-system-prompt`; this is not a parent-facing handoff contract.
 
-Choose persistent mode only when later prompts must continue the exact child conversation.
+To require a resumable conversation, specify persistent mode. This requires a saved parent:
 
 ```json
 {
@@ -61,9 +62,9 @@ Use `subagent_close` to make an idle session, or a blocked session with no activ
 
 A resumed child receives normal Pi session context from the same append-only JSONL conversation. If Pi compacted that conversation, the child receives the stored compaction summary and retained tail. The complete transcript remains on disk according to Pi's normal session format.
 
-The F6 thread view reads that durable active branch, merges any live resumed events, and displays cumulative turns, tokens, and cost across invocations. Repeated resumes remain one thread even though each invocation has a distinct run ID and task ID.
+The conversation view reads that durable active branch, merges any live resumed events, and displays cumulative turns, tokens, and cost across invocations. Repeated resumes remain one thread even though each invocation has a distinct run ID and task ID.
 
-Ephemeral children remain one-shot and non-resumable, but their final read-only transcript is retained for F6 history. Before terminal cleanup, the supervisor freezes completed messages plus the latest streaming assistant snapshot. The runtime writes that transcript once as a dedicated `subagent-transcript` entry in the parent session, separate from repeatedly updated orchestration state. Successful completion, failure, timeout, and manual termination follow the same retention path. Reloading a persisted parent session restores those historical ephemeral messages; an unsaved parent retains them only for its current process lifetime. Status, result, wake, and session-management payloads continue to omit transcripts.
+Ephemeral children remain one-shot and non-resumable, but their final read-only transcript is retained in `/subagent` history. Before terminal cleanup, the supervisor freezes completed messages plus the latest streaming assistant snapshot. The runtime writes that transcript once as a dedicated `subagent-transcript` entry in the parent session, separate from repeatedly updated orchestration state. Successful completion, failure, timeout, and manual termination follow the same retention path. Reloading a persisted parent session restores those historical ephemeral messages; an unsaved parent retains them only for its current process lifetime. Status, result, wake, and session-management payloads continue to omit transcripts.
 
 A persistent child cannot invoke subagent or subagent-management tools. Dependency outputs may still be supplied through `inputFrom` when spawning or resuming.
 
@@ -85,17 +86,21 @@ built-in `edit` and `write` tools and do not treat missing mutations as lack of 
 requires the child to honor the read-only system contract. Hard per-invocation timeouts default to 15
 minutes for read-only work and 30 minutes for write work. `timeoutMinutes` may override the default up to
 60 minutes. Activity does not reset the deadline, and each persistent resume starts a fresh invocation
-timeout using the stored execution contract. A hard timeout snapshots the child transcript before process-group termination, including the latest partial assistant response, so timeout diagnostics do not replace earlier F6 activity.
+timeout using the stored execution contract. A hard timeout snapshots the child transcript before process-group termination, including the latest partial assistant response, so timeout diagnostics do not replace earlier activity.
 
 ## Provider failure recovery
 
 Pi's native retry policy is enabled by default. After native retries are exhausted, the subagent lifecycle schedules hidden recovery turns that preserve the current session context instead of treating a failed assistant response as successful or immediately killing the child. Recovery continues for up to one minute from the first consecutive transient failure, with exponential backoff capped at 30 seconds. An optional attempt cap remains available for tests and local safety overrides, but the normal budget is time-based. Operators may raise the native budget in their local Pi settings with `retry.maxRetries` and `retry.provider.maxRetries`; personal settings remain outside this repository.
 
-The recovery classifier retries transient HTTP 429 and 5xx responses, upstream connection, socket, timeout, overload, rate-limit, and unstructured Responses API failures such as `Unknown error (no error details in response)`. Authentication, quota, invalid-request, content-policy, and context failures remain fail-fast. Successful assistant calls reset the one-minute window, so intermittent Azure failures do not consume an earlier outage budget. Intermediate transient failure messages stay out of the F6 transcript; if the window expires, the final provider diagnostic is shown to the parent. A new user turn, model change, or new session starts a fresh window.
+The recovery classifier retries transient HTTP 429 and 5xx responses, upstream connection, socket, timeout, overload, rate-limit, and unstructured Responses API failures such as `Unknown error (no error details in response)`. Authentication, quota, invalid-request, content-policy, and context failures remain fail-fast. Successful assistant calls reset the one-minute window, so intermittent Azure failures do not consume an earlier outage budget. Intermediate transient failure messages stay out of the child transcript; if the window expires, the final provider diagnostic is shown to the parent. A new user turn, model change, or new session starts a fresh window.
 
-## F6 thread view
+## Interactive conversations
 
-The F6 thread view is a strictly read-only viewer. It renders the child's active branch merged with live events but offers no editor, child commands, steering, compaction controls, branch navigation, or model changes. Navigation, kill confirmation, parent return, and close behave as before.
+The list below the main editor shows up to five active or queued agents at a time. With an empty editor, press **Down** to select the first row, **Up/Down** to move, and **Enter** to open the selected conversation. **Esc** returns to the parent. A finished agent disappears from the list immediately without closing an open conversation. When all work finishes, the list disappears.
+
+Use **`/subagent`** to browse all active and completed conversations in this session. Select a row and press Enter to open it, or Tab to inspect its details. Opening a conversation does not start a worker.
+
+Type in the child editor and press Enter to steer a running child or resume an idle persistent conversation. The parent and siblings can continue working. A resumed child returns to the active list, using its original execution contract and the same checks as `subagent_resume`. Queued, starting, stopping, closed, blocked and completed one-shot agents cannot take messages. If sending fails, the editor keeps the draft. Drafts and scroll positions are separate per conversation and are not saved across reloads or parent branch changes.
 
 ### Header
 
@@ -113,7 +118,7 @@ Supported parent tools (read, find, grep, ls, edit) render with the same compact
 
 ### Footer
 
-The footer uses one adaptive hint row. It shows `PgUp/Dn` only when the thread is scrollable and `k/K` only while relevant agents are running. Optional guidance is compacted or dropped before wrapping, while essential navigation remains visible. Historical run groups stay internal: Shift+Left and Shift+Right continue to move across them, and the footer labels that navigation `history` without exposing a run or delegation counter.
+Left/Right switches conversations when the child editor is empty. With a draft, arrows edit text instead. Tab switches between the editor and navigation controls, where Left/Right can switch without losing a draft. PgUp/PgDn scroll the transcript. In controls, press `k` twice to stop the selected agent or `Shift+K` twice to stop all. Esc cancels a pending confirmation or returns to the parent. Typing `k` or `K` in the editor never stops an agent.
 
 ## Ownership and branches
 

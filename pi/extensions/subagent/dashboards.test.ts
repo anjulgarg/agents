@@ -3,10 +3,10 @@
  *
  * The other suites cover key handling but never call render(). A throw or an undefined
  * line in render() would pass every one of them and still crash the user's TUI on
- * /subagents. These cases exercise the layouts that actually break: long
+ * /subagent. These cases exercise the layouts that actually break: long
  * stderr-bearing errors, unbroken long strings, and the narrow/wide split.
  *
- * The F6 thread suite also locks the F3 visual contract: the wide 120-column semantic
+ * The conversation thread suite also locks the F3 visual contract: the wide 120-column semantic
  * title, responsive narrow essentials with wrapped metadata, icon-only status, truthful
  * context labels, history navigation hints, shared parent minimal tool grouping,
  * visible failures, generic fallback for unsupported tools, repeated-render
@@ -1078,7 +1078,7 @@ function testSubagentDashboard(): void {
 	});
 	check(
 		"thread: medium footer uses one compact adaptive hint row",
-		mediumHintText.length === 1 && mediumHintText[0] === "Esc · ←→ · ⇧←→ · Pg/Dn · ^O · k/K · F6",
+		mediumHintText.length === 1 && mediumHintText[0] === "Esc · ←→ · ⇧←→ · Pg/Dn · ^O · k/K",
 		JSON.stringify(mediumHintText),
 	);
 	const tinyHintText = selectThreadFooterHints({
@@ -1089,7 +1089,7 @@ function testSubagentDashboard(): void {
 	});
 	check(
 		"thread: tiny footer reserves the close affordance when it fits",
-		tinyHintText.length === 1 && tinyHintText[0] === "↑ ←→ F6",
+		tinyHintText.length === 1 && tinyHintText[0] === "↑ ←→ ⇧",
 		JSON.stringify(tinyHintText),
 	);
 	const footerTui = {

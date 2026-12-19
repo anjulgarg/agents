@@ -1,5 +1,4 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { type TUI } from "@earendil-works/pi-tui";
 import { fullscreenOverlayOptions } from "../lib/tui/index.ts";
 
 import { unbindSubagentControl } from "./control.ts";
@@ -21,35 +20,28 @@ export function registerSubagentLifecycle(pi: ExtensionAPI, runtime: SubagentRun
 		runtime.killParentChildren(true);
 	};
 
-	pi.registerShortcut("f6", {
-		description: "Open subagent child threads",
-		handler: (ctx) => runtime.openThreadView(ctx),
-	});
-
-	pi.registerCommand("subagents", {
-		description: "Inspect live and completed subagent status",
+	pi.registerCommand("subagent", {
+		description: "Browse active and completed subagent conversations",
 		handler: async (_args, ctx) => {
 			if (ctx.mode !== "tui") {
-				ctx.ui.notify("The subagent dashboard requires interactive mode.", "warning");
+				ctx.ui.notify("Subagents require interactive mode.", "warning");
 				return;
 			}
 			runtime.hydrateHistorical(ctx);
-			let dashboardTui: TUI | undefined;
-			await ctx.ui.custom<void>((tui, theme, _keybindings, done) => {
-				dashboardTui = tui;
-				return new SubagentDashboard(
-					tui,
-					theme,
-					() => runtime.allDashboardRuns(),
-					(listener) => runtime.subscribeDashboard(listener),
-					done,
-					(runId, taskId) => {
-						runtime.killTaskManually(runId, taskId);
-					},
-				);
-			}, fullscreenOverlayOptions());
-			dashboardTui?.invalidate();
-			dashboardTui?.requestRender(true);
+			const taskId = await ctx.ui.custom<string | undefined>(
+				(tui, theme, _keybindings, done) =>
+					new SubagentDashboard(
+						tui,
+						theme,
+						() => runtime.allDashboardRuns(),
+						(listener) => runtime.subscribeDashboard(listener),
+						() => done(undefined),
+						(runId, id) => runtime.killTaskManually(runId, id),
+						done,
+					),
+				fullscreenOverlayOptions(),
+			);
+			if (taskId) await runtime.openThreadView(ctx, taskId);
 		},
 	});
 

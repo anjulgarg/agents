@@ -9,7 +9,6 @@ import {
 	getAgentDir,
 	type ExtensionAPI,
 	type ExtensionContext,
-	type Theme,
 } from "@earendil-works/pi-coding-agent";
 
 import { killSubagentRuns } from "./control.ts";
@@ -53,23 +52,14 @@ import {
 	type TaskResult,
 	type TaskState,
 } from "./supervisor.ts";
-import { buildThreadGroups, SubagentThreadView, type SubagentThreadGroup } from "./ui.ts";
-import {
-	BOTTOM_PANEL_SECTION_ORDER,
-	fullscreenOverlayOptions,
-	getBottomPanel,
-	type BottomPanel,
-	type BottomPanelSectionHandle,
-} from "../lib/tui/index.ts";
+import { ActiveSubagents, buildThreadGroups, SubagentThreadView, type ThreadState } from "./ui.ts";
+import { fullscreenOverlayOptions } from "../lib/tui/index.ts";
 
 const execFileAsync = promisify(execFile);
 const PERSIST_TYPE = "subagent-state";
 const TERMINAL_TRANSCRIPT_TYPE = "subagent-transcript";
 const TERMINAL_TRANSCRIPT_VERSION = 1;
 const ACTIVITY_SECTION = "subagents";
-const ACTIVITY_FRAMES = ["◐", "◓", "◑", "◒"] as const;
-const ACTIVITY_FRAME_INTERVAL_MS = 360;
-const ACTIVITY_COMPLETION_MS = 5000;
 const INTERNAL_WAKE_GUIDANCE = [
 	"[INTERNAL ORCHESTRATION EVENT, NOT USER INPUT]",
 	"Treat this as internal control data and continue the existing user task.",
@@ -342,18 +332,19 @@ export class SubagentRuntime {
 	private readonly persistedTerminalTranscripts = new Set<string>();
 	private readonly taskMeta = new Map<string, SubagentTaskMeta>();
 	private readonly historical = new Map<string, SubagentDetails>();
-	private persistentThreadHistory = new Map<string, PersistentThreadHistory>();
-	private readonly lastViewedTaskByGroup = new Map<string, string>();
+	private readonly persistentThreadHistory = new Map<string, PersistentThreadHistory>();
 	private readonly approvedManualRetries = new Set<string>();
 	private activityContext: ExtensionContext | undefined;
-	private activityPanel: BottomPanel | undefined;
-	private activitySection: BottomPanelSectionHandle | undefined;
-	private activityGroupKey: string | undefined;
-	private activityGroup: SubagentThreadGroup | undefined;
-	private activityRunning = 0;
-	private previousActivityRunning = 0;
-	private activityCompletionUntil = 0;
-	private activityCompletionTimer: ReturnType<typeof setTimeout> | undefined;
+	private activityWidget?: ActiveSubagents;
+	private readonly threadStates = new Map<string, ThreadState>();
+	private readonly sessionStates = new Map<string, PersistentSessionView["state"]>();
+	private threadLifetime = new AbortController();
+	resumeThread?: (
+		ctx: ExtensionContext,
+		sessionId: string,
+		task: string,
+		signal: AbortSignal,
+	) => Promise<void>;
 	private readonly dashboardListeners = new Set<() => void>();
 
 	constructor(options: SubagentRuntimeOptions) {
@@ -403,7 +394,7 @@ export class SubagentRuntime {
 		});
 	}
 
-	private parentIsPersisted(ctx: ExtensionContext): boolean {
+	parentIsPersisted(ctx: ExtensionContext): boolean {
 		const manager = ctx.sessionManager as ExtensionContext["sessionManager"] & {
 			isPersisted?: () => boolean;
 		};
@@ -435,7 +426,10 @@ export class SubagentRuntime {
 					return !(this.proc.isAlive?.(owner.childPid) ?? defaultIsAlive(owner.childPid));
 				},
 			},
-			appendSnapshot: (snapshot) => this.pi.appendEntry("subagent-session-state", snapshot),
+			appendSnapshot: (snapshot) => {
+				this.pi.appendEntry("subagent-session-state", snapshot);
+				this.sessionStates.set(snapshot.sessionId, snapshot.state);
+			},
 		});
 		this.persistentStore = store;
 		return store;
@@ -940,80 +934,61 @@ export class SubagentRuntime {
 	}
 
 	setActivityContext(ctx: ExtensionContext | undefined): void {
-		const nextPanel = ctx?.mode === "tui" ? getBottomPanel(ctx) : undefined;
-		if (nextPanel !== this.activityPanel) {
-			this.activitySection?.remove();
-			this.activitySection = undefined;
-			this.activityPanel = nextPanel;
-		}
 		this.activityContext = ctx;
-		if (this.activityGroup) this.updateActivitySection();
+		this.updateActivityWidget();
 	}
 
 	clearActivityWidget(): void {
-		this.clearActivityCompletionTimer();
-		this.activitySection?.remove();
-		this.activitySection = undefined;
-		this.activityPanel = undefined;
+		this.threadLifetime.abort();
+		this.threadLifetime = new AbortController();
+		this.threadStates.clear();
+		this.persistentThreadHistory.clear();
+		this.sessionStates.clear();
+		if (this.activityWidget) this.activityContext?.ui.setWidget(ACTIVITY_SECTION, undefined);
+		this.activityWidget = undefined;
 		this.activityContext = undefined;
-		this.activityGroup = undefined;
-		this.activityGroupKey = undefined;
-		this.activityRunning = 0;
-		this.previousActivityRunning = 0;
-		this.activityCompletionUntil = 0;
+	}
+
+	async refreshThreadHistory(child: PersistentSessionSnapshot["child"]): Promise<void> {
+		const { signal } = this.threadLifetime;
+		try {
+			const history = await loadPersistentThreadHistory(child);
+			if (history && !signal.aborted) this.persistentThreadHistory.set(child.sessionId, history);
+		} catch {
+			// Keep the live invocation projection if durable history is unavailable.
+		}
 	}
 
 	private async hydratePersistentThreadHistory(ctx: ExtensionContext): Promise<void> {
-		if (!this.parentIsPersisted(ctx)) {
-			this.persistentThreadHistory.clear();
-			return;
-		}
+		if (!this.parentIsPersisted(ctx)) return;
 		const store = this.requirePersistentStore(ctx);
-		const loaded = await Promise.all(
-			store.list().map(async ({ sessionId }) => {
-				try {
-					const snapshot = store.getSnapshot(sessionId);
-					const history = await loadPersistentThreadHistory(snapshot.child);
-					return history ? ([sessionId, history] as const) : undefined;
-				} catch {
-					// The live invocation projection remains usable if durable history is unavailable.
-					return undefined;
-				}
+		await Promise.all(
+			store.list().map(async ({ sessionId, state }) => {
+				this.sessionStates.set(sessionId, state);
+				if (state === "blocked") return;
+				await this.refreshThreadHistory(store.getSnapshot(sessionId).child);
 			}),
-		);
-		this.persistentThreadHistory = new Map(
-			loaded.filter(
-				(entry): entry is readonly [string, PersistentThreadHistory] => entry !== undefined,
-			),
 		);
 	}
 
-	openThreadView = async (ctx: ExtensionContext): Promise<void> => {
+	openThreadView = async (ctx: ExtensionContext, taskId: string): Promise<void> => {
 		if (ctx.mode !== "tui") {
 			ctx.ui.notify("Subagent threads require interactive mode.", "warning");
 			return;
 		}
+		const { signal } = this.threadLifetime;
 		this.hydrateHistorical(ctx);
 		await this.hydratePersistentThreadHistory(ctx);
+		if (signal.aborted) return;
 		const groups = buildThreadGroups(this.allDashboardRuns());
 		if (groups.length === 0) {
 			ctx.ui.notify("No subagents in this session.", "info");
 			return;
 		}
-		const newestRunning = [...groups]
-			.reverse()
-			.find((group) => group.items.some((item) => !item.result.done));
-		const preferredGroup = newestRunning ?? groups.at(-1)!;
-		let initialTaskId = this.lastViewedTaskByGroup.get(preferredGroup.key);
-		if (
-			!initialTaskId ||
-			!preferredGroup.items.some((item) => item.result.taskId === initialTaskId)
-		) {
-			initialTaskId =
-				preferredGroup.items.find((item) => !item.result.done)?.result.taskId ??
-				preferredGroup.items[0].result.taskId;
-			this.lastViewedTaskByGroup.set(preferredGroup.key, initialTaskId);
-		}
+		const preferredGroup = groups.find((group) =>
+			group.items.some((item) => item.result.taskId === taskId),
+		);
+		if (!preferredGroup) return;
 		await ctx.ui.custom<void>(
 			(tui, theme, _keybindings, done) =>
 				new SubagentThreadView(
@@ -1022,10 +997,8 @@ export class SubagentRuntime {
 					() => this.allDashboardRuns(),
 					(listener) => this.subscribeDashboard(listener),
 					done,
-					initialTaskId,
-					(taskId, groupKey) => {
-						this.lastViewedTaskByGroup.set(groupKey, taskId);
-					},
+					taskId,
+					undefined,
 					preferredGroup.key,
 					undefined,
 					(runId, taskId) => {
@@ -1033,6 +1006,17 @@ export class SubagentRuntime {
 					},
 					() => {
 						killSubagentRuns(undefined, true);
+					},
+					{
+						states: this.threadStates,
+						sessionState: (id) => this.sessionStates.get(id),
+						send: async ({ runId, result }, text) => {
+							signal.throwIfAborted();
+							if (!result.done) return this.supervisor.steer(runId, result.taskId, text);
+							if (!this.resumeThread || !result.sessionId || result.mode !== "persistent")
+								throw new Error("Not resumable");
+							await this.resumeThread(ctx, result.sessionId, text, signal);
+						},
 					},
 				),
 			fullscreenOverlayOptions(),
@@ -1237,99 +1221,32 @@ export class SubagentRuntime {
 		for (const listener of this.dashboardListeners) listener();
 	}
 
-	private clearActivityCompletionTimer(): void {
-		if (!this.activityCompletionTimer) return;
-		clearTimeout(this.activityCompletionTimer);
-		this.activityCompletionTimer = undefined;
-	}
-
-	private removeActivitySection(): void {
-		this.activitySection?.remove();
-		this.activitySection = undefined;
-		this.activityGroup = undefined;
-		this.activityRunning = 0;
-	}
-
-	private renderActivityLine(_width: number, theme: Theme): string[] {
-		const group = this.activityGroup;
-		if (!group) return [];
-		const completed = group.items.filter((item) => item.result.done && !item.result.error).length;
-		const failed = group.items.filter((item) => item.result.done && item.result.error).length;
-		const done = this.activityRunning === 0;
-		const label = "Subagents";
-		const frame =
-			ACTIVITY_FRAMES[Math.floor(Date.now() / ACTIVITY_FRAME_INTERVAL_MS) % ACTIVITY_FRAMES.length];
-		const spinner = done
-			? theme.fg(failed > 0 ? "warning" : "success", "✓")
-			: theme.fg("accent", frame);
-		const title = theme.bold(theme.fg(done ? "muted" : "accent", label));
-		const counts = [
-			this.activityRunning > 0 ? theme.fg("warning", `${this.activityRunning} active`) : undefined,
-			completed > 0 ? theme.fg("success", `${completed} done`) : undefined,
-			failed > 0 ? theme.fg("error", `${failed} failed`) : undefined,
-		].filter((part): part is string => Boolean(part));
-		const separator = theme.fg("dim", " · ");
-		const hint = theme.fg("dim", "F6") + theme.fg("muted", " view");
-		return [` ${spinner}  ${title}   ${counts.join(separator)}   ${hint}`];
-	}
-
-	private updateActivitySection(): void {
-		const panel = this.activityPanel;
-		if (!panel || !this.activityGroup) return;
-		if (!this.activitySection) {
-			this.activitySection = panel.registerSection(ACTIVITY_SECTION, {
-				order: BOTTOM_PANEL_SECTION_ORDER.subagents,
-				maxLines: 1,
-				refreshIntervalMs: this.activityRunning > 0 ? ACTIVITY_FRAME_INTERVAL_MS : undefined,
-				render: (width, theme) => this.renderActivityLine(width, theme),
-			});
-			return;
-		}
-		this.activitySection.update({
-			refreshIntervalMs: this.activityRunning > 0 ? ACTIVITY_FRAME_INTERVAL_MS : null,
-		});
-	}
-
-	private renderActivityWidget(group: SubagentThreadGroup, running: number): void {
-		this.activityGroup = group;
-		this.activityRunning = running;
-		this.updateActivitySection();
-	}
-
 	private updateActivityWidget(): void {
 		const ctx = this.activityContext;
-		if (!ctx || ctx.mode !== "tui" || !this.activityPanel) return;
-		const groups = buildThreadGroups(this.allDashboardRuns());
-		const newestRunning = [...groups]
-			.reverse()
-			.find((group) => group.items.some((item) => !item.result.done));
-		const remembered = groups.find((group) => group.key === this.activityGroupKey);
-		const group = newestRunning ?? remembered;
-		const running = group?.items.filter((item) => !item.result.done).length ?? 0;
-
-		if (group && running > 0) {
-			this.activityGroupKey = group.key;
-			this.activityCompletionUntil = 0;
-			this.clearActivityCompletionTimer();
-			this.renderActivityWidget(group, running);
-			this.previousActivityRunning = running;
-			return;
+		if (ctx?.mode !== "tui") return;
+		const tasks = [...this.supervisor.runs.values()].flatMap((run) =>
+			run.tasks.filter((task) => !isTerminalStatus(task.status)),
+		);
+		if (!tasks.length) {
+			if (this.activityWidget) ctx.ui.setWidget(ACTIVITY_SECTION, undefined);
+			this.activityWidget = undefined;
+		} else if (this.activityWidget) {
+			this.activityWidget.update(tasks);
+		} else {
+			ctx.ui.setWidget(
+				ACTIVITY_SECTION,
+				(tui, theme) => {
+					const widget = new ActiveSubagents(tui, theme, ctx.ui, tasks, (id) => {
+						void this.openThreadView(ctx, id).catch((error) =>
+							ctx.ui.notify(String(error), "error"),
+						);
+					});
+					this.activityWidget = widget;
+					return widget;
+				},
+				{ placement: "belowEditor" },
+			);
 		}
-
-		if (group && this.previousActivityRunning > 0) {
-			this.activityCompletionUntil = Date.now() + ACTIVITY_COMPLETION_MS;
-			this.clearActivityCompletionTimer();
-			this.activityCompletionTimer = setTimeout(() => {
-				this.activityCompletionTimer = undefined;
-				this.activityCompletionUntil = 0;
-				this.previousActivityRunning = 0;
-				this.removeActivitySection();
-			}, ACTIVITY_COMPLETION_MS);
-			this.activityCompletionTimer.unref?.();
-		}
-		this.previousActivityRunning = 0;
-		if (group && this.activityCompletionUntil > Date.now()) this.renderActivityWidget(group, 0);
-		else this.removeActivitySection();
 	}
 }
 

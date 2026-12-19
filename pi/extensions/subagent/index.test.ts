@@ -79,7 +79,7 @@ function ensurePiModulePath(): void {
 
 ensurePiModulePath();
 
-const { initTheme, SessionManager } = await import("@earendil-works/pi-coding-agent");
+const { initTheme, SessionManager, CustomEditor } = await import("@earendil-works/pi-coding-agent");
 initTheme("dark");
 
 const rpcPath = "." + "/rpc-client.ts";
@@ -1379,27 +1379,44 @@ async function testManualKillBlocksDirectRetry(): Promise<void> {
 }
 
 async function testParentActivityWidget(): Promise<void> {
-	const name = "c. parent activity widget shows animated scoped progress";
 	const pi = new FakePi();
 	const children: FakeChild[] = [];
 	const supervisor = install(pi, children);
-	const promptRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-subagent-test-"));
-	let activityPanel: any;
-	const tui = { requestRender: () => undefined } as any;
-	const activityTheme = {
-		fg: (_color: string, text: string) => text,
-		bold: (text: string) => text,
+	const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-subagent-test-"));
+	let widget: any, input: any, component: any;
+	let placement: string | undefined;
+	let draft = "";
+	let autocomplete = false;
+	const editor = Object.assign(Object.create(CustomEditor.prototype), {
+		getText: () => draft,
+		isShowingAutocomplete: () => autocomplete,
+	});
+	let focus = editor;
+	const tui = {
+		terminal: { rows: 30, columns: 100 },
+		requestRender() {},
+		getFocusedComponent: () => focus,
 	};
+	const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
 	const ctx = fakeCtx({
-		cwd: promptRoot,
+		cwd: root,
 		mode: "tui",
 		ui: {
 			notify: () => {},
-			custom: async () => {},
-			theme: activityTheme,
-			setWidget: (_key: string, content: any) => {
-				activityPanel?.dispose?.();
-				activityPanel = typeof content === "function" ? content(tui, activityTheme) : undefined;
+			theme,
+			onTerminalInput: (handler: any) => {
+				input = handler;
+				return () => {
+					input = undefined;
+				};
+			},
+			custom: async (factory: any) => {
+				component = factory(tui, theme, {}, () => {});
+			},
+			setWidget: (_key: string, content: any, options: any) => {
+				widget?.dispose();
+				placement = options?.placement;
+				widget = content?.(tui, theme);
 			},
 		},
 	});
@@ -1408,85 +1425,57 @@ async function testParentActivityWidget(): Promise<void> {
 		await callTool(
 			pi,
 			"subagent",
-			{
-				tasks: ["one", "two", "three", "four"].map((task) => ({ task })),
-			},
+			{ tasks: ["one", "two", "three", "four", "five"].map((task) => ({ task })) },
 			ctx,
 		);
-		const running = activityPanel?.render(120)?.[0] ?? "";
+		await callTool(pi, "subagent", { task: "six" }, ctx);
+		const down = "\x1b[B";
+		const lines = () => widget.render(80).join("\n");
+		assert(
+			"active list below editor spans runs",
+			placement === "belowEditor" && widget.render(80).length === 5 && lines().includes("+1"),
+			lines(),
+		);
+		draft = "text";
+		assert("draft owns down", !input(down), lines());
+		draft = "";
+		autocomplete = true;
+		assert("autocomplete owns down", !input(down), lines());
+		autocomplete = false;
+		focus = {};
+		assert("other screens own down", !input(down), lines());
+		focus = editor;
+		for (let i = 0; i < 6; i++) input(down);
+		assert(
+			"scroll to sixth active agent",
+			lines().includes("six") && !lines().includes("one"),
+			lines(),
+		);
+		input("\x1b[A");
 		children[0].settle("done");
-		const partial = activityPanel?.render(120)?.[0] ?? "";
+		assert(
+			"finished rows disappear without moving selection",
+			!lines().includes("one") && /›.*five/.test(lines()),
+			lines(),
+		);
+		input("\r");
+		await new Promise((resolve) => setImmediate(resolve));
+		assert(
+			"enter opens exact child",
+			component?.currentGroup(component.groups()).group.items[component.selection.selected].result
+				.task === "five",
+			String(component?.selection.selected),
+		);
+		component?.dispose();
+		input(down);
 		children[1].settle("done");
-		children[2].settle("done");
-		children[3].settle("done");
-		const completed = activityPanel?.render(120)?.[0] ?? "";
-		assert(
-			name,
-			running.includes("Subagents") &&
-				running.includes("4 active") &&
-				partial.includes("3 active") &&
-				partial.includes("1 done") &&
-				completed.includes("✓") &&
-				completed.includes("Subagents") &&
-				completed.includes("4 done") &&
-				completed.includes("F6") &&
-				completed.includes("view"),
-			`running=${running} partial=${partial} completed=${completed}`,
-		);
+		assert("removed selection cannot open a neighbor", !input("\r"), lines());
+		for (const child of children.slice(2)) child.settle("done");
+		assert("no completion summary or lingering listener", !widget && !input, String(widget));
 	} finally {
 		await pi.emit("session_shutdown");
 		supervisor.dispose();
-		await fs.promises.rm(promptRoot, { recursive: true, force: true });
-	}
-}
-
-async function testParentActivityWidgetAggregatesStandaloneRuns(): Promise<void> {
-	const name = "c. parent activity widget aggregates concurrent standalone invocations";
-	const pi = new FakePi();
-	const children: FakeChild[] = [];
-	const supervisor = install(pi, children);
-	const promptRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-subagent-test-"));
-	let activityPanel: any;
-	const tui = { requestRender: () => undefined } as any;
-	const activityTheme = {
-		fg: (_color: string, text: string) => text,
-		bold: (text: string) => text,
-	};
-	const ctx = fakeCtx({
-		cwd: promptRoot,
-		mode: "tui",
-		ui: {
-			notify: () => {},
-			custom: async () => {},
-			theme: activityTheme,
-			setWidget: (_key: string, content: any) => {
-				activityPanel?.dispose?.();
-				activityPanel = typeof content === "function" ? content(tui, activityTheme) : undefined;
-			},
-		},
-	});
-	try {
-		await pi.emit("session_start", {}, ctx);
-		await callTool(pi, "subagent", { task: "first standalone task" }, ctx);
-		await callTool(pi, "subagent", { task: "second standalone task" }, ctx);
-		const running = activityPanel?.render(120)?.[0] ?? "";
-		children[0].settle("first done");
-		const partial = activityPanel?.render(120)?.[0] ?? "";
-		children[1].settle("second done");
-		const completed = activityPanel?.render(120)?.[0] ?? "";
-		assert(
-			name,
-			children.length === 2 &&
-				running.includes("2 active") &&
-				partial.includes("1 active") &&
-				completed.includes("✓") &&
-				!completed.includes("active"),
-			`running=${running} partial=${partial} completed=${completed}`,
-		);
-	} finally {
-		await pi.emit("session_shutdown");
-		supervisor.dispose();
-		await fs.promises.rm(promptRoot, { recursive: true, force: true });
+		await fs.promises.rm(root, { recursive: true, force: true });
 	}
 }
 
@@ -1831,7 +1820,37 @@ function testGenericChildUiReducer(): void {
 	);
 }
 
-async function testF6DefaultsToNewestCompletedGroup(): Promise<void> {
+function historyCommand(pi: FakePi) {
+	return async (ctx: any) => {
+		const command = pi.commands.get("subagent") as {
+			handler: (args: string, ctx: any) => Promise<void>;
+		};
+		const custom = ctx.ui.custom;
+		let first = true;
+		await command.handler("", {
+			...ctx,
+			ui: {
+				...ctx.ui,
+				custom: async (factory: any) => {
+					if (!first) return custom(factory);
+					first = false;
+					let selected: string | undefined;
+					await custom((tui: any, theme: any, kb: any) => {
+						const dashboard = factory(tui, theme, kb, (id: string) => {
+							selected = id;
+						});
+						dashboard.handleInput("\r");
+						dashboard.dispose();
+						return dashboard;
+					});
+					return selected;
+				},
+			},
+		});
+	};
+}
+
+async function testHistoryDefaultsToNewestCompletedGroup(): Promise<void> {
 	const pi = new FakePi();
 	const supervisor = install(pi, []);
 	let component: any;
@@ -1854,9 +1873,9 @@ async function testF6DefaultsToNewestCompletedGroup(): Promise<void> {
 			data: { run: { runId: "old-run", startedAt: 1, tasks: [task("old-agent")] } },
 		},
 	];
-	const shortcut = pi.shortcuts.get("f6") as { handler: (ctx: any) => Promise<void> };
+	const openCommand = historyCommand(pi);
 	const open = async (): Promise<void> => {
-		await shortcut.handler(
+		await openCommand(
 			fakeCtx({
 				mode: "tui",
 				sessionManager: { getEntries: () => entries },
@@ -1881,7 +1900,7 @@ async function testF6DefaultsToNewestCompletedGroup(): Promise<void> {
 	try {
 		await open();
 		assert(
-			"i. F6 initially selects the only completed group",
+			"i. /subagent initially selects the only completed group",
 			component?.selectedGroupKey === "run:old-run",
 			`selectedGroupKey=${component?.selectedGroupKey}`,
 		);
@@ -1893,7 +1912,7 @@ async function testF6DefaultsToNewestCompletedGroup(): Promise<void> {
 		});
 		await open();
 		assert(
-			"i. F6 selects a newer completed group over the previously viewed group",
+			"i. /subagent selects a newer completed group over the previously viewed group",
 			component?.selectedGroupKey === "run:new-run",
 			`selectedGroupKey=${component?.selectedGroupKey}`,
 		);
@@ -1903,9 +1922,9 @@ async function testF6DefaultsToNewestCompletedGroup(): Promise<void> {
 	}
 }
 
-async function testF6RetainsPersistentConversation(): Promise<void> {
-	const name = "i. F6 retains cumulative persistent conversation and cost";
-	const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "subagent-f6-history-"));
+async function testHistoryRetainsPersistentConversation(): Promise<void> {
+	const name = "i. /subagent retains cumulative persistent conversation and cost";
+	const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "subagent-history-"));
 	const ownerParentSessionId = "parent-history";
 	const sessionId = "persistent-history";
 	const paths = derivePersistentSessionPaths(root, ownerParentSessionId, sessionId);
@@ -2017,8 +2036,8 @@ async function testF6RetainsPersistentConversation(): Promise<void> {
 		getBranch: () => entries,
 	};
 	try {
-		const shortcut = pi.shortcuts.get("f6") as { handler: (ctx: any) => Promise<void> };
-		await shortcut.handler(
+		const openCommand = historyCommand(pi);
+		await openCommand(
 			fakeCtx({
 				cwd,
 				mode: "tui",
@@ -2135,10 +2154,8 @@ async function testTimedOutEphemeralTranscriptSurvivesReload(): Promise<void> {
 			},
 		});
 		await reloadedPi.emit("session_start", {}, reloadedCtx);
-		const shortcut = reloadedPi.shortcuts.get("f6") as {
-			handler: (ctx: any) => Promise<void>;
-		};
-		await shortcut.handler(reloadedCtx);
+		const openCommand = historyCommand(reloadedPi);
+		await openCommand(reloadedCtx);
 		const restored = component
 			?.groups()
 			.flatMap((group: any) => group.items)
@@ -2178,13 +2195,13 @@ async function testTimedOutEphemeralTranscriptSurvivesReload(): Promise<void> {
 	}
 }
 
-function testF6ShortcutRegistered(): void {
+function testHistoryCommandRegistered(): void {
 	const pi = new FakePi();
 	const supervisor = install(pi, []);
 	try {
 		assert(
-			"h. F6 opens subagent child threads",
-			pi.shortcuts.has("f6"),
+			"h. only /subagent opens history",
+			!pi.shortcuts.has("f6") && pi.commands.has("subagent") && !pi.commands.has("subagents"),
 			`shortcuts=${[...pi.shortcuts.keys()].join(",")}`,
 		);
 	} finally {
@@ -2286,6 +2303,121 @@ async function setupPersistent(trusted = false): Promise<{
 	children[0]!.settle("first output", { input: 3, output: 2 });
 	await new Promise((resolve) => setTimeout(resolve, 0));
 	return { root, cwd, pi, children, supervisor, ctx, sessionId };
+}
+
+async function testInteractiveConversations(): Promise<void> {
+	const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-thread-test-"));
+	const pi = new FakePi();
+	const children: FakeChild[] = [];
+	const supervisor = install(pi, children, { persistentStateRoot: root });
+	let widget: any, view: any;
+	const tui = { terminal: { rows: 30, columns: 100 }, requestRender() {} };
+	const theme = {
+		fg: (_color: string, text: string) => text,
+		bg: (_color: string, text: string) => text,
+		bold: (text: string) => text,
+	};
+	const ctx = {
+		...persistentCtx(pi, "thread-parent", { cwd: root }),
+		mode: "tui",
+		ui: {
+			notify() {},
+			onTerminalInput: () => () => {},
+			custom: async (factory: any) => {
+				view = factory(tui, theme, {}, () => {});
+			},
+			setWidget: (_key: string, factory: any) => {
+				widget?.dispose();
+				widget = factory?.(tui, theme);
+			},
+		},
+	};
+	const screen = () => view.render(100).join("\n");
+	const type = (text: string) => {
+		for (const char of text) view.handleInput(char);
+	};
+	const tick = () => new Promise((resolve) => setImmediate(resolve));
+	try {
+		await pi.emit("session_start", {}, ctx);
+		await callTool(
+			pi,
+			"subagent",
+			{ tasks: [{ task: "persistent child" }, { task: "temporary child", mode: "ephemeral" }] },
+			ctx,
+		);
+		const id = children[0].persistentSession?.sessionId;
+		assert(
+			"saved TUI defaults to durable except explicit ephemeral",
+			!!id && !children[1].persistentSession,
+			String(id),
+		);
+		await historyCommand(pi)(ctx);
+		view.focused = true;
+		assert("history opens a steerable editor", screen().includes("Enter steer"), screen());
+		type("kK");
+		view.handleInput("\t");
+		view.handleInput("\x1b[C");
+		view.handleInput("\t");
+		assert("draft does not cross into the sibling", !screen().includes("kK"), screen());
+		view.handleInput("\x1b[D");
+		assert("draft restored when switching back", screen().includes("kK"), screen());
+		view.handleInput("\r");
+		view.handleInput("\r");
+		await tick();
+		assert(
+			"k/K are text and Enter sends once to the selected child",
+			children[0].steered.join() === "kK" && !children[1].steered.length && !children[0].killed,
+			JSON.stringify(children[0].steered),
+		);
+		children[1].settle("done");
+		children[0].settle("done");
+		await tick();
+		assert(
+			"completed agent stays open without parent widget",
+			!widget && screen().includes("Enter resume"),
+			screen(),
+		);
+		type("continue");
+		view.dispose();
+		await historyCommand(pi)(ctx);
+		assert("draft restored across overlay close", screen().includes("continue"), screen());
+		const active = pi.activeTools;
+		pi.activeTools = [];
+		view.handleInput("\r");
+		await tick();
+		assert(
+			"resume failure retains the draft and execution restrictions",
+			children.length === 2 && screen().includes("continue") && screen().includes("not active"),
+			screen(),
+		);
+		pi.activeTools = active;
+		view.handleInput("\r");
+		view.handleInput("\r");
+		for (let i = 0; i < 100 && children.length < 3; i++)
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		assert(
+			"Enter resumes exactly one invocation in the same conversation",
+			children.length === 3 &&
+				children[2]?.persistentSession?.sessionId === id &&
+				children[2].prompts[0] === "continue" &&
+				widget?.render(80).length === 1 &&
+				view.groups().flatMap((g: any) => g.items).length === 2,
+			screen(),
+		);
+		children[2]?.settle("done");
+		await tick();
+		await callTool(pi, "subagent_close", { sessionId: id }, ctx);
+		assert(
+			"closed child is read-only and gone from parent",
+			!widget && screen().includes("Session closed"),
+			screen(),
+		);
+	} finally {
+		view?.dispose();
+		await pi.emit("session_shutdown");
+		supervisor.dispose();
+		await fs.promises.rm(root, { recursive: true, force: true });
+	}
 }
 
 async function testPersistentPublicControls(): Promise<void> {
@@ -3013,8 +3145,8 @@ async function testContextTelemetryPersistentRestore(): Promise<void> {
 					},
 				},
 			});
-			const shortcut = reloadedPi.shortcuts.get("f6") as { handler: (ctx: any) => Promise<void> };
-			await shortcut.handler(
+			const openCommand = historyCommand(reloadedPi);
+			await openCommand(
 				fakeCtx({
 					cwd,
 					mode: "tui",
@@ -3087,7 +3219,6 @@ async function main(): Promise<void> {
 	await testQueuedCancellationRemovesUnusedWorktree();
 	await testManualKillBlocksDirectRetry();
 	await testParentActivityWidget();
-	await testParentActivityWidgetAggregatesStandaloneRuns();
 	await testSubagentUpdateShape();
 	await testGetScopedExport();
 	await testAgentSettledHook();
@@ -3095,15 +3226,16 @@ async function main(): Promise<void> {
 	await testPidSweepSkipsInnocent();
 	await testPublicConcurrencyLimit();
 	await testPublicMaximumConcurrency();
+	await testInteractiveConversations();
 	await testPersistentPublicControls();
 	await testPersistentWorktreeRetention();
 	await testPersistentCleanupRetry();
 	await testPersistentRestoreRecovery();
 	await testPersistentValidationFailuresAndMixedModes();
 	await testPersistedManagementAfterReload();
-	testF6ShortcutRegistered();
-	await testF6DefaultsToNewestCompletedGroup();
-	await testF6RetainsPersistentConversation();
+	testHistoryCommandRegistered();
+	await testHistoryDefaultsToNewestCompletedGroup();
+	await testHistoryRetainsPersistentConversation();
 	await testTimedOutEphemeralTranscriptSurvivesReload();
 	testGenericChildUiReducer();
 	await testContextTelemetryEphemeralProjection();

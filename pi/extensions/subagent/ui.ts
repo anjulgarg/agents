@@ -1,13 +1,20 @@
+import { stripVTControlCharacters } from "node:util";
+import type { TaskState } from "./supervisor.ts";
 import type { Message } from "@earendil-works/pi-ai";
 import {
 	AssistantMessageComponent,
+	CustomEditor,
+	type ExtensionContext,
 	ToolExecutionComponent,
 	UserMessageComponent,
 	getMarkdownTheme,
+	getSelectListTheme,
 	type Theme,
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import {
+	Editor,
+	isKeyRelease,
 	Markdown,
 	matchesKey,
 	Text,
@@ -443,7 +450,6 @@ export function selectThreadFooterHints(state: ThreadFooterState): ThreadFooterH
 					},
 				]
 			: []),
-		{ id: "close", readable: [{ key: "F6", label: "close" }], compact: "F6" },
 	];
 	const readable = choices.flatMap((choice) => choice.readable);
 	if (visibleWidth(plainHintText(readable)) <= width) return readable;
@@ -468,23 +474,98 @@ export function selectThreadFooterHints(state: ThreadFooterState): ThreadFooterH
 	const tinySpaced = compactHintText(tinyEssentials, " ");
 	if (visibleWidth(tinySpaced) <= width) return [tinySpaced];
 
-	const close = tinyEssentials.find((choice) => choice.id === "close");
-	const parent = tinyEssentials.find((choice) => choice.id === "parent");
-	const optionalEssentials = tinyEssentials.filter(
-		(choice) => choice.id === "agent" || choice.id === "history",
-	);
-	let fitted = close && visibleWidth(close.compact) <= width ? [close] : [];
-	if (parent) {
-		const candidate = fitted.length > 0 ? [parent, ...fitted] : [parent];
-		if (visibleWidth(compactHintText(candidate, " ")) <= width) fitted = candidate;
+	while (tinyEssentials.length && visibleWidth(compactHintText(tinyEssentials, " ")) > width)
+		tinyEssentials.pop();
+	return tinyEssentials.length ? [compactHintText(tinyEssentials, " ")] : [];
+}
+
+const MAX_ACTIVE_ROWS = 5;
+
+function taskLabel(task: string): string {
+	return stripVTControlCharacters(task).replace(/\s+/g, " ").trim();
+}
+
+/** Keep the parent editor installed so list navigation never replaces its draft or history. */
+export class ActiveSubagents implements Component {
+	private selected?: string;
+	private readonly unsubscribe: () => void;
+	private readonly stopAnimation: () => void;
+
+	constructor(
+		private tui: TUI,
+		private theme: Theme,
+		ui: ExtensionContext["ui"],
+		private tasks: TaskState[],
+		private open: (id: string) => void,
+	) {
+		this.unsubscribe = ui.onTerminalInput((data) => this.input(data));
+		this.stopAnimation = subscribeProcessAnimation(
+			() => this.tui.requestRender(),
+			WORKING_FRAME_INTERVAL_MS,
+		);
 	}
-	for (const choice of optionalEssentials) {
-		const closeIndex = fitted.findIndex((candidate) => candidate.id === "close");
-		const candidate = [...fitted];
-		candidate.splice(closeIndex >= 0 ? closeIndex : candidate.length, 0, choice);
-		if (visibleWidth(compactHintText(candidate, " ")) <= width) fitted = candidate;
+
+	update(tasks: TaskState[]): void {
+		this.tasks = tasks;
+		if (!tasks.some((task) => task.taskId === this.selected)) this.selected = undefined;
+		this.tui.requestRender();
 	}
-	return fitted.length > 0 ? [compactHintText(fitted, " ")] : [];
+
+	private input(data: string): { consume: true } | undefined {
+		if (isKeyRelease(data) || (!this.selected && !matchesKey(data, "down"))) return;
+		const editor = (
+			this.tui as TUI & { getFocusedComponent?(): Component | null }
+		).getFocusedComponent?.();
+		if (!(editor instanceof CustomEditor) || editor.isShowingAutocomplete() || editor.getText()) {
+			this.selected = undefined;
+			return;
+		}
+		const index = this.tasks.findIndex((task) => task.taskId === this.selected);
+		if (matchesKey(data, "down"))
+			this.selected = this.tasks[Math.min(index + 1, this.tasks.length - 1)]?.taskId;
+		else if (index < 0) return;
+		else if (matchesKey(data, "up")) this.selected = this.tasks[index - 1]?.taskId;
+		else {
+			this.selected = undefined;
+			this.tui.requestRender();
+			if (matchesKey(data, "enter")) this.open(this.tasks[index].taskId);
+			else if (!matchesKey(data, "escape")) return;
+		}
+		this.tui.requestRender();
+		return { consume: true };
+	}
+
+	render(width: number): string[] {
+		const start = Math.max(
+			0,
+			this.tasks.findIndex((task) => task.taskId === this.selected) - MAX_ACTIVE_ROWS + 1,
+		);
+		const now = Date.now();
+		return this.tasks.slice(start, start + MAX_ACTIVE_ROWS).map((task, i) => {
+			const selected = task.taskId === this.selected;
+			const icon =
+				task.status === "running"
+					? THREAD_STATUS_FRAMES[Math.floor(now / 360) % THREAD_STATUS_FRAMES.length]
+					: task.status;
+			const prefix = `${selected ? "›" : " "} ${this.theme.fg("accent", icon)} `;
+			const hidden = this.tasks.length - start - MAX_ACTIVE_ROWS;
+			const overflow = i === MAX_ACTIVE_ROWS - 1 && hidden > 0 ? ` +${hidden}` : "";
+			const suffix = `  ${Math.max(0, Math.floor((now - task.startedAt) / 1000))}s${overflow}`;
+			const title = taskLabel(task.task);
+			const line = truncateToWidth(prefix + title, Math.max(1, width - visibleWidth(suffix)), "…");
+			return truncateToWidth(
+				this.theme.fg(selected ? "accent" : "muted", line) + this.theme.fg("dim", suffix),
+				width,
+				"",
+			);
+		});
+	}
+
+	invalidate(): void {}
+	dispose(): void {
+		this.unsubscribe();
+		this.stopAnimation();
+	}
 }
 
 interface DashboardItem {
@@ -501,6 +582,7 @@ export class SubagentDashboard implements Component {
 	private transcriptFocused = false;
 	private followTail = true;
 	private killArmed = false;
+	private selectedKey?: string;
 	private unsubscribe: () => void;
 
 	constructor(
@@ -510,6 +592,7 @@ export class SubagentDashboard implements Component {
 		subscribe: (listener: () => void) => () => void,
 		private done: () => void,
 		private killTask: (runId: string, taskId: string) => void,
+		private open?: (taskId: string) => void,
 	) {
 		this.unsubscribe = subscribe(() => {
 			if (this.followTail) this.transcript.end(true);
@@ -518,17 +601,22 @@ export class SubagentDashboard implements Component {
 	}
 
 	private items(): DashboardItem[] {
-		return this.getRuns()
-			.flatMap((run) =>
-				run.results.map((result) => ({
-					key: `${run.runId}:${result.taskId}`,
-					runId: run.runId,
-					taskId: result.taskId,
-					startedAt: run.startedAt,
+		const items = buildThreadGroups(this.getRuns())
+			.flatMap((group) =>
+				group.items.map(({ runId, startedAt, result }) => ({
+					key: result.sessionId ?? result.taskId,
+					runId,
+					startedAt,
 					result,
+					taskId: result.taskId,
 				})),
 			)
 			.sort((a, b) => b.startedAt - a.startedAt || a.result.index - b.result.index);
+		const index = items.findIndex((item) => item.key === this.selectedKey);
+		if (index >= 0) this.selection.selected = index;
+		else this.killArmed = false;
+		this.selectedKey = items[this.selection.selected]?.key;
+		return items;
 	}
 
 	private listLines(items: DashboardItem[], width: number, height: number): string[] {
@@ -544,7 +632,7 @@ export class SubagentDashboard implements Component {
 			const icon = !item.result.done ? "◌" : item.result.error ? "✗" : "✓";
 			const prefix = index === this.selection.selected ? "› " : "  ";
 			const statusColor = !item.result.done ? "warning" : item.result.error ? "error" : "success";
-			const title = `${prefix}${this.theme.fg(statusColor, icon)} #${item.result.index + 1} ${item.result.task}`;
+			const title = `${prefix}${this.theme.fg(statusColor, icon)} #${index + 1} ${taskLabel(item.result.task)}`;
 			lines.push(truncateToWidth(title, width, "…"));
 			lines.push(
 				truncateToWidth(
@@ -571,7 +659,7 @@ export class SubagentDashboard implements Component {
 				"muted",
 				`status=${item.result.status} · mode=${item.result.mode ?? "ephemeral"}${item.result.sessionId ? ` · sessionId=${item.result.sessionId}` : ""} · taskId=${item.result.taskId}`,
 			),
-			this.theme.fg("dim", item.result.task),
+			this.theme.fg("dim", taskLabel(item.result.task)),
 		];
 		if (item.result.worktree) {
 			lines.push(this.theme.fg("muted", item.result.worktree.branch));
@@ -605,7 +693,8 @@ export class SubagentDashboard implements Component {
 			];
 		return [
 			{ key: "↑↓", label: "select" },
-			{ key: "Enter/Tab", label: "details" },
+			{ key: "Enter", label: "open" },
+			{ key: "Tab", label: "details" },
 			{ key: "k", label: "kill running" },
 			{ key: "Esc", label: "close" },
 		];
@@ -686,6 +775,11 @@ export class SubagentDashboard implements Component {
 			return;
 		}
 		this.killArmed = false;
+		if (matchesKey(data, "enter") && this.open) {
+			const item = items[this.selection.selected];
+			if (item) this.open(item.taskId);
+			return;
+		}
 		if (matchesKey(data, "tab") || matchesKey(data, "enter")) {
 			if (items.length > 0) {
 				this.transcriptFocused = !this.transcriptFocused;
@@ -708,10 +802,12 @@ export class SubagentDashboard implements Component {
 			this.followTail = this.transcript.followEnd;
 		} else if (matchesKey(data, "up")) {
 			this.selection.moveBy(-1, items.length);
+			this.selectedKey = items[this.selection.selected]?.key;
 			this.transcript.end(true);
 			this.followTail = true;
 		} else if (matchesKey(data, "down")) {
 			this.selection.moveBy(1, items.length);
+			this.selectedKey = items[this.selection.selected]?.key;
 			this.transcript.end(true);
 			this.followTail = true;
 		}
@@ -806,10 +902,30 @@ function visibleThreadMessages(messages: readonly Message[]): Message[] {
 	);
 }
 
-/** Full-screen, read-only child conversation opened by F6. */
+function threadKey(item: SubagentThreadItem): string {
+	return item.result.sessionId ? `session:${item.result.sessionId}` : `task:${item.result.taskId}`;
+}
+
+export interface ThreadState {
+	editor: Editor;
+	scroll: ScrollViewportController;
+	pending?: boolean;
+	error?: string;
+}
+
+interface ThreadInteraction {
+	states: Map<string, ThreadState>;
+	sessionState(id: string): string | undefined;
+	send(item: SubagentThreadItem, text: string): Promise<void>;
+}
+
+/** Full-screen child conversation. */
 export class SubagentThreadView implements Component {
 	private readonly selection = new SelectableViewportController();
-	private readonly transcript = new ScrollViewportController();
+	focused = false;
+	private controls = false;
+	private selectedThread?: string;
+	private transcript = new ScrollViewportController();
 	/** Render-only parent-parity presentation for the selected thread. */
 	private readonly presentation = createMinimalToolPresentations();
 	/** Sequence identity the presentation topology was last seeded from. */
@@ -835,6 +951,7 @@ export class SubagentThreadView implements Component {
 		private onGroupSelect?: (groupKey: string) => void,
 		private killTask: (runId: string, taskId: string) => void = () => {},
 		private killAll: () => void = () => {},
+		private interaction?: ThreadInteraction,
 	) {
 		const groups = this.groups();
 		const initialGroup =
@@ -846,6 +963,7 @@ export class SubagentThreadView implements Component {
 			const initial = initialGroup.items.findIndex((item) => item.result.taskId === initialTaskId);
 			this.selection.selected = initial >= 0 ? initial : 0;
 			this.selectedByGroup.set(initialGroup.key, this.selection.selected);
+			this.selectedThread = threadKey(initialGroup.items[this.selection.selected]);
 		}
 		this.unsubscribe = subscribe(() => this.tui.requestRender());
 		this.unsubscribeAnimation = subscribeProcessAnimation(() => {
@@ -863,16 +981,69 @@ export class SubagentThreadView implements Component {
 		groups: SubagentThreadGroup[],
 	): { group: SubagentThreadGroup; index: number } | undefined {
 		if (groups.length === 0) return undefined;
-		let index = groups.findIndex((group) => group.key === this.selectedGroupKey);
+		// A standalone group can split when a sibling finishes. Follow the conversation, not its row.
+		let index = groups.findIndex((group) =>
+			group.items.some((item) => threadKey(item) === this.selectedThread),
+		);
+		if (index < 0) index = groups.findIndex((group) => group.key === this.selectedGroupKey);
 		if (index < 0) index = groups.length - 1;
 		const group = groups[index];
 		this.selectedGroupKey = group.key;
-		this.selection.selected = Math.min(
-			this.selectedByGroup.get(group.key) ?? 0,
-			Math.max(0, group.items.length - 1),
-		);
+		const selected = group.items.findIndex((item) => threadKey(item) === this.selectedThread);
+		this.selection.selected =
+			selected >= 0
+				? selected
+				: Math.min(this.selectedByGroup.get(group.key) ?? 0, Math.max(0, group.items.length - 1));
 		this.selection.update(group.items.length, Math.max(1, group.items.length));
+		const item = group.items[this.selection.selected];
+		this.selectedThread = threadKey(item);
 		return { group, index };
+	}
+
+	private conversation(item: SubagentThreadItem): ThreadState | undefined {
+		if (!this.interaction) return;
+		const key = threadKey(item);
+		let state = this.interaction.states.get(key);
+		if (!state) {
+			const scroll = new ScrollViewportController();
+			scroll.end(true);
+			const theme = this.theme;
+			const editor = new Editor(this.tui, {
+				borderColor: (text) => theme.fg("border", text),
+				selectList: getSelectListTheme(),
+			});
+			editor.disableSubmit = true;
+			state = { editor, scroll };
+			this.interaction.states.set(key, state);
+		}
+		this.transcript = state.scroll;
+		this.followTail = state.scroll.followEnd;
+		return state;
+	}
+
+	private disabledReason({ result }: SubagentThreadItem): string | undefined {
+		if (!result.done) return result.status === "running" ? undefined : `Agent ${result.status}`;
+		if (!result.sessionId || result.mode !== "persistent") return "One-shot agent finished";
+		const status = this.interaction?.sessionState(result.sessionId);
+		return status === "idle" ? undefined : `Session ${status ?? "unavailable"}`;
+	}
+
+	private async submit(item: SubagentThreadItem, state: ThreadState): Promise<void> {
+		const text = state.editor.getExpandedText();
+		if (!this.interaction || !text.trim() || state.pending || this.disabledReason(item)) return;
+		state.pending = true;
+		state.error = undefined;
+		this.tui.requestRender();
+		try {
+			await this.interaction.send(item, text);
+			state.editor.setText("");
+			state.scroll.end(true);
+		} catch (error) {
+			state.error = error instanceof Error ? error.message : String(error);
+		} finally {
+			state.pending = false;
+			this.tui.requestRender();
+		}
 	}
 
 	private sequenceIdentity(item: SubagentThreadItem): string {
@@ -934,6 +1105,7 @@ export class SubagentThreadView implements Component {
 				}
 				continue;
 			}
+			if (message.role !== "toolResult") continue;
 			const tool = pendingTools.get(message.toolCallId);
 			if (tool) {
 				tool.updateResult(message);
@@ -1033,7 +1205,7 @@ export class SubagentThreadView implements Component {
 				height,
 				title: "Subagents",
 				body: [this.theme.fg("muted", "No subagents in this session.")],
-				keyHints: [{ key: "Esc/F6", label: "return" }],
+				keyHints: [{ key: "Esc", label: "return" }],
 				footerPadding: 1,
 				theme: this.theme,
 			});
@@ -1047,7 +1219,10 @@ export class SubagentThreadView implements Component {
 				? "✗"
 				: "✓";
 		const statusColor = !item.result.done ? "accent" : item.result.error ? "error" : "success";
-		const position = `Subagent ${this.selection.selected + 1}/${group.items.length}`;
+		const siblings = this.interaction
+			? groups.flatMap((candidate) => candidate.items)
+			: group.items;
+		const position = `Subagent ${siblings.indexOf(item) + 1}/${siblings.length}`;
 		const statusPosition = `${this.theme.fg(statusColor, this.theme.bold(statusIcon))} ${this.theme.fg(
 			"accent",
 			this.theme.bold(position),
@@ -1086,14 +1261,25 @@ export class SubagentThreadView implements Component {
 				: []),
 		];
 		const wrappedTask = new Text(item.result.task, 0, 0).render(contentWidth);
-		const taskTitle = this.expanded ? wrappedTask : wrappedTask.slice(0, 2);
+		const taskTitle = this.expanded ? [...wrappedTask] : wrappedTask.slice(0, 2);
 		if (!this.expanded && wrappedTask.length > 2 && taskTitle[1] !== undefined) {
 			taskTitle[1] = truncateToWidth(taskTitle[1], Math.max(1, contentWidth - 1), "") + "…";
 		}
 		const headerTitle = titleSegments.selected.join(
 			pastel(HEADER_PASTELS.separator, TITLE_SEPARATOR),
 		);
-		const headerLines = [...metadataLines, "", ...taskTitle];
+		// Keep the input and footer reachable even with long expanded prompts or a short terminal.
+		const headerLines = [...metadataLines, "", ...taskTitle].slice(0, Math.max(0, height - 10));
+		const state = this.conversation(item);
+		const disabled = this.disabledReason(item);
+		const editing = state && !this.controls;
+		if (state)
+			state.editor.focused = Boolean(editing && this.focused && !disabled && !state.pending);
+		const editorLines =
+			editing && (!disabled || state.editor.getText()) && contentWidth > 2
+				? state.editor.render(contentWidth).slice(1)
+				: [];
+		if (state?.error) editorLines.push(this.theme.fg("error", state.error.replace(/\s+/g, " ")));
 		const renderedHeader = renderHeader({
 			width,
 			title: headerTitle,
@@ -1108,10 +1294,22 @@ export class SubagentThreadView implements Component {
 		// Calculate scrollability from a no-scroll footer first. Normal hint
 		// selection is guaranteed to stay on one row, so this fixed ordering
 		// cannot oscillate when adding PgUp/PgDn changes the hint text.
-		const provisionalHints = this.footerHints(width, false, selectedRunning, anyRunning);
+		const hints = (scrollable: boolean) => {
+			if (!state || this.killArmed)
+				return this.footerHints(width, scrollable, selectedRunning, anyRunning);
+			const action = state.pending
+				? "Sending…"
+				: (disabled ?? (item.result.done ? "Enter resume" : "Enter steer"));
+			const hint = editing
+				? `Esc parent · ${action} · Tab controls · ←→ switch on empty${scrollable ? " · PgUp/PgDn scroll" : ""}`
+				: `Esc parent · Tab editor · ←→ agent · Ctrl+O details${anyRunning ? " · k/K stop" : ""}`;
+			return [truncateToWidth(hint, contentWidth, "…")];
+		};
+		const provisionalHints = hints(false);
 		const provisionalFooter = renderFooter({
 			width,
 			hints: provisionalHints,
+			lines: editorLines,
 			padding: 1,
 			theme: this.theme,
 		});
@@ -1120,10 +1318,11 @@ export class SubagentThreadView implements Component {
 			height - renderedHeader.length - provisionalFooter.length,
 		);
 		const scrollable = content.length > provisionalBodyHeight;
-		const footerHints = this.footerHints(width, scrollable, selectedRunning, anyRunning);
+		const footerHints = hints(scrollable);
 		const renderedFooter = renderFooter({
 			width,
 			hints: footerHints,
+			lines: editorLines,
 			padding: 1,
 			theme: this.theme,
 		});
@@ -1140,6 +1339,7 @@ export class SubagentThreadView implements Component {
 			body,
 			bodyPaddingX: 0,
 			keyHints: footerHints,
+			footerLines: editorLines,
 			footerPadding: 1,
 			theme: this.theme,
 		});
@@ -1153,13 +1353,46 @@ export class SubagentThreadView implements Component {
 			this.tui.requestRender();
 			return;
 		}
-		if (matchesKey(data, "escape") || matchesKey(data, "up") || matchesKey(data, "f6")) {
+		if (matchesKey(data, "escape") || (!this.interaction && matchesKey(data, "up"))) {
 			this.done();
 			return;
 		}
 		if (!current) return;
 		const { group, index: groupIndex } = current;
 		const item = group.items[this.selection.selected];
+		const state = this.conversation(item);
+		if (state && matchesKey(data, "tab")) {
+			this.controls = !this.controls;
+			this.killArmed = undefined;
+			this.tui.requestRender();
+			return;
+		}
+		if (
+			state &&
+			(this.controls || !state.editor.getText()) &&
+			(matchesKey(data, "left") || matchesKey(data, "right"))
+		) {
+			const items = groups.flatMap((candidate) => candidate.items);
+			const index = items.indexOf(item);
+			const delta = matchesKey(data, "left") ? -1 : 1;
+			this.selectedThread = threadKey(items[(index + delta + items.length) % items.length]);
+			this.killArmed = undefined;
+			this.tui.requestRender();
+			return;
+		}
+		if (
+			state &&
+			!this.controls &&
+			!matchesKey(data, "pageUp") &&
+			!matchesKey(data, "pageDown") &&
+			!matchesKey(data, "ctrl+o")
+		) {
+			if (state.pending) return;
+			if (matchesKey(data, "enter")) void this.submit(item, state);
+			else if (!this.disabledReason(item)) state.editor.handleInput(data);
+			this.tui.requestRender();
+			return;
+		}
 		const killAllKey = matchesKey(data, "shift+k");
 		const killTaskKey = matchesKey(data, "k");
 		if (killTaskKey || killAllKey) {
@@ -1197,8 +1430,9 @@ export class SubagentThreadView implements Component {
 			const delta = matchesKey(data, "shift+left") ? -1 : 1;
 			const nextGroup = groups[(groupIndex + delta + groups.length) % groups.length];
 			this.selectedGroupKey = nextGroup.key;
+			this.selectedThread = undefined;
 			this.selection.selected = this.selectedByGroup.get(nextGroup.key) ?? 0;
-			this.transcript.home();
+			if (!state) this.transcript.home();
 			this.followTail = true;
 			this.onGroupSelect?.(nextGroup.key);
 			this.onSelect?.(nextGroup.items[this.selection.selected]?.result.taskId, nextGroup.key);
@@ -1207,15 +1441,17 @@ export class SubagentThreadView implements Component {
 			this.selection.selected =
 				(this.selection.selected + delta + group.items.length) % group.items.length;
 			this.selectedByGroup.set(group.key, this.selection.selected);
-			this.transcript.home();
+			if (!state) this.transcript.home();
 			this.followTail = true;
+			this.selectedThread = threadKey(group.items[this.selection.selected]);
 			this.onSelect?.(group.items[this.selection.selected].result.taskId, group.key);
 		} else if (matchesKey(data, "pageUp")) {
 			this.transcript.pageBy(-1);
 			this.followTail = false;
 		} else if (matchesKey(data, "pageDown")) {
 			this.transcript.pageBy(1);
-			this.followTail = false;
+			if (this.transcript.offset === this.transcript.maxOffset) this.transcript.end(true);
+			this.followTail = this.transcript.followEnd;
 		} else if (matchesKey(data, "home")) {
 			this.transcript.home();
 			this.followTail = false;

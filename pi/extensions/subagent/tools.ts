@@ -15,7 +15,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { ExpandableToolRender, TOOL_CHAT_PADDING } from "../lib/tui/index.ts";
-import { Type } from "typebox";
+import { Type, type Static } from "typebox";
 
 import {
 	MAX_PARALLEL_SUBAGENTS,
@@ -523,7 +523,7 @@ export function registerSubagentTools(
 			"Manage subagents autonomously: steer recoverable work; abort idle, looping, disproportionate, unsafe, or misdirected work only after refreshing status and supplying its exact activity token plus a concrete reason. Never abort from stale evidence or from silence, cost, turns, or missing edits alone; shared-workspace git changes are evidence, not proof of which agent made them.",
 			"When one subagent output is needed by a later subagent, pass its runId/taskId through inputFrom instead of reading and manually relaying the result.",
 			"Never retry a subagent manually killed by the user until discussing it with them and receiving explicit approval. Only then set userApprovedManualRetry=true.",
-			"Omit mode or use ephemeral for one-shot work. Use persistent only when the exact child conversation must remain resumable; resume later with subagent_resume and its stable sessionId.",
+			"Omitted mode is persistent for saved interactive parents and ephemeral otherwise. Set mode=ephemeral for explicit one-shot workers. Resume persistent sessions with subagent_resume and their stable sessionId.",
 			"For durable work, choose mode=persistent and retain the returned sessionId. Use subagent_sessions to inspect safe state, subagent_resume to continue the exact conversation, and subagent_close only for a non-destructive logical close.",
 			"Persistent resume restores the exact child model, tools, trust, workspace, system prompt, and conversation under Pi compaction semantics; it does not accept execution-contract overrides.",
 		].join(" "),
@@ -557,7 +557,10 @@ export function registerSubagentTools(
 			}
 			throwIfAborted(signal);
 
-			if (specs.some((spec) => (spec.mode ?? params.mode ?? "ephemeral") === "persistent"))
+			const defaultMode =
+				params.mode ??
+				(ctx.mode === "tui" && runtime.parentIsPersisted(ctx) ? "persistent" : "ephemeral");
+			if (specs.some((spec) => (spec.mode ?? defaultMode) === "persistent"))
 				runtime.assertPersistentParent(ctx);
 
 			const blockedKeys = runtime.getBlockedManualRetryKeys(specs);
@@ -593,7 +596,7 @@ export function registerSubagentTools(
 					throw new Error("No parent-approved tools are available to the subagent");
 				return {
 					spec,
-					mode: spec.mode ?? params.mode ?? "ephemeral",
+					mode: spec.mode ?? defaultMode,
 					model: resolveModel(spec.model ?? params.model, available, ctx.model),
 					thinking: spec.thinking ?? params.thinking ?? pi.getThinkingLevel(),
 					workspace: spec.workspace ?? params.workspace ?? "shared",
@@ -1103,6 +1106,117 @@ export function registerSubagentTools(
 		},
 	});
 
+	async function resume(
+		ctx: ExtensionContext,
+		params: Static<typeof ResumeParams>,
+		signal?: AbortSignal,
+		onUpdate?: (result: AgentToolResult<SubagentDetails>) => void,
+	) {
+		throwIfAborted(signal);
+		const snapshot = runtime.getPersistentSnapshot(ctx, params.sessionId);
+		if (snapshot.state !== "idle") {
+			throw new Error(
+				`persistent session ${params.sessionId} is not idle (state=${snapshot.state})`,
+			);
+		}
+		if (!fs.existsSync(snapshot.execution.cwd))
+			throw new Error(
+				`persistent session ${params.sessionId} cwd is missing: ${snapshot.execution.cwd}`,
+			);
+		if (snapshot.execution.worktree && !fs.existsSync(snapshot.execution.worktree.path))
+			throw new Error(
+				`persistent session ${params.sessionId} worktree is missing: ${snapshot.execution.worktree.path}`,
+			);
+		if (snapshot.execution.projectTrusted && !ctx.isProjectTrusted())
+			throw new Error(`persistent session ${params.sessionId} requires current project trust`);
+
+		const available = await (options.getModels ?? getScopedSubagentModels)(ctx);
+		if (!available.some((model) => modelKey(model) === snapshot.execution.model))
+			throw new Error(
+				`stored persistent model is unavailable or disabled: ${snapshot.execution.model}`,
+			);
+		const activeTools = new Set(pi.getActiveTools().filter((tool) => !isSubagentTool(tool)));
+		const missingTools = snapshot.execution.tools.filter((tool) => !activeTools.has(tool));
+		if (missingTools.length)
+			throw new Error(
+				`stored persistent tools are not active in the parent: ${missingTools.join(", ")}`,
+			);
+		const prompt = formatTaskWithHandoffs(
+			params.task,
+			runtime.resolveHandoffs(params.inputFrom, ctx),
+		);
+		// The next invocation replaces the live projection in an already-open conversation.
+		if (ctx.mode === "tui") await runtime.refreshThreadHistory(snapshot.child);
+		throwIfAborted(signal);
+		const temporaryPrompt = await writeSystemPrompt(0, snapshot.execution.systemPrompt);
+		let lease: ReturnType<SubagentRuntime["beginPersistentInvocation"]> | undefined;
+		let spawnedTask: { runId: string; taskId: string } | undefined;
+		try {
+			throwIfAborted(signal);
+			lease = runtime.beginPersistentInvocation(ctx, snapshot.sessionId);
+			const spawned = supervisor.spawn([
+				{
+					task: params.task,
+					prompt,
+					model: snapshot.execution.model,
+					thinking: snapshot.execution.thinking,
+					workspace: snapshot.execution.workspace,
+					cwd: snapshot.execution.cwd,
+					tools: [...snapshot.execution.tools],
+					systemPromptFile: temporaryPrompt.file,
+					projectTrusted: snapshot.execution.projectTrusted,
+					mode: "persistent",
+					persistentSession: { ...snapshot.child },
+					readOnly: snapshot.execution.readOnly,
+					timeoutMs: snapshot.execution.timeoutMs,
+				},
+			]);
+			const taskId = spawned.taskIds[0]!;
+			spawnedTask = { runId: spawned.runId, taskId };
+			runtime.setTaskMeta(taskId, {
+				promptDir: temporaryPrompt.dir,
+				worktree: snapshot.execution.worktree,
+			});
+			const taskState = supervisor.runs.get(spawned.runId)?.tasks[0];
+			runtime.associatePersistentTask(taskId, lease, {
+				runId: spawned.runId,
+				childPid: taskState?.child?.pid,
+				ownerToken: taskState?.ownerToken,
+			});
+			pi.setActiveTools([...new Set([...pi.getActiveTools(), ...SUBAGENT_MANAGEMENT_TOOLS])]);
+			const run = supervisor.runs.get(spawned.runId)!;
+			const details = runtime.detailsFromRun(run);
+			runtime.emitUpdate(details);
+			runtime.persistRun(run);
+			const content =
+				`Resumed persistent subagent sessionId=${snapshot.sessionId}; runId=${spawned.runId}. ` +
+				"The exact child conversation continues under Pi compaction semantics. The parent run will settle now and be WOKEN when it completes; do not poll.";
+			const result = terminatingTextResult(content, runtime.parentSafeDetails(details));
+			onUpdate?.(result as AgentToolResult<SubagentDetails>);
+			return result;
+		} catch (error) {
+			if (spawnedTask) {
+				// A child may already be writing the persistent JSONL. Keep its lease
+				// until supervisor cleanup is confirmed, then normal synchronization
+				// releases it or leaves the session blocked.
+				supervisor.killTask(spawnedTask.runId, spawnedTask.taskId);
+			} else {
+				if (lease) {
+					try {
+						runtime.finishPersistentInvocation(lease, true, "persistent resume spawn failed");
+					} catch {
+						/* Preserve the original resume failure. */
+					}
+				}
+				await fs.promises.rm(temporaryPrompt.dir, { recursive: true, force: true });
+			}
+			throw error;
+		}
+	}
+	runtime.resumeThread = async (ctx, sessionId, task, signal) => {
+		await resume(ctx, { sessionId, task }, signal);
+	};
+
 	pi.registerTool({
 		name: "subagent_resume",
 		label: "Resume Subagent",
@@ -1111,102 +1225,7 @@ export function registerSubagentTools(
 			"Resume an exact persistent subagent conversation by stable sessionId and settle the current parent run until its completion wake. Resume one idle persistent child; the exact stored model, thinking, tools, trust, cwd/worktree, system prompt, and Pi conversation are restored under Pi compaction semantics, and execution-contract overrides are refused.",
 		parameters: ResumeParams,
 		async execute(_id, params, signal, onUpdate, ctx) {
-			throwIfAborted(signal);
-			const snapshot = runtime.getPersistentSnapshot(ctx, params.sessionId);
-			if (snapshot.state !== "idle") {
-				throw new Error(
-					`persistent session ${params.sessionId} is not idle (state=${snapshot.state})`,
-				);
-			}
-			if (!fs.existsSync(snapshot.execution.cwd))
-				throw new Error(
-					`persistent session ${params.sessionId} cwd is missing: ${snapshot.execution.cwd}`,
-				);
-			if (snapshot.execution.worktree && !fs.existsSync(snapshot.execution.worktree.path))
-				throw new Error(
-					`persistent session ${params.sessionId} worktree is missing: ${snapshot.execution.worktree.path}`,
-				);
-			if (snapshot.execution.projectTrusted && !ctx.isProjectTrusted())
-				throw new Error(`persistent session ${params.sessionId} requires current project trust`);
-
-			const available = await (options.getModels ?? getScopedSubagentModels)(ctx);
-			if (!available.some((model) => modelKey(model) === snapshot.execution.model))
-				throw new Error(
-					`stored persistent model is unavailable or disabled: ${snapshot.execution.model}`,
-				);
-			const activeTools = new Set(pi.getActiveTools().filter((tool) => !isSubagentTool(tool)));
-			const missingTools = snapshot.execution.tools.filter((tool) => !activeTools.has(tool));
-			if (missingTools.length)
-				throw new Error(
-					`stored persistent tools are not active in the parent: ${missingTools.join(", ")}`,
-				);
-			const prompt = formatTaskWithHandoffs(
-				params.task,
-				runtime.resolveHandoffs(params.inputFrom, ctx),
-			);
-			const temporaryPrompt = await writeSystemPrompt(0, snapshot.execution.systemPrompt);
-			let lease: ReturnType<SubagentRuntime["beginPersistentInvocation"]> | undefined;
-			let spawnedTask: { runId: string; taskId: string } | undefined;
-			try {
-				lease = runtime.beginPersistentInvocation(ctx, snapshot.sessionId);
-				const spawned = supervisor.spawn([
-					{
-						task: params.task,
-						prompt,
-						model: snapshot.execution.model,
-						thinking: snapshot.execution.thinking,
-						workspace: snapshot.execution.workspace,
-						cwd: snapshot.execution.cwd,
-						tools: [...snapshot.execution.tools],
-						systemPromptFile: temporaryPrompt.file,
-						projectTrusted: snapshot.execution.projectTrusted,
-						mode: "persistent",
-						persistentSession: { ...snapshot.child },
-						readOnly: snapshot.execution.readOnly,
-						timeoutMs: snapshot.execution.timeoutMs,
-					},
-				]);
-				const taskId = spawned.taskIds[0]!;
-				spawnedTask = { runId: spawned.runId, taskId };
-				runtime.setTaskMeta(taskId, {
-					promptDir: temporaryPrompt.dir,
-					worktree: snapshot.execution.worktree,
-				});
-				const taskState = supervisor.runs.get(spawned.runId)?.tasks[0];
-				runtime.associatePersistentTask(taskId, lease, {
-					runId: spawned.runId,
-					childPid: taskState?.child?.pid,
-					ownerToken: taskState?.ownerToken,
-				});
-				pi.setActiveTools([...new Set([...pi.getActiveTools(), ...SUBAGENT_MANAGEMENT_TOOLS])]);
-				const run = supervisor.runs.get(spawned.runId)!;
-				const details = runtime.detailsFromRun(run);
-				runtime.emitUpdate(details);
-				runtime.persistRun(run);
-				const content =
-					`Resumed persistent subagent sessionId=${snapshot.sessionId}; runId=${spawned.runId}. ` +
-					"The exact child conversation continues under Pi compaction semantics. The parent run will settle now and be WOKEN when it completes; do not poll.";
-				const result = terminatingTextResult(content, runtime.parentSafeDetails(details));
-				onUpdate?.(result as AgentToolResult<SubagentDetails>);
-				return result;
-			} catch (error) {
-				if (spawnedTask) {
-					// A child may already be writing the persistent JSONL. Keep its lease
-					// until supervisor cleanup is confirmed, then normal synchronization
-					// releases it or leaves the session blocked.
-					supervisor.killTask(spawnedTask.runId, spawnedTask.taskId);
-				} else {
-					if (lease) {
-						try {
-							runtime.finishPersistentInvocation(lease, true, "persistent resume spawn failed");
-						} catch {
-							/* Preserve the original resume failure. */
-						}
-					}
-					await fs.promises.rm(temporaryPrompt.dir, { recursive: true, force: true });
-				}
-				throw error;
-			}
+			return resume(ctx, params, signal, onUpdate);
 		},
 		renderCall(args, theme, context) {
 			return new ExpandableToolRender(
