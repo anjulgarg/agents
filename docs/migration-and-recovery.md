@@ -111,6 +111,23 @@ from the local package entry.
 The managed keybindings no longer set `tui.editor.cursorLineEnd`, because it matched Pi's default.
 An existing copy of that entry in `~/.pi/agent/keybindings.json` is harmless and can stay.
 
+## Quiet Pi transcript
+
+`minimal-mode` hides routine commands, reads, searches (including `tool_search`), edits and writes.
+Bash and background job receipts stay hidden even on failure. Other tool failures show a short
+reason. Press `Ctrl+O` for calls and full results, then again to collapse.
+With thinking hidden (`Ctrl+T`), the placeholder disappears too.
+
+`announce-step` shows a spinner and elapsed time. In interactive Pi, the model can replace
+`Working...` with a short label such as `Tracing login failures...`. The `announce_step` tool asks
+for 2–5 words alongside real work at major phase changes, not a separate turn. Each update costs
+one tool call and a short `ok` result. Labels disappear when work settles; the calls remain in the
+session history. No additional model is used.
+
+Only successful `edit` and `write`
+calls leave a summary, counting each path once. Shell commands are not tracked as file edits.
+Run `/reload` in Pi to pick up changes from a checkout already loaded as a package.
+
 ## Updating
 
 Run `agents update` from the checkout Pi loads. It refuses a checkout with uncommitted changes,

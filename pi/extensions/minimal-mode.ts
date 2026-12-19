@@ -1,15 +1,4 @@
-/**
- * Compact built-in tool rendering for the default Pi transcript.
- *
- * Stable inspection calls and successful edit receipts soft-group by exact
- * tool name. Active rows shimmer, Bash/write receipts stay individually
- * visible, and full output remains behind Ctrl+O. Failures stay attributable.
- *
- * Tool execution, parameter schemas, grep behavior, output limits, event
- * binding, and result-detail mutation live here; the render callbacks delegate
- * to the shared render-only presentation registry so read-only viewers can
- * reuse identical compact chrome without gaining execution authority.
- */
+/** Quiet main transcript with compact renderers available for detailed views. */
 
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -33,8 +22,8 @@ import {
 } from "./lib/grep-summary.ts";
 import {
 	createMinimalToolPresentations,
-	MinimalCommand,
-	compactCommandLines,
+	MINIMAL_TOOL_NAMES,
+	quietToolRenderers,
 	type MinimalToolPresentationBundle,
 } from "./lib/minimal-tool-presentation.ts";
 import { bindSoftGroupTracker } from "./lib/tui/index.ts";
@@ -128,7 +117,17 @@ export default function (pi: ExtensionAPI) {
 	const bashDurations = new Map<string, number>();
 	const presentation: MinimalToolPresentationBundle = createMinimalToolPresentations();
 	bindSoftGroupTracker(pi as any, presentation.tracker, ["read", "find", "grep", "ls", "edit"]);
-	pi.on("session_start", () => presentation.reset());
+	pi.on("session_start", (_event, ctx) => {
+		presentation.reset();
+		if (ctx.mode === "tui") ctx.ui.setHiddenThinkingLabel("");
+	});
+
+	// Wrap display only. Pi still owns discovery and the registered tools keep
+	// their original renderers for expanded output and independent viewers.
+	const quietTools = new Set<string>([...MINIMAL_TOOL_NAMES, "tool_search", "job"]);
+	pi.registerToolRenderer((name, next) =>
+		quietTools.has(name) ? quietToolRenderers(name, next()) : next(),
+	);
 
 	pi.on("tool_result", (event) => {
 		if (event.toolName !== "bash") return;

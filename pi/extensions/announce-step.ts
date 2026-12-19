@@ -3,7 +3,9 @@ import {
 	type ExtensionAPI,
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { Container, Text } from "@earendil-works/pi-tui";
+import { stripVTControlCharacters } from "node:util";
+import { Type } from "typebox";
+import { Container, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import {
 	PROCESS_ANIMATION_FRAME_INTERVAL_MS,
 	subscribeProcessAnimation,
@@ -27,6 +29,7 @@ export type ActivityStatus = "completed" | "failed" | "aborted";
 
 const LEGACY_ANNOUNCEMENT_ENTRY_TYPE = "announce-step-duration";
 const LEGACY_ANNOUNCEMENT_UPDATE_ENTRY_TYPE = "announce-step-duration-update";
+const STEP_TOOL = "announce_step";
 const ACTIVITY_STATUS_KEY = "working";
 const CHAT_PADDING = 1;
 const ACTIVITY_TIMER_INTERVAL_MS = 1000;
@@ -65,12 +68,14 @@ export interface ActivityEntry {
 }
 
 interface ActiveRun extends TokenCounters {
+	step?: string;
 	startedAt: number;
 	pausedDurationMs: number;
 	uiPromptStartedAt?: number;
 	toolCount: number;
 	changedFiles: Set<string>;
 	seenToolIds: Set<string>;
+	pendingEdits: Map<string, string>;
 	receiptAppended: boolean;
 }
 
@@ -138,6 +143,7 @@ function createActiveRun(startedAt: number): ActiveRun {
 		toolCount: 0,
 		changedFiles: new Set(),
 		seenToolIds: new Set(),
+		pendingEdits: new Map(),
 		receiptAppended: false,
 		...createTokenCounters(),
 	};
@@ -192,7 +198,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function safeWorkingMessage(context: ExtensionContext | undefined, message: string): void {
 	if (!context || (context.mode !== "tui" && context.mode !== "rpc")) return;
 	try {
-		const themed = context.ui.theme?.fg("toolTitle", message) ?? message;
+		const themed = context.ui.theme?.fg("muted", message) ?? message;
 		if (context.mode === "tui") context.ui.setWorkingMessage(themed);
 		else context.ui.setStatus(ACTIVITY_STATUS_KEY, themed);
 	} catch {
@@ -299,6 +305,7 @@ function reconcileLegacyEntries(ctx: ExtensionContext): void {
 
 export default function announceStepExtension(pi: ExtensionAPI): void {
 	let activeRun: ActiveRun | undefined;
+	let stepRegistered = false;
 	let sliceTimer: ReturnType<typeof setInterval> | undefined;
 	let unsubscribeWorkingAnimation: (() => void) | undefined;
 	let workingFrame = 0;
@@ -313,7 +320,14 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 	};
 
 	const updateWorkingLine = (now = Date.now()): void => {
-		if (!activeRun) return;
+		if (!activeRun || activeRun.uiPromptStartedAt !== undefined) return;
+		if (workingContext?.mode === "tui") {
+			safeWorkingMessage(
+				workingContext,
+				`${displayStep(activeRun.step ?? WORKING_PHASE)} · ${formatDuration(activeDuration(activeRun, now))}`,
+			);
+			return;
+		}
 		safeWorkingMessage(
 			workingContext,
 			formatLiveSlice(WORKING_PHASE, activeDuration(activeRun, now), tokenTotal(activeRun), {
@@ -321,6 +335,34 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 				changedFiles: [...activeRun.changedFiles],
 			}),
 		);
+	};
+
+	// The tool description is the only model instruction. No extra prompt or
+	// provider request; let Pi batch this with the first tool of the phase.
+	const registerStep = (): void => {
+		if (stepRegistered) return;
+		pi.registerTool({
+			name: STEP_TOOL,
+			label: "Progress",
+			exposure: "model-only",
+			description:
+				"Long tasks: show 2-5 words of progress per major phase. Batch with real work, never call alone.",
+			parameters: Type.Object({ step: Type.String({ maxLength: 64 }) }),
+			async execute(_id, { step }, signal) {
+				const label = stripVTControlCharacters(step)
+					.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
+					.trim();
+				if (activeRun && label && !signal?.aborted) {
+					activeRun.step = truncateToWidth(label, 48);
+					updateWorkingLine();
+				}
+				return { content: [{ type: "text", text: "ok" }], details: undefined };
+			},
+			renderShell: "self",
+			renderCall: () => new Container(),
+			renderResult: () => new Container(),
+		});
+		stepRegistered = true;
 	};
 
 	const startSliceTimer = (): void => {
@@ -394,7 +436,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 			if (!data || typeof data.step !== "string" || typeof data.durationMs !== "number")
 				return undefined;
 			return {
-				render(width: number): string[] {
+				render(width: number) {
 					if (data.completed === false) return [];
 					const receivedTokens =
 						typeof data.receivedTokens === "number" ? data.receivedTokens : undefined;
@@ -412,23 +454,20 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		LEGACY_ANNOUNCEMENT_UPDATE_ENTRY_TYPE,
 		() => new Container(),
 	);
-	pi.registerEntryRenderer<ActivityEntry>(ACTIVITY_ENTRY_TYPE, (entry, _options, theme) => {
+	pi.registerEntryRenderer<ActivityEntry>(ACTIVITY_ENTRY_TYPE, (entry, { expanded }, theme) => {
 		const data = activityEntryData(entry);
-		if (!data) return undefined;
-		return {
-			render(width: number): string[] {
-				if (typeof entry.id === "string" && hiddenActivityIds.has(entry.id)) return [];
-				return new Text(
-					theme.fg("muted", formatSlice(data.phase, data.durationMs, data.receivedTokens, data)),
-					CHAT_PADDING,
-					0,
-				).render(width);
-			},
-			invalidate() {},
-		};
+		if (!data || hiddenActivityIds.has(entry.id)) return undefined;
+		// Pi adds a spacer for any mounted entry, even one that renders zero lines.
+		const count = data.changedFiles.length;
+		if (!expanded && (!count || data.status !== "completed")) return undefined;
+		const label = expanded
+			? formatSlice(data.phase, data.durationMs, data.receivedTokens, data)
+			: `✓ ${countLabel(count, "file", "files")} changed · ${formatDuration(data.durationMs)}`;
+		return new Text(theme.fg("muted", label), CHAT_PADDING, 0);
 	});
 
 	pi.on("tool_execution_start", (event, ctx) => {
+		if (event.toolName === STEP_TOOL) return;
 		if (ctx) workingContext = ctx;
 		const run = ensureRun(Date.now());
 		const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : undefined;
@@ -436,13 +475,18 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		if (toolCallId) run.seenToolIds.add(toolCallId);
 		run.toolCount = Math.min(MAX_TOOL_COUNT, run.toolCount + 1);
 		const path = pathFromToolEvent(event.toolName, event.args);
-		if (path && run.changedFiles.size < MAX_CHANGED_FILES) run.changedFiles.add(path);
+		if (path && toolCallId) run.pendingEdits.set(toolCallId, path);
 		updateWorkingLine();
 		startSliceTimer();
 	});
 
-	pi.on("tool_execution_end", (_event, ctx) => {
-		if (!activeRun) return;
+	pi.on("tool_execution_end", (event, ctx) => {
+		if (!activeRun || event.toolName === STEP_TOOL) return;
+		const path = activeRun.pendingEdits.get(event.toolCallId);
+		activeRun.pendingEdits.delete(event.toolCallId);
+		if (path && !event.isError && activeRun.changedFiles.size < MAX_CHANGED_FILES) {
+			activeRun.changedFiles.add(path);
+		}
 		if (ctx) workingContext = ctx;
 		updateWorkingLine();
 	});
@@ -531,6 +575,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		// direct replacement event safe and prevents a stale timer from surviving.
 		if (activeRun || sliceTimer !== undefined || unsubscribeWorkingAnimation || workingContext)
 			clearRuntime();
+		if (ctx.mode === "tui") registerStep();
 		hiddenActivityIds = hiddenWakeActivityIds(sessionEntries(ctx));
 		reconcileLegacyEntries(ctx);
 	});

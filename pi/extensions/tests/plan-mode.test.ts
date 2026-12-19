@@ -508,6 +508,7 @@ function createJobHarness(initialTools: string[]) {
 			"grep",
 			"ls",
 			"tool_search",
+			"announce_step",
 			"question",
 			"job_status",
 			"subagent_result",

@@ -74,6 +74,18 @@ sessions. Every
 mutation presents a plan, requires confirmation unless `--yes` is supplied, and can roll back a
 failed transaction.
 
+### Pi thinking levels in Rex on macOS
+
+Foreman binds `Alt+T` to cycle thinking levels in Pi. If `Option+T` doesn't reach Pi in Rex,
+add this line to `~/.config/rex/init.lua` and run `rex config check && rex config reload`:
+
+```lua
+rex.bind("alt+t", "pane.send_key", { key = "alt+t" })
+```
+
+This forwards only `Option+T`. Foreman doesn't manage the Rex file, so you only need to set
+this up once per Mac.
+
 ## Profiles and components
 
 | Profile   | Includes                                                    |

@@ -49,6 +49,7 @@ const inspectionTools = new Set([
 	"ls",
 	"question",
 	"tool_search",
+	"announce_step",
 	"codex_web_search",
 	"ollama_web_search",
 	"ollama_web_fetch",

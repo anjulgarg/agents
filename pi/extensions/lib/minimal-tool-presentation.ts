@@ -1,17 +1,10 @@
 /**
- * Render-only compact presentation for the parent built-in tools.
- *
- * The parent minimal-mode extension registers executable tools and delegates
- * their `renderCall` / `renderResult` behavior here, so any read-only viewer
- * (for example the F6 subagent thread) can render the exact same compact rows
- * without gaining execution authority. Every presentation instance owns its
- * soft-group tracker, edit-failure isolation, and render-local activity state;
- * two views never share transcript topology or timing.
- *
- * Unsupported tools are outside this registry and keep Pi's generic renderer.
+ * Render-only tool presentation. The main transcript hides routine rows until
+ * expanded; the F6 subagent thread retains its compact, grouped default view.
+ * Each compact view owns its topology and timing independently.
  */
 
-import { renderDiff, type Theme } from "@earendil-works/pi-coding-agent";
+import { renderDiff, type Theme, type ToolRenderers } from "@earendil-works/pi-coding-agent";
 import {
 	Box,
 	Text,
@@ -185,8 +178,9 @@ export class MinimalCommand implements Component {
 
 		const renderWidth = Math.max(1, width);
 		const timeoutSuffix = this.timeout ? ` (timeout ${this.timeout}s)` : "";
-		const commandText =
-			`${this.command}${timeoutSuffix}`.replace(/\s+/g, " ").trim() || "(empty command)";
+		const commandText = this.expanded
+			? `${this.command || "(empty command)"}${timeoutSuffix}`
+			: `${this.command}${timeoutSuffix}`.replace(/\s+/g, " ").trim() || "(empty command)";
 		const prefixWidth = visibleWidth(this.prefix);
 		let renderedLines: string[];
 		if (renderWidth <= prefixWidth) {
@@ -314,6 +308,58 @@ export const MINIMAL_TOOL_NAMES = ["read", "bash", "write", "edit", "find", "gre
 export type MinimalToolName = (typeof MINIMAL_TOOL_NAMES)[number];
 
 export type MinimalToolPresentations = Record<MinimalToolName, MinimalToolPresentation>;
+
+/** The main transcript's empty slots also suppress Pi's self-shell spacer. */
+export function quietToolRenderers(name: string, detail?: ToolRenderers): ToolRenderers {
+	return {
+		renderShell: "self",
+		renderCall(args, theme, context) {
+			if (!context.expanded) return emptyCollapsedToolRender();
+			return (
+				detail?.renderCall?.(args, theme, { ...context, lastComponent: undefined }) ??
+				new Text(
+					`${theme.fg("toolTitle", name)}\n${JSON.stringify(args, null, 2)}`,
+					CHAT_PADDING,
+					0,
+				)
+			);
+		},
+		renderResult(result, options, theme, context) {
+			if (options.expanded && detail?.renderResult) {
+				return detail.renderResult(result, options, theme, {
+					...context,
+					lastComponent: undefined,
+				});
+			}
+			// Failed shell commands can start with arbitrary stdout, not an error.
+			// Keep both foreground and background command receipts behind Ctrl+O.
+			if (
+				!options.expanded &&
+				(options.isPartial || !context.isError || name === "bash" || name === "job")
+			) {
+				return emptyCollapsedToolRender();
+			}
+			const text = result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+			if (options.expanded) {
+				return text
+					? new Text(theme.fg(context.isError ? "error" : "toolOutput", text), CHAT_PADDING, 0)
+					: emptyCollapsedToolRender();
+			}
+
+			// Never echo a long command or dump a stack trace in the conversation.
+			const path = (context.args as { path?: unknown } | undefined)?.path;
+			const target = typeof path === "string" ? ` ${firstLine(shortenPath(path))}` : "";
+			const reason = firstLine(text.trim()) || "Tool failed";
+			const message = `${theme.fg("error", `× ${name}${target}`)} · ${theme.fg("muted", reason)}`;
+			return {
+				render(width) {
+					return width > 0 ? [truncateToWidth(` ${message}`, width)] : [];
+				},
+				invalidate() {},
+			};
+		},
+	};
+}
 
 export type MinimalToolPresentationBundle = {
 	/** One presentation per supported tool, sharing this view's tracker. */
@@ -468,8 +514,13 @@ export function createMinimalToolPresentations(): MinimalToolPresentationBundle 
 					0,
 				);
 				if (context.expanded) {
-					return activity.active
-						? new SynchronizedShimmerRender(content, shimmerTheme(theme), activity, true)
+					return typeof args.content === "string" && args.content
+						? new Text(
+								`${theme.fg("toolTitle", "write")} ${theme.fg("muted", path)}\n\n` +
+									theme.fg("toolOutput", args.content),
+								CHAT_PADDING,
+								0,
+							)
 						: content;
 				}
 				return activity.active

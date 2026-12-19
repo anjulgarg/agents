@@ -61,12 +61,13 @@ installed by the stack:
 }
 ```
 
-## Passive activity
+## Activity
 
-Long-running work displays a fixed `Working` status with bounded elapsed time and activity counts
-(tools, changed files, received tokens). It is passive: no progress tool call, prompt instruction,
-follow-up message, or additional model turn is created. Completed activity is stored as a muted,
-context-free receipt immediately before the final assistant message, never after it. A parent turn
+Interactive Pi shows one spinner with elapsed time. For long tasks, the model can call `announce_step`
+alongside real work to replace `Working` with a short phase label. Labels do not add transcript rows.
+Only successful edits and writes leave a muted file count before the final assistant message.
+New turns no longer add a horizontal divider. Resumed sessions hide old dividers too.
+A parent turn
 triggered only by a hidden subagent completion wake does not create a receipt unless it performs tool
 work. New no-op wake responses suppress the `(blank)` sentinel; persisted no-op wake receipts and their
 separators stay hidden when older sessions render. Failure labels and error coloring are omitted. Other
@@ -88,7 +89,8 @@ boundaries; slower requests round up to a multiple of that cadence. Tool and job
 activity, and full-screen extension spinners all subscribe to that clock. The `Working` indicator uses
 single-frame updates from the same coordinator instead of Pi's independent 80 ms loader timer. It
 advances every glyph in sequence without frame skipping.
-Completed jobs leave the panel and retain their final transcript receipt.
+Completed jobs leave the panel. With `minimal-mode`, Bash output and job receipts, including
+nonzero exits, appear only when expanded with `Ctrl+O`.
 
 ## Todo lifecycle
 

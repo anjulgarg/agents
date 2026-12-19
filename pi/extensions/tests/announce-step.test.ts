@@ -18,7 +18,7 @@ interface Harness {
 	handlers: Map<string, Handler>;
 	renderers: Map<string, (entry: any, options: any, theme: any) => any>;
 	appended: Array<{ type: string; data: any }>;
-	registerToolCalls: number;
+	tools: any[];
 	activeToolReads: number;
 	emit(event: string, payload?: any, context?: any): unknown;
 }
@@ -46,14 +46,15 @@ function createHarness(): Harness {
 	const handlers = new Map<string, Handler>();
 	const renderers = new Map<string, (entry: any, options: any, theme: any) => any>();
 	const appended: Array<{ type: string; data: any }> = [];
-	const state = { registerToolCalls: 0, activeToolReads: 0 };
+	const tools: any[] = [];
+	const state = { activeToolReads: 0 };
 	const pi = {
 		registerEntryRenderer: (
 			type: string,
 			renderer: (entry: any, options: any, theme: any) => any,
 		) => renderers.set(type, renderer),
-		registerTool: () => {
-			state.registerToolCalls++;
+		registerTool: (tool: any) => {
+			tools.push(tool);
 		},
 		on: (event: string, handler: Handler) => handlers.set(event, handler),
 		appendEntry: (type: string, data: any) => appended.push({ type, data }),
@@ -68,9 +69,7 @@ function createHarness(): Harness {
 		handlers,
 		renderers,
 		appended,
-		get registerToolCalls() {
-			return state.registerToolCalls;
-		},
+		tools,
 		get activeToolReads() {
 			return state.activeToolReads;
 		},
@@ -108,15 +107,16 @@ const tui = createContext("tui", fixtureEntries);
 
 harness.emit("session_start", { type: "session_start", reason: "resume" }, tui.context);
 assert(
-	"passive registration has no model tool or prompt hook",
-	harness.registerToolCalls === 0 &&
+	"interactive sessions register one progress tool without prompt hooks",
+	harness.tools.length === 1 &&
+		harness.tools[0].name === "announce_step" &&
 		harness.activeToolReads === 0 &&
 		!harness.handlers.has("before_agent_start") &&
 		WORKING_PHASE === "Working" &&
 		!harness.handlers.has("promptGuidelines"),
 	JSON.stringify({
 		handlers: [...harness.handlers.keys()],
-		registerToolCalls: harness.registerToolCalls,
+		tools: harness.tools,
 	}),
 );
 assert(
@@ -140,7 +140,7 @@ assert(
 
 harness.emit("agent_start", { type: "agent_start" }, tui.context);
 assert(
-	"live status always uses Working",
+	"live status defaults to Working",
 	tui.workingMessages.at(-1)?.startsWith("Working...") === true,
 	JSON.stringify(tui.workingMessages),
 );
@@ -173,7 +173,7 @@ now += 5_000;
 harness.emit("ui_prompt_end", { type: "ui_prompt_end" }, tui.context);
 assert(
 	"Working resumes after the extension prompt without counting user wait time",
-	tui.workingMessages.at(-1)?.includes("(1s") === true &&
+	tui.workingMessages.at(-1)?.includes("· 1s") === true &&
 		getProcessAnimationDiagnostics().subscriptionCount === 1,
 	JSON.stringify({
 		workingMessages: tui.workingMessages,
@@ -245,12 +245,10 @@ harness.emit(
 	tui.context,
 );
 assert(
-	"tool lifecycle keeps Working and tracks deduplicated counts",
+	"tool lifecycle keeps a single quiet status without counters",
 	tui.workingMessages.every(
 		(message) => message === undefined || message.startsWith("Working..."),
-	) &&
-		tui.workingMessages.at(-1)?.includes("4 tools") === true &&
-		tui.workingMessages.at(-1)?.includes("2 files") === true,
+	) && tui.workingMessages.at(-1) === "Working... · 1s",
 	JSON.stringify(tui.workingMessages),
 );
 
@@ -334,30 +332,27 @@ const activityRendered = harness.renderers
 	.render(100) as string[];
 assert(
 	"completed activity receipt renders muted without failure details",
-	activityRendered.join("\n").includes("Working") &&
-		activityRendered.join("\n").includes("4 tools") &&
+	activityRendered.join("\n").trim() === "✓ 2 files changed · 3s" &&
 		!activityRendered.join("\n").includes("failed") &&
 		activityColors.includes("muted") &&
 		!activityColors.includes("error") &&
 		!harness.handlers.has("context"),
 	JSON.stringify({ activityRendered, activityColors, handlers: [...harness.handlers.keys()] }),
 );
-const historicalFailureRendered = harness.renderers
-	.get(ACTIVITY_ENTRY_TYPE)?.(
-		{ data: { ...completedActivity?.data, status: "failed" } },
-		{},
-		activityTheme,
-	)
-	.render(100) as string[];
+const historicalFailureRendered = harness.renderers.get(ACTIVITY_ENTRY_TYPE)?.(
+	{ data: { ...completedActivity?.data, status: "failed" } },
+	{},
+	activityTheme,
+);
 assert(
 	"historical failed receipts also omit failure text and error color",
-	!historicalFailureRendered.join("\n").includes("failed") && !activityColors.includes("error"),
+	historicalFailureRendered === undefined && !activityColors.includes("error"),
 	JSON.stringify({ historicalFailureRendered, activityColors }),
 );
 const historicalPhaseRendered = harness.renderers
 	.get(ACTIVITY_ENTRY_TYPE)?.(
 		{ data: { ...completedActivity?.data, phase: "Editing" } },
-		{},
+		{ expanded: true },
 		activityTheme,
 	)
 	.render(100) as string[];
@@ -416,12 +411,14 @@ historicalWakeHarness.emit(
 	{ type: "session_start", reason: "resume" },
 	historicalWakeContext.context,
 );
-const hiddenHistoricalActivity = historicalWakeHarness.renderers
-	.get(ACTIVITY_ENTRY_TYPE)?.(historicalWakeEntries[1], {}, theme)
-	.render(100) as string[];
+const hiddenHistoricalActivity = historicalWakeHarness.renderers.get(ACTIVITY_ENTRY_TYPE)?.(
+	historicalWakeEntries[1],
+	{},
+	theme,
+);
 assert(
 	"persisted no-op subagent wake receipts stay hidden after resume",
-	hiddenHistoricalActivity.length === 0,
+	hiddenHistoricalActivity === undefined,
 	JSON.stringify(hiddenHistoricalActivity),
 );
 
@@ -518,6 +515,35 @@ assert(
 );
 lateWakeHarness.emit("agent_settled", { type: "agent_settled" }, lateWakeContext.context);
 
+const editHarness = createHarness();
+for (const [toolCallId, path, isError] of [
+	["first", "a.ts", false],
+	["repeat", "a.ts", false],
+	["failed", "b.ts", true],
+] as const) {
+	editHarness.emit(
+		"tool_execution_start",
+		{ toolName: "edit", toolCallId, args: { path } },
+		tui.context,
+	);
+	editHarness.emit("tool_execution_end", { toolName: "edit", toolCallId, isError }, tui.context);
+}
+editHarness.emit(
+	"message_end",
+	{ message: { role: "assistant", stopReason: "stop", usage: { output: 10 } } },
+	tui.context,
+);
+const editData = editHarness.appended.at(-1)?.data;
+const editSummary = editHarness.renderers
+	.get(ACTIVITY_ENTRY_TYPE)?.({ data: editData }, {}, theme)
+	.render(80);
+assert(
+	"only distinct successful edits count",
+	editSummary.join("").trim() === "✓ 1 file changed · 0s" && editData.changedFiles[0] === "a.ts",
+	JSON.stringify(editData),
+);
+editHarness.emit("agent_settled", {}, tui.context);
+
 const noToolHarness = createHarness();
 const noToolContext = createContext("tui");
 noToolHarness.emit("agent_start", { type: "agent_start" }, noToolContext.context);
@@ -530,14 +556,16 @@ noToolHarness.emit(
 	noToolContext.context,
 );
 const noToolActivity = noToolHarness.appended.at(-1);
-const noToolRendered = noToolHarness.renderers
-	.get(ACTIVITY_ENTRY_TYPE)?.({ data: noToolActivity?.data }, {}, theme)
-	.render(100) as string[];
+const noToolRendered = noToolHarness.renderers.get(ACTIVITY_ENTRY_TYPE)?.(
+	{ data: noToolActivity?.data },
+	{},
+	theme,
+);
 assert(
-	"tool-free history receipts use Working",
+	"tool-free history receipts stay hidden",
 	noToolActivity?.data.phase === WORKING_PHASE &&
 		noToolActivity.data.toolCount === 0 &&
-		noToolRendered.join("\n").includes("Working..."),
+		noToolRendered === undefined,
 	JSON.stringify({ noToolActivity, noToolRendered }),
 );
 noToolHarness.emit("agent_settled", { type: "agent_settled" }, noToolContext.context);
@@ -687,5 +715,76 @@ assert(
 	}),
 );
 
+for (const mode of ["rpc", "print", "json"] as const) {
+	const headless = createHarness();
+	headless.emit("session_start", {}, createContext(mode).context);
+	assert(
+		`${mode} spends no tokens on the progress tool`,
+		headless.tools.length === 0,
+		JSON.stringify(headless.tools),
+	);
+}
+const progress = createHarness();
+const live = createContext("tui");
+const fire = (event: string, payload: unknown = {}) => progress.emit(event, payload, live.context);
+fire("session_start");
+fire("session_start");
+const [tool] = progress.tools;
+assert(
+	"one short step argument and no repeated registration",
+	progress.tools.length === 1 &&
+		Object.keys(tool.parameters.properties).join() === "step" &&
+		!tool.promptGuidelines,
+	JSON.stringify(tool),
+);
+fire("agent_start");
+const call = { toolName: tool.name, toolCallId: "label" };
+fire("tool_execution_start", call);
+const result = await tool.execute("label", { step: "Tracing\n\x1b[31mlogin failures..." });
+fire("tool_execution_end", call);
+assert(
+	"progress stays off the transcript with a minimal result",
+	tool.renderShell === "self" &&
+		!tool.renderCall().render(80).length &&
+		!tool.renderResult().render(80).length &&
+		result.content[0].text === "ok",
+	JSON.stringify(result),
+);
+now += 2000;
+fire("tool_execution_start", { toolName: "read", toolCallId: "real" });
+assert(
+	"a clean label persists across actual work",
+	live.workingMessages.at(-1) === "Tracing login failures... · 2s",
+	JSON.stringify(live.workingMessages),
+);
+fire("ui_prompt_start");
+await tool.execute("next", { step: "Testing fix" });
+assert(
+	"labels do not displace a prompt",
+	live.workingMessages.at(-1) === undefined,
+	JSON.stringify(live.workingMessages),
+);
+fire("ui_prompt_end");
+await tool.execute("cancelled", { step: "Stale update" }, AbortSignal.abort());
+assert(
+	"new phase replaces the previous label without resetting elapsed time",
+	live.workingMessages.at(-1) === "Testing fix... · 2s",
+	JSON.stringify(live.workingMessages),
+);
+fire("message_end", { message: { role: "assistant", stopReason: "stop", usage: { output: 5 } } });
+assert(
+	"receipts exclude progress calls and labels",
+	progress.appended[0]?.data.toolCount === 1 &&
+		!JSON.stringify(progress.appended).includes("Testing fix"),
+	JSON.stringify(progress.appended),
+);
+fire("agent_settled");
+fire("agent_start");
+assert(
+	"new work never inherits a label",
+	live.workingMessages.at(-1) === "Working... · 0s",
+	JSON.stringify(live.workingMessages),
+);
+fire("agent_settled");
 Date.now = realDateNow;
-console.log("All announce-step passive activity tests passed.");
+console.log("All announce-step activity tests passed.");

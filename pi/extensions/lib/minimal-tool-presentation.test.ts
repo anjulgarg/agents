@@ -31,6 +31,8 @@ const registered: Array<{
 	parameters?: unknown;
 }> = [];
 minimalMode({
+	// Exercise the shared compact view before the main transcript wrapper.
+	registerToolRenderer: () => undefined,
 	registerTool: (tool: any) => registered.push(tool),
 	on: (event: string, handler: Handler) => {
 		const list = handlers.get(event) ?? [];

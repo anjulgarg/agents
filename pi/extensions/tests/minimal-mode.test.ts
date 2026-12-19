@@ -1,4 +1,10 @@
-import { createGrepTool, initTheme } from "@earendil-works/pi-coding-agent";
+import {
+	createGrepTool,
+	initTheme,
+	ToolExecutionComponent,
+	type ToolRendererResolver,
+	type ToolRenderers,
+} from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,7 +36,11 @@ const registered: Array<{
 		context: any,
 	) => { render(width: number): string[] };
 }> = [];
+let resolveRenderer: ToolRendererResolver;
 minimalMode({
+	registerToolRenderer: (resolver: ToolRendererResolver) => {
+		resolveRenderer = resolver;
+	},
 	registerTool: (tool: any) => registered.push(tool),
 	on: (event: string, handler: EventHandler) => {
 		const list = handlers.get(event) ?? [];
@@ -51,6 +61,94 @@ assert(
 	JSON.stringify(registered.map(({ name, renderShell }) => ({ name, renderShell }))),
 );
 
+let label: string | undefined;
+emit(
+	"session_start",
+	{},
+	{
+		mode: "tui",
+		ui: {
+			setHiddenThinkingLabel: (value: string) => {
+				label = value;
+			},
+		},
+	},
+);
+assert("hidden thinking leaves no placeholder", label === "", String(label));
+for (const name of [...registered.map((tool) => tool.name), "tool_search", "job"]) {
+	const definition =
+		name === "job"
+			? {
+					renderResult: (_result: unknown, { expanded }: { expanded: boolean }) => ({
+						render: () => [expanded ? "full details" : "& Verify · exit 1 · 2.0s"],
+						invalidate() {},
+					}),
+				}
+			: registered.find((tool) => tool.name === name);
+	const renderer = resolveRenderer!(name, () => definition as ToolRenderers | undefined);
+	const row = new ToolExecutionComponent(
+		name,
+		`quiet-${name}`,
+		{
+			query: "lookup",
+			command: "echo hello",
+			path: "a.ts",
+			pattern: "match",
+			content: "hello",
+			edits: [],
+		},
+		{},
+		renderer,
+		{ requestRender() {} } as any,
+		process.cwd(),
+	);
+	row.setArgsComplete();
+	row.markExecutionStarted();
+	const result = {
+		content: [{ type: "text" as const, text: "verbose output\nfull details" }],
+		isError: false,
+	};
+	row.updateResult(result, true);
+	assert(
+		`${name} streaming leaves no rows`,
+		row.render(80).length === 0,
+		JSON.stringify(row.render(80)),
+	);
+	row.updateResult(result);
+	assert(
+		`${name} success leaves no rows`,
+		row.render(80).length === 0,
+		JSON.stringify(row.render(80)),
+	);
+	row.setExpanded(true);
+	const detail = row.render(80).join("\n");
+	assert(`${name} expands`, detail.includes("full details"), detail);
+	row.setExpanded(false);
+	assert(`${name} collapses again`, row.render(80).length === 0, JSON.stringify(row.render(80)));
+	row.updateResult({ ...result, isError: true });
+	if (name === "bash" || name === "job") {
+		assert(
+			`${name} failure leaves no rows`,
+			row.render(80).length === 0,
+			JSON.stringify(row.render(80)),
+		);
+		row.setExpanded(true);
+		const failedDetail = row.render(80).join("\n");
+		assert(`${name} failure expands`, failedDetail.includes("full details"), failedDetail);
+		continue;
+	}
+	const error = row.render(80).join("\n");
+	assert(
+		`${name} failure remains visible`,
+		error.includes(name) &&
+			error.includes("verbose output") &&
+			!error.includes("full details") &&
+			!error.includes("echo hello"),
+		error,
+	);
+}
+
+emit("session_start");
 const command = "printf '%s\\n' alpha beta gamma delta epsilon zeta eta theta iota kappa lambda";
 const collapsed = compactCommandLines(command, 24);
 assert(
