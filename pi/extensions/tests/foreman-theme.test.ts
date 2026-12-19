@@ -24,6 +24,12 @@ import foremanTheme, {
 	splitContextRail,
 } from "../foreman-theme.ts";
 
+import {
+	codexAccountFingerprint,
+	readSharedQuota,
+	serveSharedQuota,
+} from "../lib/foreman-quota.ts";
+
 function git(cwd: string, args: string[]): string {
 	return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 }
@@ -32,6 +38,33 @@ function assert(name: string, condition: boolean, details: string): void {
 	if (!condition) throw new Error(`FAIL: ${name}\n${details}`);
 	console.log(`PASS: ${name}`);
 }
+
+const quotaListeners = new Map<string, (data: unknown) => void>();
+const quotaBus = {
+	events: {
+		on: (name: string, fn: (data: unknown) => void) => {
+			quotaListeners.set(name, fn);
+			return () => quotaListeners.delete(name);
+		},
+		emit: (name: string, data: unknown) => quotaListeners.get(name)?.(data),
+	},
+} as any;
+const quotaAccount = codexAccountFingerprint("fixture-account")!;
+const stopSharing = serveSharedQuota(quotaBus, () => ({
+	provider: "openai-codex",
+	account: quotaAccount,
+	quota: { fiveHourRemaining: 64 },
+}));
+assert(
+	"child quota is shared only for a verified matching provider and account",
+	readSharedQuota(quotaBus, "openai-codex", quotaAccount)?.fiveHourRemaining === 64 &&
+		readSharedQuota(quotaBus, "openai-codex", codexAccountFingerprint("other-account")) ===
+			undefined &&
+		readSharedQuota(quotaBus, "openai-codex", undefined) === undefined &&
+		readSharedQuota(quotaBus, "other-provider", quotaAccount) === undefined,
+	"only passive display values should cross the event bus",
+);
+stopSharing();
 
 assert(
 	"empty slash-argument context requires trailing whitespace and no args",
@@ -379,6 +412,27 @@ function makeFooterData(statuses: [string, string][], branch: string | null = "m
 		getAvailableProviderCount: () => 1,
 		onBranchChange: () => () => {},
 	};
+}
+
+for (const busy of [false, true]) {
+	const footer = createFooter(
+		stubCtx,
+		makeFooterData([["foreman-jobs", "2 jobs · /jobs"]]),
+		alwaysFalse,
+		emptyString,
+		alwaysFalse,
+		noop,
+		noop,
+		noop,
+		() => (busy ? ["Active subagent"] : []),
+	);
+	const rendered = footer.render(140).join(" ");
+	assert(
+		"footer reserves Down for active subagents and otherwise offers job navigation",
+		rendered.includes(busy ? "2 jobs · /jobs" : "2 jobs · ↓ to manage"),
+		rendered,
+	);
+	footer.dispose();
 }
 
 const footer1 = createFooter(

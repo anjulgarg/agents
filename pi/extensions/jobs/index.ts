@@ -1,36 +1,22 @@
-import {
-	type ExtensionAPI,
-	type ExtensionContext,
-	type Theme,
-} from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 
 import {
-	BOTTOM_PANEL_SECTION_ORDER,
-	getBottomPanel,
-	renderSynchronizedShimmerLine,
-	SHIMMER_TIMING,
-	type BottomPanel,
-	type BottomPanelSectionHandle,
-} from "../lib/tui/index.ts";
-import {
+	JOB_ACTIVITY_EVENT,
+	JOB_STATUS_KEY,
+	type JobActivity,
+	JOB_FINISHED_EVENT,
 	JOB_MANAGEMENT_TOOLS,
 	isTerminalJobStatus,
 	type JobManagerApi,
 	type JobManagerOptions,
-	type JobSnapshot,
 	type JobWakeDelivery,
 	type PersistedJobRecord,
 } from "./contracts.ts";
 import { JobManager } from "./manager.ts";
 import { createJobProcess } from "./process.ts";
-import {
-	JobReceiptLine,
-	jobReceiptSegments,
-	registerJobTools,
-	type JobToolOptions,
-} from "./tools.ts";
-import { registerJobCommand } from "./command.ts";
+import { registerJobTools, type JobToolOptions } from "./tools.ts";
+import { openJobs, registerJobCommand } from "./command.ts";
 
 export {
 	JOB_MANAGEMENT_TOOLS,
@@ -52,32 +38,6 @@ export const INTERNAL_WAKE_GUIDANCE =
 export interface JobsExtensionOptions extends JobToolOptions {
 	/** Inject a manager in tests; defaults to the real JobManager. */
 	createManager?: (options: JobManagerOptions) => JobManagerApi;
-}
-
-const ASYNC_ACTIVITY_SECTION = "async-commands";
-const ASYNC_ACTIVITY_MAX_LINES = 3;
-/** Derived from the shared contract so job and tool shimmer cannot drift. */
-export const ASYNC_ACTIVITY_REFRESH_MS = SHIMMER_TIMING.frameIntervalMs;
-
-function shimmerTheme(theme: Theme) {
-	return {
-		fg: (name: string, text: string) => theme.fg(name as Parameters<Theme["fg"]>[0], text),
-		bold: (text: string) => theme.bold(text),
-	};
-}
-
-function renderAsyncActivityLine(job: JobSnapshot, width: number, theme: Theme): string {
-	const line =
-		new JobReceiptLine(
-			theme,
-			jobReceiptSegments({ ...job, label: "" }, { includeStatus: job.status !== "running" }),
-		).render(width)[0] ?? "";
-	if (job.status !== "running") return line;
-	const amplitude = Math.max(
-		0,
-		Math.min(1, (job.durationMs - SHIMMER_TIMING.delayMs) / SHIMMER_TIMING.fadeInMs),
-	);
-	return renderSynchronizedShimmerLine(line, width, shimmerTheme(theme), Date.now(), amplitude);
 }
 
 /** Latest persisted record per job on the active branch (fork-safe). */
@@ -126,82 +86,69 @@ export function registerJobsExtension(
 		);
 	};
 
+	let context: ExtensionContext | undefined;
 	const managerOptions: JobManagerOptions = {
 		createProcess: createJobProcess,
 		sendWake,
 		persist: (record) => {
 			pi.appendEntry(JOB_STATE_ENTRY_TYPE, record);
+			// Restore and shutdown also persist terminal records. Publish only live
+			// transitions, and never broadcast a command or captured output.
+			const { jobId, label, status, durationMs } = record.snapshot;
+			if (context && isTerminalJobStatus(status))
+				pi.events.emit(JOB_FINISHED_EVENT, { jobId, label, status, durationMs });
 		},
 	};
 	const manager = options.createManager?.(managerOptions) ?? new JobManager(managerOptions);
-	// Once a job has been used on this branch, management tools stay active across
-	// repeated lifecycle restoration even when the manager already has the records.
-	let activityPanel: BottomPanel | undefined;
-	let activitySection: BottomPanelSectionHandle | undefined;
-
-	const clearActivityPanel = (): void => {
-		activitySection?.remove();
-		activitySection = undefined;
-		activityPanel = undefined;
+	let activeIds: string[] = [];
+	const syncJobs = (): void => {
+		const ctx = context;
+		if (!ctx) return;
+		const ids = manager
+			.status()
+			.filter((job) => !isTerminalJobStatus(job.status))
+			.map((job) => job.jobId);
+		if (ids.length === activeIds.length && ids.every((id, i) => id === activeIds[i])) return;
+		activeIds = ids;
+		ctx.ui.setStatus(
+			JOB_STATUS_KEY,
+			ids.length ? `${ids.length} job${ids.length === 1 ? "" : "s"} · /jobs` : undefined,
+		);
+		pi.events.emit(JOB_ACTIVITY_EVENT, {
+			ids,
+			open: ids.length
+				? () => {
+						void openJobs(ctx, manager).catch(() => ctx.ui.notify("Could not open /jobs", "error"));
+					}
+				: undefined,
+		} satisfies JobActivity);
 	};
-
-	const activeJobs = (): JobSnapshot[] => {
-		try {
-			return manager.status().filter((job) => !isTerminalJobStatus(job.status));
-		} catch {
-			return [];
+	const clearJobs = () => {
+		if (activeIds.length) {
+			context?.ui.setStatus(JOB_STATUS_KEY, undefined);
+			pi.events.emit(JOB_ACTIVITY_EVENT, { ids: [] } satisfies JobActivity);
 		}
+		context = undefined;
+		activeIds = [];
 	};
-
-	const syncActivityPanel = (): void => {
-		const panel = activityPanel;
-		if (!panel) return;
-		const jobs = activeJobs();
-		if (jobs.length === 0) {
-			activitySection?.remove();
-			activitySection = undefined;
-			return;
-		}
-		const refreshIntervalMs = jobs.some((job) => job.status === "running")
-			? ASYNC_ACTIVITY_REFRESH_MS
-			: undefined;
-		if (!activitySection) {
-			activitySection = panel.registerSection(ASYNC_ACTIVITY_SECTION, {
-				order: BOTTOM_PANEL_SECTION_ORDER.asyncCommands,
-				maxLines: ASYNC_ACTIVITY_MAX_LINES,
-				refreshIntervalMs,
-				render: (width, theme) =>
-					activeJobs().map((job) => renderAsyncActivityLine(job, width, theme)),
-				overflowLabel: (omitted, theme) => theme.fg("muted", `+ ${omitted} more async commands`),
-			});
-			return;
-		}
-		activitySection.update({ refreshIntervalMs: refreshIntervalMs ?? null });
-	};
-
-	const useActivityContext = (ctx: ExtensionContext): void => {
-		const nextPanel = ctx.mode === "tui" ? getBottomPanel(ctx) : undefined;
-		if (nextPanel !== activityPanel) {
-			clearActivityPanel();
-			activityPanel = nextPanel;
-		}
-		syncActivityPanel();
+	const useActivityContext = (ctx: ExtensionContext) => {
+		if (ctx.mode === "tui") context = ctx;
+		syncJobs();
 	};
 
 	const toolCleanup = registerJobTools(pi, manager, {
 		isDirectory: options.isDirectory,
 		onJobStarted: (job) => {
 			options.onJobStarted?.(job);
-			syncActivityPanel();
+			syncJobs();
 		},
 	});
-	const unsubscribeManager = manager.subscribe?.(syncActivityPanel);
+	const unsubscribeManager = manager.subscribe?.(syncJobs);
 
 	pi.on("session_start", (event, ctx) => {
-		clearActivityPanel();
-		useActivityContext(ctx);
+		clearJobs();
 		manager.restore(latestJobRecords(ctx));
-		syncActivityPanel();
+		useActivityContext(ctx);
 		// Keep the job tool set fixed for the whole session: changing the active tools after the
 		// first job would invalidate the provider prompt cache.
 		pi.setActiveTools([...new Set([...pi.getActiveTools(), "job", ...JOB_MANAGEMENT_TOOLS])]);
@@ -239,12 +186,12 @@ export function registerJobsExtension(
 	});
 
 	pi.on("session_tree", (_event, ctx) => {
-		clearActivityPanel();
+		clearJobs();
 		useActivityContext(ctx);
 	});
 
 	pi.on("session_shutdown", async () => {
-		clearActivityPanel();
+		clearJobs();
 		toolCleanup();
 		unsubscribeManager?.();
 		await manager.dispose();

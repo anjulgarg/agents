@@ -96,6 +96,12 @@ process.stdin.on("data", (chunk) => {
       continue;
     }
     setTimeout(() => {
+      console.log(JSON.stringify({ type: "agent_start" }));
+      console.log(JSON.stringify({ type: "tool_execution_start", toolCallId: "step", toolName: "announce_step", args: { step: "Reading files" } }));
+      console.log(JSON.stringify({ type: "tool_execution_start", toolCallId: "read1", toolName: "read", args: { path: "/workspace/test.ts" } }));
+      console.log(JSON.stringify({ type: "tool_execution_end", toolCallId: "read1", toolName: "read", isError: false }));
+      console.log(JSON.stringify({ type: "extension_ui_request", id: "meta-1", method: "setStatus", statusKey: "foreman:child-codex-account", statusText: "a".repeat(64) }));
+      console.log(JSON.stringify({ type: "extension_ui_request", id: "meta-2", method: "setStatus", statusKey: "foreman:child-model", statusText: JSON.stringify({ provider: "openai-codex", id: "test", name: "Test Model", thinking: "low" }) }));
       console.log(JSON.stringify({ type: "extension_ui_request", id: "ui-1", method: "setStatus", statusKey: "working", statusText: "Indexing files..." }));
       console.log(JSON.stringify({ type: "extension_ui_request", id: "ui-2", method: "setWidget", widgetKey: "queue", widgetLines: ["2 remaining"], widgetPlacement: "belowEditor" }));
       console.log(JSON.stringify({ type: "extension_ui_request", id: "ui-3", method: "notify", message: "Cache miss", notifyType: "warning" }));
@@ -108,8 +114,19 @@ process.stdin.on("data", (chunk) => {
 	{ encoding: "utf8", mode: 0o755 },
 );
 
+let livePanel = "";
 const child = track(
 	new RpcChild({
+		onEvent: ({ type }) => {
+			if (type === "tool_execution_end") {
+				livePanel = [
+					child.activity.step,
+					...child.activity.renderActions(80, {
+						fg: (_color: string, text: string) => text,
+					} as any),
+				].join("\n");
+			}
+		},
 		cwd: dir,
 		model: "test/model",
 		thinking: "off",
@@ -126,6 +143,21 @@ try {
 	await child.prompt("test");
 	await child.settled();
 	const ui = child.uiSnapshot();
+	check(
+		"real RPC events drive the shared live panel until settlement",
+		livePanel.includes("Reading files") &&
+			livePanel.includes("✓ read") &&
+			livePanel.includes("test.ts") &&
+			!child.activity.step,
+		livePanel,
+	);
+	check(
+		"model and account metadata stay outside the serializable UI state",
+		child.activity.account === "a".repeat(64) &&
+			child.activity.model?.thinking === "low" &&
+			!Object.keys(ui.statuses).some((key) => key.startsWith("foreman:")),
+		JSON.stringify(ui),
+	);
 	check("captures status", ui.statuses.working === "Indexing files...", JSON.stringify(ui));
 	check("captures widget", ui.widgets.queue?.lines[0] === "2 remaining", JSON.stringify(ui));
 	check("captures notification", ui.notifications[0]?.type === "warning", JSON.stringify(ui));

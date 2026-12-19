@@ -1465,6 +1465,8 @@ async function testParentActivityWidget(): Promise<void> {
 		assert("other screens own down", !input(down), lines());
 		focus = editor;
 		input(down);
+		Object.assign(children[0].usage, { input: 17_800, output: 2_430, cacheRead: 900_000 });
+		children[1].usage.output = 375;
 		const aligned = widget.render(80) as string[];
 		assert(
 			"selection, titles and right-aligned timers use fixed columns",
@@ -1473,6 +1475,17 @@ async function testParentActivityWidget(): Promise<void> {
 				aligned.every((line) => /\ds  $/.test(line) && visibleWidth(line) === 80) &&
 				!lines().includes("private instructions"),
 			lines(),
+		);
+		assert(
+			"each active child shows its own compact input/output pair beside elapsed time",
+			/ꜛ18k ꜜ2k  ·  \d+s/.test(aligned[0]) && aligned[1].includes("ꜛ0 ꜜ375"),
+			lines(),
+		);
+		const compact = widget.render(28)[0];
+		assert(
+			"narrow rows drop both token counts before time",
+			!/[ꜛꜜ]/.test(compact) && /\ds  $/.test(compact),
+			compact,
 		);
 		for (const width of [1, 5, 17, 28, 44]) {
 			const narrow = widget.render(width) as string[];
@@ -2096,6 +2109,7 @@ async function testHistoryRetainsPersistentConversation(): Promise<void> {
 				},
 			}),
 		);
+		component?.handleInput("\x0f");
 		const rendered = component?.render(120).join("\n") ?? "";
 		assert(
 			name,
@@ -2344,6 +2358,8 @@ async function setupPersistent(trusted = false): Promise<{
 
 async function testInteractiveConversations(): Promise<void> {
 	const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-thread-test-"));
+	const git = spawnSync("git", ["init", "-b", "actual-child-branch"], { cwd: root });
+	assert("temporary child workspace initializes offline", git.status === 0, String(git.stderr));
 	const pi = new FakePi();
 	const children: FakeChild[] = [];
 	const supervisor = install(pi, children, { persistentStateRoot: root });
@@ -2388,7 +2404,11 @@ async function testInteractiveConversations(): Promise<void> {
 		slot.render,
 	);
 	const status = footer.render(32);
-	const screen = () => view.render(100).join("\n");
+	const screen = () =>
+		view
+			.render(100)
+			.join("\n")
+			.replace(/\x1b_pi:[^\x07]*\x07/g, "");
 	const type = (text: string) => {
 		for (const char of text) view.handleInput(char);
 	};
@@ -2418,7 +2438,25 @@ async function testInteractiveConversations(): Promise<void> {
 		);
 		await historyCommand(pi)(ctx);
 		view.focused = true;
-		assert("history opens a steerable editor", screen().includes("Enter steer"), screen());
+		for (let i = 0; i < 100 && !screen().includes("actual-child-branch"); i++)
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		assert(
+			"runtime footer reads actual child branch and not the parent's footer branch",
+			screen().includes("actual-child-branch") && !screen().includes(" main"),
+			screen(),
+		);
+		assert(
+			"history opens a live Foreman editor",
+			screen().includes("Subagent") && !screen().includes("Tab editor"),
+			screen(),
+		);
+		view.handleInput("\t");
+		assert(
+			"Tab documents steer and keeps the child editor visible",
+			screen().includes("Enter steer in editor") && screen().includes("Subagent"),
+			screen(),
+		);
+		view.handleInput("\t");
 		type("kK");
 		view.handleInput("\t");
 		view.handleInput("\x1b[C");
@@ -2434,14 +2472,24 @@ async function testInteractiveConversations(): Promise<void> {
 			children[0].steered.join() === "kK" && !children[1].steered.length && !children[0].killed,
 			JSON.stringify(children[0].steered),
 		);
+		view.handleInput("\x1b[A");
+		assert("Up recalls this child's accepted prompt", screen().includes("kK"), screen());
+		view.handleInput("\x1b[B");
+		assert("Down restores the original empty draft", !screen().includes("kK"), screen());
+		view.handleInput("\x1b[C");
+		view.handleInput("\x1b[A");
+		assert("sibling cannot recall the first child's prompt", !screen().includes("kK"), screen());
+		view.handleInput("\x1b[D");
 		children[1].settle("done");
 		children[0].settle("done");
 		await tick();
+		view.handleInput("\t");
 		assert(
 			"completed agent stays open without parent widget",
-			slot.render(80).length === 0 && screen().includes("Enter resume"),
+			slot.render(80).length === 0 && screen().includes("Enter resume in editor"),
 			screen(),
 		);
+		view.handleInput("\t");
 		type("continue");
 		view.dispose();
 		await historyCommand(pi)(ctx);

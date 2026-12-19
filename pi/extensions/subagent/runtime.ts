@@ -53,6 +53,8 @@ import {
 	type TaskState,
 } from "./supervisor.ts";
 import { ActiveSubagents, buildThreadGroups, SubagentThreadView, type ThreadState } from "./ui.ts";
+import { readSharedQuota } from "../lib/foreman-quota.ts";
+import type { GitContext } from "../lib/foreman-chrome.ts";
 import { mountSubagentFooter, type MountSubagents } from "../lib/subagent-footer.ts";
 import { fullscreenOverlayOptions } from "../lib/tui/index.ts";
 
@@ -990,24 +992,49 @@ export class SubagentRuntime {
 			group.items.some((item) => item.result.taskId === taskId),
 		);
 		if (!preferredGroup) return;
+		const settings = this.pi.getSettings?.();
+		const gitCache = new Map<string, { expires: number; context?: GitContext }>();
+		const childGit = (result: SubagentResultView, render: () => void): GitContext | undefined => {
+			const cached = gitCache.get(result.cwd);
+			if ((!cached || cached.expires <= Date.now()) && result.cwd) {
+				const entry = { context: cached?.context, expires: Infinity };
+				gitCache.set(result.cwd, entry);
+				const options = { cwd: result.cwd, timeout: 2000, encoding: "utf8" as const };
+				void Promise.all([
+					execFileAsync("git", ["branch", "--show-current"], options),
+					execFileAsync(
+						"git",
+						["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
+						options,
+					),
+				])
+					.then(
+						([branch, paths]) => {
+							const [gitDir, commonDir] = paths.stdout.trim().split(/\r?\n/);
+							entry.context = {
+								branch: branch.stdout.trim() || undefined,
+								isLinkedWorktree: Boolean(gitDir && commonDir && gitDir !== commonDir),
+							};
+						},
+						() => {
+							entry.context = undefined;
+						},
+					)
+					.finally(() => {
+						entry.expires = Date.now() + 3000;
+						if (!signal.aborted) render();
+					});
+			}
+			return cached?.context;
+		};
 		await ctx.ui.custom<void>(
-			(tui, theme, _keybindings, done) =>
+			(tui, theme, keybindings, done) =>
 				new SubagentThreadView(
 					tui,
 					theme,
 					() => this.allDashboardRuns(),
 					(listener) => this.subscribeDashboard(listener),
 					done,
-					taskId,
-					undefined,
-					preferredGroup.key,
-					undefined,
-					(runId, taskId) => {
-						this.killTaskManually(runId, taskId);
-					},
-					() => {
-						killSubagentRuns(undefined, true);
-					},
 					{
 						states: this.threadStates,
 						sessionState: (id) => this.sessionStates.get(id),
@@ -1018,7 +1045,29 @@ export class SubagentRuntime {
 								throw new Error("Not resumable");
 							await this.resumeThread(ctx, result.sessionId, text, signal);
 						},
+						killTask: (runId, id) => this.killTaskManually(runId, id),
+						killAll: () => killSubagentRuns(undefined, true),
+						activity: ({ runId, result }) => {
+							const child = this.supervisor.runs
+								.get(runId)
+								?.tasks.find(({ taskId }) => taskId === result.taskId)?.child;
+							return child instanceof RpcChild ? child.activity : undefined;
+						},
+						keybindings,
+						hideThinking: settings?.hideThinkingBlock,
+						showImages: settings?.terminal?.showImages !== false && !settings?.images?.blockImages,
+						imageWidthCells: settings?.terminal?.imageWidthCells,
+						editorPadding: settings?.editorPaddingX,
+						outputPad: settings?.outputPad,
+						toolsExpanded: ctx.ui.getToolsExpanded?.(),
+						git: childGit,
+						modelName: (id) =>
+							ctx.scopedModels?.find(({ model }) => `${model.provider}/${model.id}` === id)?.model
+								.name,
+						quota: (provider, account) => readSharedQuota(this.pi, provider, account),
 					},
+					taskId,
+					preferredGroup.key,
 				),
 			fullscreenOverlayOptions(),
 		);

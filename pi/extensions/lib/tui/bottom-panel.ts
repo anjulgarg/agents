@@ -5,6 +5,7 @@ import { subscribeProcessAnimation } from "../animation-coordinator.ts";
 export const BOTTOM_PANEL_WIDGET_KEY = "activity-panel";
 export const BOTTOM_PANEL_MAX_LINES = 10;
 export const BOTTOM_PANEL_SECTION_ORDER = {
+	actions: 5,
 	asyncCommands: 10,
 	subagents: 20,
 	todos: 30,

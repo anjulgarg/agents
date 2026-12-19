@@ -3,10 +3,15 @@ import {
 	ToolExecutionComponent,
 	type ToolRendererResolver,
 } from "@earendil-works/pi-coding-agent";
+import { visibleWidth, type Component } from "@earendil-works/pi-tui";
+import { LiveActions } from "../lib/live-actions.ts";
+import minimalMode from "../minimal-mode.ts";
+import { stripVTControlCharacters } from "node:util";
+import { JOB_ACTIVITY_EVENT, JOB_FINISHED_EVENT } from "../jobs/contracts.ts";
 import announceStep, {
+	JOB_OUTCOME_ENTRY_TYPE,
+	WORKING_FRAMES,
 	ACTIVITY_ENTRY_TYPE,
-	WORKING_FRAME_ADVANCE,
-	WORKING_FRAME_INTERVAL_MS,
 	WORKING_PHASE,
 	formatSlice,
 } from "../announce-step.ts";
@@ -35,6 +40,7 @@ function createContext(mode: "tui" | "rpc" | "print" | "json", entries: unknown[
 	const statusCalls: Array<{ key: string; text: string | undefined }> = [];
 	const context = {
 		mode,
+		getContextUsage: () => ({ tokens: 5000 }),
 		ui: {
 			theme: { fg: (_color: string, text: string) => text },
 			setWorkingMessage: (message?: string) => workingMessages.push(message),
@@ -56,6 +62,16 @@ function createHarness(): Harness {
 	const state = { activeToolReads: 0 };
 	let resolveTool!: ToolRendererResolver;
 	const pi = {
+		getThinkingLevel: () => "medium",
+		events: {
+			emit(name: string, payload: unknown) {
+				handlers.get(name)?.(payload, undefined);
+			},
+			on(name: string, handler: Handler) {
+				handlers.set(name, handler);
+				return () => handlers.delete(name);
+			},
+		},
 		registerToolRenderer: (resolver: ToolRendererResolver) => {
 			resolveTool = resolver;
 		},
@@ -152,17 +168,16 @@ assert(
 harness.emit("agent_start", { type: "agent_start" }, tui.context);
 assert(
 	"live status defaults to Working",
-	tui.workingMessages.at(-1)?.startsWith("Working...") === true,
+	tui.workingMessages.at(-1)?.startsWith("Working…") === true,
 	JSON.stringify(tui.workingMessages),
 );
 const workingAnimation = getProcessAnimationDiagnostics();
 assert(
-	"Working joins the coordinator without frame skipping or a private loader clock",
-	WORKING_FRAME_INTERVAL_MS === 100 &&
-		WORKING_FRAME_ADVANCE === 1 &&
-		tui.workingIndicators.at(-1)?.frames?.length === 1 &&
-		workingAnimation.subscriptionCount === 1 &&
-		workingAnimation.timerIntervalMs === 100,
+	"Pi animates single-column flower frames without a second timer",
+	WORKING_FRAMES.every((frame) => visibleWidth(frame) === 1) &&
+		tui.workingIndicators.at(-1)?.frames?.join("") === "·✢✳✶✻✽✻✶✳✢" &&
+		tui.workingIndicators.at(-1)?.intervalMs === 100 &&
+		workingAnimation.subscriptionCount === 0,
 	JSON.stringify({ indicators: tui.workingIndicators, workingAnimation }),
 );
 now += 1_234;
@@ -184,8 +199,7 @@ now += 5_000;
 harness.emit("ui_prompt_end", { type: "ui_prompt_end" }, tui.context);
 assert(
 	"Working resumes after the extension prompt without counting user wait time",
-	tui.workingMessages.at(-1)?.includes("· 1s") === true &&
-		getProcessAnimationDiagnostics().subscriptionCount === 1,
+	tui.workingMessages.at(-1)?.includes("(1s ·") === true && tui.workingIndicators.length === 1,
 	JSON.stringify({
 		workingMessages: tui.workingMessages,
 		animation: getProcessAnimationDiagnostics(),
@@ -256,10 +270,9 @@ harness.emit(
 	tui.context,
 );
 assert(
-	"tool lifecycle keeps a single quiet status without counters",
-	tui.workingMessages.every(
-		(message) => message === undefined || message.startsWith("Working..."),
-	) && tui.workingMessages.at(-1) === "Working... · 1s",
+	"tool lifecycle keeps a single status with live token counts",
+	tui.workingMessages.every((message) => message === undefined || message.startsWith("Working…")) &&
+		tui.workingMessages.at(-1) === "Working… (1s · ↓ 0 tokens · ↑ 0 tokens · medium effort)",
 	JSON.stringify(tui.workingMessages),
 );
 
@@ -307,7 +320,7 @@ harness.emit(
 );
 assert(
 	"Working remains after the final tool completes",
-	tui.workingMessages.at(-1)?.startsWith("Working...") === true,
+	tui.workingMessages.at(-1)?.startsWith("Working…") === true,
 	JSON.stringify(tui.workingMessages),
 );
 harness.emit(
@@ -338,12 +351,13 @@ const activityTheme = {
 		return text;
 	},
 };
+const timestamp = new Date(2026, 0, 15, 15, 34).toISOString();
 const activityRendered = harness.renderers
-	.get(ACTIVITY_ENTRY_TYPE)?.({ data: completedActivity?.data }, {}, activityTheme)
+	.get(ACTIVITY_ENTRY_TYPE)?.({ data: completedActivity?.data, timestamp }, {}, activityTheme)
 	.render(100) as string[];
 assert(
 	"completed activity receipt renders muted without failure details",
-	activityRendered.join("\n").trim() === "✓ 2 files changed · 3s" &&
+	activityRendered.join("\n").trim() === "✻ Worked for 3s · done 3:34 PM" &&
 		!activityRendered.join("\n").includes("failed") &&
 		activityColors.includes("muted") &&
 		!activityColors.includes("error") &&
@@ -549,8 +563,10 @@ const editSummary = editHarness.renderers
 	.get(ACTIVITY_ENTRY_TYPE)?.({ data: editData }, {}, theme)
 	.render(80);
 assert(
-	"only distinct successful edits count",
-	editSummary.join("").trim() === "✓ 1 file changed · 0s" && editData.changedFiles[0] === "a.ts",
+	"missing timestamps omit the clock and only distinct successful edits count",
+	editSummary.join("").trim() === "✻ Worked for <0.1s" &&
+		editData.changedFiles.length === 1 &&
+		editData.changedFiles[0] === "a.ts",
 	JSON.stringify(editData),
 );
 editHarness.emit("agent_settled", {}, tui.context);
@@ -558,6 +574,7 @@ editHarness.emit("agent_settled", {}, tui.context);
 const noToolHarness = createHarness();
 const noToolContext = createContext("tui");
 noToolHarness.emit("agent_start", { type: "agent_start" }, noToolContext.context);
+now += 8000;
 noToolHarness.emit(
 	"message_end",
 	{
@@ -568,15 +585,15 @@ noToolHarness.emit(
 );
 const noToolActivity = noToolHarness.appended.at(-1);
 const noToolRendered = noToolHarness.renderers.get(ACTIVITY_ENTRY_TYPE)?.(
-	{ data: noToolActivity?.data },
+	{ data: noToolActivity?.data, timestamp },
 	{},
 	theme,
 );
 assert(
-	"tool-free history receipts stay hidden",
+	"tool-free turns show a static completion time on replay",
 	noToolActivity?.data.phase === WORKING_PHASE &&
 		noToolActivity.data.toolCount === 0 &&
-		noToolRendered === undefined,
+		noToolRendered.render(80).join("").trim() === "✻ Worked for 8s · done 3:34 PM",
 	JSON.stringify({ noToolActivity, noToolRendered }),
 );
 noToolHarness.emit("agent_settled", { type: "agent_settled" }, noToolContext.context);
@@ -616,7 +633,7 @@ failureHarness.emit(
 );
 assert(
 	"tool failures do not appear in the live status",
-	failureContext.workingMessages.at(-1)?.startsWith("Working...") === true &&
+	failureContext.workingMessages.at(-1)?.startsWith("Working…") === true &&
 		failureContext.workingMessages.at(-1)?.includes("failed") !== true,
 	JSON.stringify(failureContext.workingMessages),
 );
@@ -660,7 +677,7 @@ assert(
 );
 failureHarness.emit("agent_settled", { type: "agent_settled" }, failureContext.context);
 assert(
-	"abort settlement clears the coordinator-owned working message",
+	"abort settlement clears the working message",
 	failureHarness.appended.length === 0 && failureContext.workingMessages.at(-1) === undefined,
 	JSON.stringify({ appended: failureHarness.appended, working: failureContext.workingMessages }),
 );
@@ -789,8 +806,8 @@ assert(
 now += 2000;
 fire("tool_execution_start", { toolName: "read", toolCallId: "real" });
 assert(
-	"a clean label persists across actual work",
-	live.workingMessages.at(-1) === "Tracing login failures... · 2s",
+	"the fixed status remains independent of the inline phase",
+	live.workingMessages.at(-1) === "Working… (2s · ↓ 0 tokens · ↑ 0 tokens · medium effort)",
 	JSON.stringify(live.workingMessages),
 );
 fire("ui_prompt_start");
@@ -803,8 +820,8 @@ assert(
 fire("ui_prompt_end");
 await tool.execute("cancelled", { step: "Stale update" }, AbortSignal.abort());
 assert(
-	"new phase replaces the previous label without resetting elapsed time",
-	live.workingMessages.at(-1) === "Testing fix... · 2s",
+	"phase changes leave the bottom timer running",
+	live.workingMessages.at(-1) === "Working… (2s · ↓ 0 tokens · ↑ 0 tokens · medium effort)",
 	JSON.stringify(live.workingMessages),
 );
 fire("message_end", { message: { role: "assistant", stopReason: "stop", usage: { output: 5 } } });
@@ -818,9 +835,689 @@ fire("agent_settled");
 fire("agent_start");
 assert(
 	"new work never inherits a label",
-	live.workingMessages.at(-1) === "Working... · 0s",
+	live.workingMessages.at(-1) === "Working… (<0.1s · ↓ 0 tokens · ↑ 0 tokens · medium effort)",
 	JSON.stringify(live.workingMessages),
 );
 fire("agent_settled");
+// Exercise actual Pi tool rows through both extension entry points.
+{
+	const panel = createHarness();
+	const { context, workingMessages } = createContext("tui");
+	let resolveQuiet!: ToolRendererResolver;
+	const startup: Handler[] = [];
+	minimalMode({
+		registerToolRenderer: (resolver: ToolRendererResolver) => {
+			resolveQuiet = resolver;
+		},
+		registerTool() {},
+		events: {
+			on(name: string, handler: Handler) {
+				panel.handlers.set(name, handler);
+				return () => panel.handlers.delete(name);
+			},
+		},
+		on(name: string, handler: Handler) {
+			if (name === "session_start") startup.push(handler);
+		},
+	} as any);
+	Object.assign(context.ui, { setHiddenThinkingLabel() {} });
+	for (const handler of startup) handler({}, context);
+	const mount = (id: string, name: string) =>
+		new ToolExecutionComponent(
+			name,
+			id,
+			{},
+			{},
+			resolveQuiet(name, () => undefined),
+			{ requestRender() {} } as any,
+			process.cwd(),
+		);
+	let slot = mount("a", "read");
+	let widget: Component | undefined;
+	let statusVisible = true;
+	Object.assign(context.ui, {
+		setWorkingVisible: (visible: boolean) => {
+			statusVisible = visible;
+		},
+		setWidget: (_key: string, mount?: (ui: unknown, theme: unknown) => Component) => {
+			widget = mount?.({ requestRender() {} }, context.ui.theme);
+		},
+	});
+	const emit = (event: string, data: unknown = {}) => panel.emit(event, data, context);
+	const start = (toolCallId: string, toolName: string, args: Record<string, unknown>) =>
+		emit("tool_execution_start", { toolCallId, toolName, args });
+	const finish = (toolCallId: string, toolName: string, isError = false, details?: unknown) =>
+		emit("tool_execution_end", { toolCallId, toolName, isError, result: { details } });
+	const rows = (width = 80) =>
+		[...slot.render(width).slice(1), ...(widget?.render(width) ?? [])].map(
+			stripVTControlCharacters,
+		);
+	const text = () => rows().join("\n").replace(/ +/g, " ");
+	emit("session_start");
+	emit("agent_start");
+	const stream = (id: string, name: string, args: unknown) =>
+		emit("message_update", {
+			message: { role: "assistant", content: [{ type: "toolCall", id, name, arguments: args }] },
+			assistantMessageEvent: { type: "toolcall_delta", contentIndex: 0 },
+		});
+	stream("label", "announce_step", { step: "Checking auth" });
+	stream("a", "read", { path: "src/auth.ts" });
+	assert(
+		"a streamed call appears inside the transcript above Pi's independent status",
+		statusVisible &&
+			!widget &&
+			workingMessages.at(-1) === "Working… (<0.1s · ↓ 0 tokens · ↑ 0 tokens · medium effort)" &&
+			rows().length === 2 &&
+			rows()[0]?.includes("● Reading auth.ts… · <0.1s") &&
+			rows()[1]?.includes("⎿"),
+		text(),
+	);
+	assert("the file path sits below the operation", text().includes("⎿ src/auth.ts"), text());
+	start("a", "read", { path: "src/auth.ts" });
+	finish("a", "read");
+	slot.updateResult({ content: [{ type: "text", text: "private file" }], isError: false });
+	slot.setExpanded(true);
+	assert(
+		"Ctrl+O reveals the result instead of a second tree",
+		slot.render(80).join("").includes("private file") && !text().includes("●"),
+		text(),
+	);
+	slot.setExpanded(false);
+	start("b", "read", { path: "src/auth.ts" });
+	finish("b", "read");
+	start("c", "edit", { path: "src/auth.ts" });
+	finish("c", "edit", false, { diff: "-1 old\n+1 new\n+2 added" });
+	stream("d", "bash", {
+		command: "python3 -c sensitive",
+		label: "Fix live file and response timing",
+	});
+	assert(
+		"streaming shows completed words but not the unfinished argument",
+		text().includes("└─ $ python3 -c …") && !text().includes("sensitive"),
+		text(),
+	);
+	emit("message_update", {
+		message: {
+			role: "assistant",
+			content: [
+				{
+					type: "toolCall",
+					id: "d",
+					name: "bash",
+					arguments: { command: "npm run typecheck", label: "Type check" },
+				},
+			],
+		},
+		assistantMessageEvent: { type: "toolcall_end", contentIndex: 0 },
+	});
+	assert(
+		"complete commands appear before execution and take priority over the label",
+		text().includes("└─ $ npm run typecheck") &&
+			rows(36).at(-1)?.includes("npm run typecheck") === true,
+		text(),
+	);
+	start("d", "bash", { command: "npm run typecheck", label: "Type check" });
+	assert(
+		"compact shell preview retains the short action list",
+		rows().length === 4 && text().includes("└─ $ npm run typecheck"),
+		text(),
+	);
+	start("e", "bash", {
+		command: "npm test -- auth.test.ts " + "界".repeat(80),
+		label: "\x1b[31mRunning\ntests",
+	});
+	assert(
+		"one row shows the latest parallel command, clipped to the terminal",
+		rows().length === 4 &&
+			text().includes("Reading 2 files, making 1 edit +2 −1, running 2 shell commands") &&
+			text().includes("└─ $ npm test") &&
+			!text().includes("typecheck") &&
+			rows(64).at(-1)?.endsWith("…") === true &&
+			[1, 9, 25, 44, 64, 80].every((w) => rows(w).every((line) => visibleWidth(line) <= w)),
+		text(),
+	);
+	finish("e", "bash", true);
+	assert(
+		"an out-of-order failure returns to the remaining command",
+		rows().length === 4 &&
+			text().includes("Reading 2 files") &&
+			text().includes("✓ src/auth.ts") &&
+			text().includes("+2 −1") &&
+			text().includes("└─ $ npm run typecheck · 1 failed"),
+		text(),
+	);
+	finish("d", "bash");
+	assert(
+		"one batch counts calls, not deltas, and retains failures",
+		text().includes("✗ Ran 2 commands · 1 failed") && !text().includes("npm"),
+		text(),
+	);
+	start("f", "bash", {
+		command: "curl -H 'Authorization: Bearer do-not-show' https://example.org",
+	});
+	assert(
+		"credentials are withheld and a sequential call replaces the batch summary",
+		rows().length === 4 && text().includes("[command hidden]") && !text().includes("do-not-show"),
+		text(),
+	);
+	finish("f", "bash");
+	assert(
+		"sequential commands share the count",
+		text().includes("Ran 3 commands · 1 failed"),
+		text(),
+	);
+	start("r", "read", { path: "a.ts" });
+	finish("r", "read");
+	start("f2", "bash", { command: "git status" });
+	finish("f2", "bash");
+	assert(
+		"a non-shell operation splits batches; a single command keeps its preview",
+		text().includes("✓ $ git status") && text().includes("Ran 3 commands"),
+		text(),
+	);
+	start("f3", "bash", { command: "git diff" });
+	finish("f3", "bash");
+	assert(
+		"successful batch has one compact summary",
+		text().includes("✓ Ran 2 commands") && !text().includes("git diff"),
+		text(),
+	);
+	start("g", "job", { label: "Build" });
+	finish("g", "job");
+	assert("launch is not completion", !text().includes("Build"), text());
+	const failedJob = { jobId: "job-1", label: "Build", status: "failed", durationMs: 8100 };
+	emit(JOB_FINISHED_EVENT, failedJob);
+	const jobLines = () =>
+		panel.appended
+			.filter((x) => x.type === JOB_OUTCOME_ENTRY_TYPE)
+			.map((x) => panel.renderers.get(x.type)?.(x, {}, theme).render(80).join("").trim());
+	assert(
+		"completion is visible before result retrieval",
+		jobLines()[0] === "✗ Build failed · 8.1s",
+		JSON.stringify(jobLines()),
+	);
+	emit(JOB_FINISHED_EVENT, failedJob);
+	start("h", "job_result", {});
+	finish("h", "job_result", false, { snapshot: failedJob });
+	assert(
+		"repeated event and retrieval do not duplicate the result",
+		jobLines().length === 1 && !text().includes("Build"),
+		text(),
+	);
+	start("write-1", "write", { path: "tests/one.ts", content: "a\nb\n" });
+	finish("write-1", "write");
+	start("edit-2", "edit", { path: "src/two.ts" });
+	finish("edit-2", "edit", true, { diff: "+1 not applied" });
+	assert(
+		"recent writes and edits stay separate and failed edits show no counts",
+		text().includes("✓ tests/one.ts · 2 lines") &&
+			text().includes("✗ src/two.ts") &&
+			!text().includes("+1"),
+		text(),
+	);
+	for (let n = 0; n < 6; n++) start(`extra-${n}`, "external_tool", { label: `Checking ${n}` });
+	assert(
+		"active labels have priority with overflow and width limits",
+		rows().filter((line) => line.match(/[├└]─/)).length === 4 &&
+			text().includes("+ 3 more running") &&
+			text().includes("Checking 5") &&
+			rows(9).every((row) => visibleWidth(row) <= 9),
+		text(),
+	);
+	emit("ui_prompt_start");
+	assert("activity yields to prompts", !widget && !rows().length, text());
+	emit("ui_prompt_end");
+	assert(
+		"activity returns after the prompt",
+		rows().filter((line) => line.match(/[├└]─/)).length === 4,
+		text(),
+	);
+	emit("agent_settled");
+	assert(
+		"settling removes even unfinished actions",
+		statusVisible && !widget && !slot.render(80).length,
+		text(),
+	);
+	emit(JOB_FINISHED_EVENT, {
+		jobId: "job-2",
+		label: "Type checking",
+		status: "completed",
+		durationMs: 4200,
+	});
+	assert(
+		"idle completion appears once without a widget",
+		!widget && jobLines().at(-1) === "✓ Type checking completed · 4.2s",
+		JSON.stringify(jobLines()),
+	);
+	emit("agent_start");
+	assert("completion survives its wake", jobLines().length === 2, JSON.stringify(jobLines()));
+	emit("agent_settled");
+	emit("agent_start");
+	slot = mount("new", "grep");
+	start("new", "grep", {});
+	finish("new", "grep");
+	assert(
+		"next run has no stale actions",
+		rows().length === 2 && text().includes("✓ Project"),
+		text(),
+	);
+	const prior = slot;
+	emit("message_start", { message: { role: "user", content: "steering" } });
+	slot = mount("w", "write");
+	stream("w", "write", { path: "src/new.ts", content: "private" });
+	stream("w", "write", { path: "src/new.ts", content: "private data" });
+	assert(
+		"delivered steering owns a new tree before execution, without content or duplicates",
+		prior.render(80).length === 0 &&
+			rows().length === 2 &&
+			text().includes("● Writing new.ts") &&
+			!text().includes("private"),
+		text(),
+	);
+	start("w", "write", { path: "src/new.ts", content: "abc" });
+	assert(
+		"already drawn filenames add no execution delay",
+		emit("tool_call", { toolCallId: "w" }) === undefined,
+		text(),
+	);
+	finish("w", "write");
+	assert(
+		"the same row transitions to written",
+		rows().length === 2 && text().includes("✓ src/new.ts · 1 line"),
+		text(),
+	);
+	const answer = (value: string) =>
+		emit("message_update", {
+			message: { role: "assistant", content: [{ type: "text", text: value }] },
+			assistantMessageEvent: { type: value ? "text_delta" : "text_start", contentIndex: 0 },
+		});
+	const beforeText = panel.appended.length;
+	answer("");
+	assert(
+		"tree collapses before the first answer character without writing a premature receipt",
+		rows().length === 1 && text().includes("✻ Worked for") && panel.appended.length === beforeText,
+		text(),
+	);
+	answer("I’ll check one more thing.");
+	const oldSlot = slot;
+	slot = mount("buffered", "edit");
+	start("buffered", "edit", { path: "src/fast.ts" });
+	const frame = emit("tool_call", { toolCallId: "buffered" });
+	assert(
+		"a buffered edit gets a frame in its own slot after commentary",
+		frame instanceof Promise &&
+			oldSlot.render(80).length === 0 &&
+			text().includes("● Editing fast.ts"),
+		text(),
+	);
+	await frame;
+	finish("buffered", "edit");
+	emit("message_update", {
+		message: {
+			role: "assistant",
+			content: [
+				{ type: "toolCall", id: "edit-next", name: "edit", arguments: { path: "two.ts" } },
+				{ type: "toolCall", id: "write-next", name: "write", arguments: { path: "three.ts" } },
+			],
+		},
+		assistantMessageEvent: { type: "toolcall_delta", contentIndex: 1 },
+	});
+	assert(
+		"coalesced file calls both appear before execution",
+		text().includes("├─ two.ts") && text().includes("└─ three.ts"),
+		text(),
+	);
+	for (const [id, name] of [
+		["edit-next", "edit"],
+		["write-next", "write"],
+	]) {
+		start(id, name, { path: id });
+		finish(id, name);
+	}
+	emit(JOB_ACTIVITY_EVENT, { ids: ["first", "second"] });
+	now += 2500;
+	answer("The answer");
+	const frozen = text().trim();
+	now += 65000;
+	answer("The answer is ready.");
+	assert(
+		"response generation never moves the summary or advances the work clock",
+		frozen.includes("Worked for 2s") &&
+			frozen.includes("2 jobs running") &&
+			text().trim() === frozen &&
+			panel.appended.length === beforeText,
+		text(),
+	);
+	const done = { message: { role: "assistant", stopReason: "stop", usage: { output: 5 } } };
+	emit("message_end", done);
+	assert(
+		"receipt replaces the tree with no residual spacer",
+		!slot.render(80).length &&
+			panel.appended.at(-1)?.data.toolCount === 4 &&
+			panel.appended.length === beforeText + 1 &&
+			panel.renderers
+				.get(ACTIVITY_ENTRY_TYPE)?.(
+					{ data: panel.appended.at(-1)?.data, timestamp: new Date(now).toISOString() },
+					{},
+					theme,
+				)
+				.render(80)
+				.join("")
+				.trim() === frozen,
+		text(),
+	);
+	const receipt = panel.renderers.get(ACTIVITY_ENTRY_TYPE)?.(
+		{ data: panel.appended.at(-1)?.data },
+		{},
+		theme,
+	);
+	emit(JOB_ACTIVITY_EVENT, { ids: ["first", "unrelated"] });
+	assert(
+		"receipt only counts its own remaining jobs",
+		receipt.render(90).join("").includes("1 job running"),
+		receipt.render(90).join(""),
+	);
+	emit(JOB_ACTIVITY_EVENT, { ids: [] });
+	assert(
+		"receipt drops the suffix after completion",
+		!receipt.render(90).join("").includes("running"),
+		receipt.render(90).join(""),
+	);
+	const beforeFollowup = panel.appended.length;
+	emit("message_start", { message: { role: "user", content: "follow-up" } });
+	emit("message_end", done);
+	assert(
+		"queued follow-ups receive a separate receipt before agent_settled",
+		panel.appended.length === beforeFollowup + 1 && panel.appended.at(-1)?.data.toolCount === 0,
+		JSON.stringify(panel.appended),
+	);
+	emit("agent_settled");
+	emit("agent_start");
+	emit("before_provider_request");
+	now += 12000;
+	emit("message_update", {
+		message: { role: "assistant", content: [], usage: { input: 0, output: 0 } },
+		assistantMessageEvent: { type: "thinking_delta", delta: "a".repeat(1208) },
+	});
+	assert(
+		"bottom flower shows run duration, estimated input and output, and effort",
+		workingMessages.at(-1) === "Working… (12s · ↓ 302 tokens · ↑ 5k tokens · medium effort)",
+		JSON.stringify(workingMessages.at(-1)),
+	);
+	const usage = { input: 500, cacheRead: 3400, cacheWrite: 100, output: 298 };
+	for (let i = 0; i < 2; i++)
+		emit("message_update", { message: { role: "assistant", content: [], usage } });
+	emit("message_end", { message: { role: "assistant", stopReason: "toolUse", usage } });
+	assert(
+		"final usage replaces estimates and repeated snapshots count only once",
+		workingMessages.at(-1) === "Working… (12s · ↓ 298 tokens · ↑ 4k tokens · medium effort)",
+		JSON.stringify(workingMessages.at(-1)),
+	);
+	slot = mount("test-command", "bash");
+	start("test-command", "bash", {
+		label: "Running authentication tests",
+		command: "npm test -- auth.test.ts",
+	});
+	const bright = slot.render(80)[1];
+	now += 200;
+	const narrow = rows(24);
+	assert(
+		"subsecond previews wrap the entire heading without dropping words",
+		narrow
+			.slice(0, -1)
+			.map((line) => line.trim())
+			.join(" ")
+			.includes("Running authentication tests… · 0.2s") &&
+			narrow.every((line) => visibleWidth(line) <= 24),
+		JSON.stringify(narrow),
+	);
+	now += 300;
+	const dim = slot.render(80)[1];
+	now += 1500;
+	assert(
+		"dot pulses independently while the single command uses its complete intent",
+		bright !== dim &&
+			slot.render(80)[1] !== dim &&
+			text().trim() === "● Running authentication tests… · 2s\n ⎿ $ npm test -- auth.test.ts",
+		JSON.stringify({ bright, dim, rows: rows() }),
+	);
+	emit("ui_prompt_start");
+	now += 5000;
+	emit("ui_prompt_end");
+	assert("batch timer excludes blocking prompts", rows()[0]?.includes("· 2s") === true, text());
+	finish("test-command", "bash");
+	const quiet = slot.render(80)[1];
+	now += 1500;
+	assert(
+		"completed batches freeze their pulse and elapsed time",
+		slot.render(80)[1] === quiet,
+		text(),
+	);
+	emit("before_provider_request");
+	assert(
+		"later calls add input without resetting received tokens",
+		workingMessages.at(-1)?.includes("↓ 298 tokens · ↑ 9k tokens") === true,
+		JSON.stringify(workingMessages.at(-1)),
+	);
+	emit("message_start", { message: { role: "assistant" } });
+	start("scratch", "edit", { path: "scratchpad.md" });
+	start("one", "bash", { command: "sleep 1" });
+	start("two", "bash", { command: "sleep 5 && cat scratchpad.md" });
+	finish("scratch", "edit", false, { diff: "-1 old\n+1 new\n+2 more" });
+	assert(
+		"the next batch starts at zero with real diff totals and one command child",
+		rows()[0]?.trim() === "● Making 1 edit +2 −1, running 2 shell commands… · <0.1s" &&
+			rows().length === 3 &&
+			rows()[1]?.startsWith("  ├─ ✓ scratchpad.md") === true &&
+			rows()[2]?.startsWith("  └─ $ sleep 5 && cat scratchpad.md") === true,
+		text(),
+	);
+	finish("one", "bash");
+	finish("two", "bash");
+	emit("message_start", { message: { role: "assistant" } });
+	start("unlabelled", "bash", { command: "echo ready" });
+	assert(
+		"unlabelled commands use a generic heading",
+		text().includes("● Running shell command… · <0.1s") && text().includes("⎿ $ echo ready"),
+		text(),
+	);
+	finish("unlabelled", "bash");
+	now += 1000;
+	const nextShell = (id: string) => {
+		emit("message_start", { message: { role: "assistant" } });
+		start(id, "bash", { label: `Checking ${id}`, command: `echo ${id}` });
+	};
+	nextShell("apple");
+	assert(
+		"first label and command appear immediately",
+		text().includes("Checking apple") && text().includes("$ echo apple"),
+		text(),
+	);
+	finish("apple", "bash");
+	now += 200;
+	nextShell("banana");
+	assert(
+		"a coalesced command never waits for a frame",
+		emit("tool_call", { toolCallId: "banana" }) === undefined &&
+			text().includes("Checking apple") &&
+			!text().includes("banana"),
+		text(),
+	);
+	finish("banana", "bash");
+	now += 799;
+	nextShell("cherry");
+	assert(
+		"the first command stays paired with its heading through 999ms",
+		text().includes("Checking apple") &&
+			text().includes("$ echo apple") &&
+			!text().includes("cherry"),
+		text(),
+	);
+	now++;
+	assert(
+		"at one second the newest command replaces both without replay",
+		text().includes("Checking cherry") &&
+			text().includes("$ echo cherry") &&
+			!text().includes("banana"),
+		text(),
+	);
+	finish("cherry", "bash");
+	nextShell("date");
+	finish("date", "bash");
+	assert(
+		"successful grouped commands only show the heading",
+		rows().length === 1 && text().includes("Ran 7 shell commands"),
+		text(),
+	);
+	emit("message_update", {
+		message: { role: "assistant", content: [] },
+		assistantMessageEvent: { type: "text_start", contentIndex: 0 },
+	});
+	assert(
+		"response start bypasses the hold",
+		text().includes("Worked for") && !text().includes("cherry"),
+		text(),
+	);
+	emit("session_shutdown");
+	emit(JOB_FINISHED_EVENT, failedJob);
+	assert(
+		"shutdown removes the activity section and listener",
+		!widget && !panel.handlers.has(JOB_FINISHED_EVENT),
+		text(),
+	);
+}
+
+{
+	const web = new LiveActions(() => 0);
+	const args = {
+		label: "Comparing summarization studies",
+		queries: ["one", "two", "three", "four"],
+	};
+	web.preview("web", "codex_web_search", args);
+	const frame = () => web.frame(80, theme as any);
+	assert(
+		"web previews use the purpose and query count",
+		frame().title === args.label && frame().rows.join("").includes("4 queries"),
+		JSON.stringify(frame()),
+	);
+	web.start({
+		type: "tool_execution_start",
+		toolName: "codex_web_search",
+		toolCallId: "web",
+		args,
+	});
+	web.start({
+		type: "tool_execution_start",
+		toolName: "bash",
+		toolCallId: "cmd",
+		args: { command: "echo ready" },
+	});
+	assert(
+		"mixed searches show one human label with no raw tool or query",
+		frame().title.includes("1 web search") &&
+			frame().rows[0].includes(`${args.label} · 4 queries`) &&
+			!JSON.stringify(frame()).includes("codex_web_search"),
+		JSON.stringify(frame()),
+	);
+	web.end({
+		type: "tool_execution_end",
+		toolName: "bash",
+		toolCallId: "cmd",
+		result: { content: [] },
+		isError: false,
+	});
+	assert(
+		"a finished shell call does not displace the active research label",
+		frame().title === args.label && frame().rows[0].trim() === "├─ 4 queries",
+		JSON.stringify(frame()),
+	);
+	const local = new LiveActions(() => 0);
+	local.preview("local", "ollama_web_search", { query: "single" });
+	assert(
+		"Ollama search has a readable fallback",
+		local.heading() === "Searching the web" &&
+			local.render(80, theme as any)[0].includes("1 query"),
+		local.heading(),
+	);
+}
+{
+	const bash = new LiveActions(() => 0);
+	const label = "Verifying the production build";
+	const command = "set -eo pipefail; npm run build && npm test";
+	bash.preview("build", "bash", { label });
+	assert("the heading is available before the command", bash.heading() === label, bash.heading());
+	bash.preview("build", "bash", { command });
+	const preview = () => bash.render(80, theme as any)[0];
+	assert(
+		"streamed shell setup does not hide the rest of the command or drop its label",
+		bash.heading() === label && preview().includes("$ set -eo pipefail; npm run build && npm …"),
+		preview(),
+	);
+	bash.start({
+		type: "tool_execution_start",
+		toolName: "bash",
+		toolCallId: "build",
+		args: { command, label },
+	});
+	assert(
+		"the full command uses the terminal width",
+		preview().endsWith(command) && bash.render(32, theme as any)[0].endsWith("…"),
+		preview(),
+	);
+	bash.end({
+		type: "tool_execution_end",
+		toolName: "bash",
+		toolCallId: "build",
+		result: { content: [] },
+		isError: false,
+	});
+	assert(
+		"a quick command retains its purpose after execution",
+		bash.heading() === label,
+		bash.heading(),
+	);
+	bash.beginMessage();
+	bash.preview("next", "bash", { command: "set -e; curl --password HIDDEN_TEST example" });
+	assert(
+		"the phase fills in for late labels and sensitive partials are hidden",
+		bash.heading("Checking service health") === "Checking service health" &&
+			preview().includes("[command hidden]") &&
+			!preview().includes("HIDDEN_TEST"),
+		preview(),
+	);
+}
+{
+	const tree = new LiveActions(() => 0);
+	const colors: string[] = [];
+	const mutedTheme = {
+		fg: (color: string, line: string) => {
+			colors.push(color);
+			return line;
+		},
+	} as any;
+	for (const id of ["ok", "bad", "live"]) {
+		tree.start({
+			type: "tool_execution_start",
+			toolCallId: id,
+			toolName: "edit",
+			args: { path: `${id}.ts` },
+		});
+		if (id !== "live")
+			tree.end({
+				type: "tool_execution_end",
+				toolName: "edit",
+				toolCallId: id,
+				isError: id === "bad",
+				result: { content: [] },
+			});
+	}
+	const lines = tree.render(80, mutedTheme);
+	assert(
+		"all child states use one muted color and connected branches",
+		lines.join("\n") === "  ├─ ✓ ok.ts\n  ├─ ✗ bad.ts\n  └─ live.ts" &&
+			colors.join() === "muted,muted,muted",
+		JSON.stringify({ lines, colors }),
+	);
+}
 Date.now = realDateNow;
 console.log("All announce-step activity tests passed.");

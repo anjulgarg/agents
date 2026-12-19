@@ -103,7 +103,7 @@ function syncTimer(state: ProcessAnimationState): void {
  */
 export function subscribeProcessAnimation(
 	callback: ProcessAnimationCallback,
-	intervalMs = PROCESS_ANIMATION_FRAME_INTERVAL_MS,
+	intervalMs: number = PROCESS_ANIMATION_FRAME_INTERVAL_MS,
 ): () => void {
 	const state = sharedState();
 	const id = Symbol("process-animation-subscription");

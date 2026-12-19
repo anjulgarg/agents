@@ -4,6 +4,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import {
 	AssistantMessageComponent,
 	CustomEditor,
+	type KeybindingsManager,
 	type ExtensionContext,
 	ToolExecutionComponent,
 	UserMessageComponent,
@@ -14,22 +15,24 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
 	Editor,
+	getCapabilities,
+	type TuiMouseEvent,
 	isKeyRelease,
 	Markdown,
 	matchesKey,
 	Text,
 	truncateToWidth,
 	visibleWidth,
-	wrapTextWithAnsi,
 	type Component,
 	type TUI,
 } from "@earendil-works/pi-tui";
 import {
 	fillLine,
 	getContentWidth,
+	insetLine,
 	renderFooter,
-	renderFullscreenScreen,
 	renderHeader,
+	renderFullscreenScreen,
 	renderSplitPane,
 	ScrollViewportController,
 	seedSessionTopology,
@@ -44,132 +47,26 @@ import {
 	type ToolRenderContext,
 } from "../lib/minimal-tool-presentation.ts";
 import { subscribeProcessAnimation } from "../lib/animation-coordinator.ts";
-import { WORKING_FRAMES, WORKING_FRAME_INTERVAL_MS } from "../announce-step.ts";
+import { WORKING_FRAME_INTERVAL_MS } from "../announce-step.ts";
+import { wrapFooterSegments, type GitContext } from "../lib/foreman-chrome.ts";
+import type { CodexQuota } from "../lib/codex-usage.ts";
+import type { ChildActivity } from "./child-activity.ts";
+import {
+	childActivityLines,
+	childStatus,
+	childWidgetLines,
+	frameChildTranscript,
+	oneLine,
+	renderChildEditor,
+} from "./child-chrome.ts";
 import { isTransientProviderFailure } from "../lib/provider-retry.ts";
-import { STATUS_KEY as TOKEN_SPEED_STATUS_KEY } from "../token-speed.ts";
-import type {
-	ContextUsageSnapshot,
-	SubagentDetails,
-	SubagentResultView,
-	UsageStats,
-} from "./contracts.ts";
+import type { SubagentDetails, SubagentResultView, UsageStats } from "./contracts.ts";
 
 const THREAD_STATUS_FRAMES = ["◐", "◓", "◑", "◒"] as const;
-const WORKTREE_METADATA_ICON = "󰙅";
-const RESET_FOREGROUND = "\x1b[39m";
-const HEADER_PASTELS = {
-	model: 183,
-	context: 117,
-	mode: 222,
-	separator: 245,
-	worktree: 150,
-	usageTurns: 109,
-	usageTokens: 146,
-	usageCost: 180,
-} as const;
 const CHAT_PADDING = TOOL_CHAT_PADDING;
-
-function pastel(index: number, text: string): string {
-	return `\x1b[38;5;${index}m${text}${RESET_FOREGROUND}`;
-}
-
 /** Tools whose consecutive calls may soft-group, mirroring the parent minimal mode. */
 const GROUPED_TOOL_NAMES = ["read", "find", "grep", "ls", "edit"];
 const TITLE_SEPARATOR = " · ";
-
-/**
- * Display-only provider-qualified model label. Dashes before a non-digit in the
- * model ID become spaces, so `openai-codex/gpt-5.6-luna` reads as
- * `openai-codex/gpt-5.6 luna`. Thinking effort is appended. Stored identity is untouched.
- */
-export function formatReadableModel(model: string, thinking?: string): string {
-	const separator = model.indexOf("/");
-	const provider = separator >= 0 ? model.slice(0, separator).trim() : "";
-	const id = separator >= 0 ? model.slice(separator + 1) : model;
-	const readableId = id.replace(/-([^\d])/g, " $1").trim();
-	const base =
-		provider && readableId
-			? `${provider}/${readableId}`
-			: provider || readableId || model || "unknown model";
-	return thinking ? `${base} ${thinking}` : base;
-}
-
-/**
- * Compact truthful context label from the F1 RPC snapshot. Cumulative billed
- * traffic is never used as the numerator.
- */
-export function formatContextLabel(context?: ContextUsageSnapshot): string {
-	if (!context) return "context unavailable";
-	const { tokens, contextWindow } = context;
-	if (typeof contextWindow !== "number" || !Number.isFinite(contextWindow) || contextWindow <= 0) {
-		return "context unavailable";
-	}
-	const total = Math.round(contextWindow / 1000);
-	if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens < 0) {
-		return `unknown/${total}k`;
-	}
-	return `${Math.round(tokens / 1000)}k/${total}k`;
-}
-
-/** One candidate segment of the responsive thread title. */
-export interface TitleSegment {
-	text: string;
-	/** Kept on the title line even when the full sequence does not fit. */
-	fixed?: boolean;
-	/** Readable model: preserved at narrow widths alongside position and icon. */
-	essential?: boolean;
-}
-
-/**
- * Responsive title composition. When the full semantic sequence fits it is
- * used verbatim; otherwise lower-priority context and mode move to secondary
- * metadata and only the status-prefixed position and readable model remain.
- */
-export function selectTitleSegments(
-	width: number,
-	segments: readonly TitleSegment[],
-): { selected: readonly string[]; dropped: readonly TitleSegment[] } {
-	const joined = (candidates: readonly TitleSegment[]): string =>
-		candidates.map((segment) => segment.text).join(TITLE_SEPARATOR);
-	const full = segments.filter((segment) => segment.text.length > 0);
-	if (visibleWidth(joined(full)) <= Math.max(0, width)) {
-		return { selected: full.map((segment) => segment.text), dropped: [] };
-	}
-	const essentials = full.filter((segment) => segment.fixed || segment.essential);
-	if (visibleWidth(joined(essentials)) <= Math.max(0, width)) {
-		return {
-			selected: essentials.map((segment) => segment.text),
-			dropped: full.filter((segment) => !segment.fixed && !segment.essential),
-		};
-	}
-	const fixed = full.filter((segment) => segment.fixed);
-	const model = full.find((segment) => segment.essential && !segment.fixed);
-	const target = Math.max(0, Math.floor(width));
-	const fixedWidth = visibleWidth(joined(fixed));
-	const separatorWidth = visibleWidth(TITLE_SEPARATOR);
-	const separators = Math.max(0, fixed.length + (model ? 1 : 0) - 1);
-	const modelRoom = model ? Math.max(0, target - fixedWidth - separators * separatorWidth) : 0;
-	// Last resort: a truncated readable model still names the agent whenever
-	// there is room for at least one character plus the ellipsis, kept between
-	// position and icon in original semantic order. Otherwise only position and
-	// icon survive and the model moves to the wrapped secondary metadata.
-	if (model && modelRoom >= 2) {
-		const truncated = truncateToWidth(model.text, modelRoom, "…");
-		const selected: TitleSegment[] = [];
-		for (const segment of full) {
-			if (segment.fixed) selected.push(segment);
-			else if (segment === model) selected.push({ ...segment, text: truncated });
-		}
-		return {
-			selected: selected.map((segment) => segment.text),
-			dropped: full.filter((segment) => !segment.fixed && segment !== model),
-		};
-	}
-	return {
-		selected: fixed.map((segment) => segment.text),
-		dropped: full.filter((segment) => !segment.fixed),
-	};
-}
 
 /** Ordered content identity of one message, so in-place live growth reseeds topology. */
 function messageContentIdentity(content: unknown): string {
@@ -252,7 +149,9 @@ function finiteUsageValue(value: number): number {
 		: 0;
 }
 
-function formatCompactTokenCount(tokens: number): string {
+function formatCompactTokenCount(tokens: number, precision: "auto" | "whole" = "auto"): string {
+	const round = (scaled: number) =>
+		precision === "auto" && scaled < 10 ? Math.round(scaled * 10) / 10 : Math.round(scaled);
 	const units = [
 		{ value: 1_000_000_000_000, suffix: "t" },
 		{ value: 1_000_000_000, suffix: "b" },
@@ -261,13 +160,10 @@ function formatCompactTokenCount(tokens: number): string {
 	] as const;
 	for (const [index, unit] of units.entries()) {
 		if (tokens < unit.value) continue;
-		const scaled = tokens / unit.value;
-		const rounded = scaled < 10 ? Math.round(scaled * 10) / 10 : Math.round(scaled);
+		const rounded = round(tokens / unit.value);
 		if (rounded >= 1000 && index > 0) {
 			const higher = units[index - 1]!;
-			const promoted = tokens / higher.value;
-			const promotedRounded = promoted < 10 ? Math.round(promoted * 10) / 10 : Math.round(promoted);
-			return `${promotedRounded}${higher.suffix}`;
+			return `${round(tokens / higher.value)}${higher.suffix}`;
 		}
 		return `${rounded}${unit.suffix}`;
 	}
@@ -300,184 +196,6 @@ export function formatUsage(usage: UsageStats): string {
 export function formatCompactUsage(usage: UsageStats): string {
 	const parts = formatCompactUsageParts(usage);
 	return [parts.turns, parts.tokens, parts.cost].join(TITLE_SEPARATOR);
-}
-
-export interface CompactWorktreeUsageRow {
-	text: string;
-	/** The displayed branch, or undefined when the branch had to be omitted. */
-	branch?: string;
-	truncatedBranch: boolean;
-}
-
-function truncatePlainWithEllipsis(text: string, width: number): string {
-	const target = Number.isFinite(width) ? Math.max(0, Math.floor(width)) : 0;
-	if (visibleWidth(text) <= target) return text;
-	const ellipsisWidth = visibleWidth("…");
-	if (target <= ellipsisWidth) return target > 0 ? "…" : "";
-	const contentWidth = target - ellipsisWidth;
-	let visible = "";
-	for (const character of text) {
-		const candidate = visible + character;
-		if (visibleWidth(candidate) > contentWidth) break;
-		visible = candidate;
-	}
-	return `${visible}…`;
-}
-
-/**
- * Select one bounded worktree metadata row. The usage suffix is reserved before
- * truncating a branch so a full branch wins whenever the complete row fits.
- */
-export function selectWorktreeUsageRow(
-	width: number,
-	branch: string | undefined,
-	usage: UsageStats,
-): CompactWorktreeUsageRow {
-	const target = Number.isFinite(width) ? Math.max(0, Math.floor(width)) : 0;
-	const usableBranch = typeof branch === "string" && branch.length > 0 ? branch : undefined;
-	const usageText = formatCompactUsage(usage);
-	const suffix = `${TITLE_SEPARATOR}${usageText}`;
-	const iconRow = `${WORKTREE_METADATA_ICON}${suffix}`;
-	const fullRow = usableBranch ? `${WORKTREE_METADATA_ICON} ${usableBranch}${suffix}` : iconRow;
-	if (visibleWidth(fullRow) <= target) {
-		return { text: fullRow, branch: usableBranch, truncatedBranch: false };
-	}
-
-	if (usableBranch) {
-		const branchWidth = target - visibleWidth(`${WORKTREE_METADATA_ICON} `) - visibleWidth(suffix);
-		if (branchWidth > 0) {
-			const displayedBranch = truncatePlainWithEllipsis(usableBranch, branchWidth);
-			const row = `${WORKTREE_METADATA_ICON} ${displayedBranch}${suffix}`;
-			if (visibleWidth(row) <= target) {
-				return {
-					text: row,
-					branch: displayedBranch,
-					truncatedBranch: displayedBranch !== usableBranch,
-				};
-			}
-		}
-	}
-
-	if (visibleWidth(iconRow) <= target) {
-		return { text: iconRow, truncatedBranch: Boolean(usableBranch) };
-	}
-	return {
-		text: truncateToWidth(usageText, target, ""),
-		truncatedBranch: Boolean(usableBranch),
-	};
-}
-
-function formatColoredUsage(usage: UsageStats): string {
-	const parts = formatCompactUsageParts(usage);
-	const separator = pastel(HEADER_PASTELS.separator, TITLE_SEPARATOR);
-	return [
-		pastel(HEADER_PASTELS.usageTurns, parts.turns),
-		pastel(HEADER_PASTELS.usageTokens, parts.tokens),
-		pastel(HEADER_PASTELS.usageCost, parts.cost),
-	].join(separator);
-}
-
-function renderSelectedWorktreeUsage(
-	selection: CompactWorktreeUsageRow,
-	usage: UsageStats,
-	width: number,
-): string {
-	const target = Number.isFinite(width) ? Math.max(0, Math.floor(width)) : 0;
-	if (target === 0 || !selection.text) return "";
-	const coloredUsage = formatColoredUsage(usage);
-	const separator = pastel(HEADER_PASTELS.separator, TITLE_SEPARATOR);
-	const candidate = selection.branch
-		? `${pastel(HEADER_PASTELS.worktree, `${WORKTREE_METADATA_ICON} ${selection.branch}`)}${separator}${coloredUsage}`
-		: selection.text.startsWith(WORKTREE_METADATA_ICON)
-			? `${pastel(HEADER_PASTELS.worktree, WORKTREE_METADATA_ICON)}${separator}${coloredUsage}`
-			: coloredUsage;
-	return truncateToWidth(candidate, target, "");
-}
-
-type ThreadFooterHint = string | { key: string; label: string };
-
-interface ThreadFooterState {
-	width: number;
-	scrollable: boolean;
-	selectedRunning: boolean;
-	anyRunning: boolean;
-}
-
-interface ThreadFooterChoice {
-	id: string;
-	readable: Array<{ key: string; label: string }>;
-	compact: string;
-}
-
-function plainHintText(hints: readonly ThreadFooterHint[]): string {
-	return hints
-		.map((hint) => (typeof hint === "string" ? hint : `${hint.key} ${hint.label}`))
-		.join("  ");
-}
-
-function compactHintText(choices: readonly ThreadFooterChoice[], separator = " · "): string {
-	return choices.map((choice) => choice.compact).join(separator);
-}
-
-/** Select normal-mode hints that render as one bounded footer row. */
-export function selectThreadFooterHints(state: ThreadFooterState): ThreadFooterHint[] {
-	const width = Number.isFinite(state.width) ? Math.max(0, Math.floor(state.width)) : 0;
-	const choices: ThreadFooterChoice[] = [
-		{ id: "parent", readable: [{ key: "↑/Esc", label: "parent" }], compact: "Esc" },
-		{ id: "agent", readable: [{ key: "←/→", label: "agent" }], compact: "←→" },
-		{ id: "history", readable: [{ key: "Shift+←/→", label: "history" }], compact: "⇧←→" },
-		...(state.scrollable
-			? [{ id: "scroll", readable: [{ key: "PgUp/PgDn", label: "scroll" }], compact: "Pg/Dn" }]
-			: []),
-		{ id: "details", readable: [{ key: "Ctrl+O", label: "details" }], compact: "^O" },
-		...(state.selectedRunning || state.anyRunning
-			? [
-					{
-						id: "kill",
-						readable:
-							state.selectedRunning && state.anyRunning
-								? [
-										{ key: "k", label: "kill" },
-										{ key: "Shift+K", label: "kill all" },
-									]
-								: [
-										{
-											key: state.selectedRunning ? "k" : "Shift+K",
-											label: state.selectedRunning ? "kill" : "kill all",
-										},
-									],
-						compact:
-							state.selectedRunning && state.anyRunning ? "k/K" : state.selectedRunning ? "k" : "K",
-					},
-				]
-			: []),
-	];
-	const readable = choices.flatMap((choice) => choice.readable);
-	if (visibleWidth(plainHintText(readable)) <= width) return readable;
-
-	let compact = [...choices];
-	for (const removable of ["details", "scroll", "kill"]) {
-		if (visibleWidth(compactHintText(compact)) <= width) return [compactHintText(compact)];
-		compact = compact.filter((choice) => choice.id !== removable);
-	}
-	if (visibleWidth(compactHintText(compact)) <= width) return [compactHintText(compact)];
-
-	const spaced = compactHintText(compact, " ");
-	if (visibleWidth(spaced) <= width) return [spaced];
-
-	const tinyEssentials = compact.map((choice) =>
-		choice.id === "parent"
-			? { ...choice, compact: "↑" }
-			: choice.id === "history"
-				? { ...choice, compact: "⇧" }
-				: choice,
-	);
-	const tinySpaced = compactHintText(tinyEssentials, " ");
-	if (visibleWidth(tinySpaced) <= width) return [tinySpaced];
-
-	while (tinyEssentials.length && visibleWidth(compactHintText(tinyEssentials, " ")) > width)
-		tinyEssentials.pop();
-	return tinyEssentials.length ? [compactHintText(tinyEssentials, " ")] : [];
 }
 
 const MAX_ACTIVE_ROWS = 5;
@@ -557,8 +275,15 @@ export class ActiveSubagents implements Component {
 					: `${Math.floor(elapsed / 60)}m ${String(elapsed % 60).padStart(2, "0")}s`;
 			const overflow = i === MAX_ACTIVE_ROWS - 1 && hidden > 0 ? `+${hidden}` : "";
 			const status = running ? "" : task.status;
-			const metadata = [overflow, status, duration].filter(Boolean).join("  ·  ");
-			const suffix = width >= visibleWidth(metadata) + 18 ? `  ${metadata}  ` : "";
+			const usage = task.child?.usage ?? task.usage;
+			const input = formatCompactTokenCount(finiteUsageValue(usage.input), "whole");
+			const output = formatCompactTokenCount(finiteUsageValue(usage.output), "whole");
+			const tokens = task.status === "queued" ? "" : `ꜛ${input} ꜜ${output}`;
+			// Preserve the title and elapsed time before adding the pair of token counts.
+			const metadata = [tokens, ""]
+				.map((counts) => [overflow, status, counts, duration].filter(Boolean).join("  ·  "))
+				.find((text, index) => visibleWidth(text) + (index === 0 ? 24 : 18) <= width);
+			const suffix = metadata ? `  ${metadata}  ` : "";
 			const available = Math.max(0, width - visibleWidth(prefix) - visibleWidth(suffix));
 			const label = taskLabel(task.task.trim().split(/\r?\n/, 1)[0]);
 			const title = fillLine(label, available);
@@ -923,10 +648,23 @@ export interface ThreadState {
 	error?: string;
 }
 
-interface ThreadInteraction {
+export interface ThreadInteraction {
 	states: Map<string, ThreadState>;
 	sessionState(id: string): string | undefined;
 	send(item: SubagentThreadItem, text: string): Promise<void>;
+	killTask?(runId: string, taskId: string): void;
+	killAll?(): void;
+	keybindings?: KeybindingsManager;
+	hideThinking?: boolean;
+	showImages?: boolean;
+	imageWidthCells?: number;
+	outputPad?: number;
+	editorPadding?: number;
+	toolsExpanded?: boolean;
+	activity?(item: SubagentThreadItem): ChildActivity | undefined;
+	git?(result: SubagentResultView, requestRender: () => void): GitContext | undefined;
+	modelName?(model: string): string | undefined;
+	quota?(provider?: string, account?: string): CodexQuota | undefined;
 }
 
 /** Full-screen child conversation. */
@@ -935,34 +673,38 @@ export class SubagentThreadView implements Component {
 	focused = false;
 	private controls = false;
 	private selectedThread?: string;
-	private transcript = new ScrollViewportController();
-	/** Render-only parent-parity presentation for the selected thread. */
 	private readonly presentation = createMinimalToolPresentations();
-	/** Sequence identity the presentation topology was last seeded from. */
 	private seededSequenceKey = "";
-	private followTail = true;
-	private expanded = false;
+	private expanded: boolean;
+	private details = false;
 	private killArmed?: "task" | "all";
 	private selectedGroupKey?: string;
 	private readonly selectedByGroup = new Map<string, number>();
 	private spinnerFrame = 0;
-	private unsubscribeAnimation: () => void;
-	private unsubscribe: () => void;
+	private visibleRunning = false;
+	private readonly unsubscribeAnimation: () => void;
+	private readonly unsubscribe: () => void;
+	private cachedTranscript?: {
+		key: string;
+		width: number;
+		expanded: boolean;
+		showImages: boolean;
+		fallback: string | undefined;
+		messages: Message[];
+		lines: string[];
+	};
 
 	constructor(
-		private tui: TUI,
-		private theme: Theme,
-		private getRuns: () => SubagentDetails[],
+		private readonly tui: TUI,
+		private readonly theme: Theme,
+		private readonly getRuns: () => SubagentDetails[],
 		subscribe: (listener: () => void) => () => void,
-		private done: () => void,
+		private readonly done: () => void,
+		private readonly interaction: ThreadInteraction,
 		initialTaskId?: string,
-		private onSelect?: (taskId: string, groupKey: string) => void,
 		initialGroupKey?: string,
-		private onGroupSelect?: (groupKey: string) => void,
-		private killTask: (runId: string, taskId: string) => void = () => {},
-		private killAll: () => void = () => {},
-		private interaction?: ThreadInteraction,
 	) {
+		this.expanded = interaction.toolsExpanded ?? false;
 		const groups = this.groups();
 		const initialGroup =
 			groups.find((group) => group.key === initialGroupKey) ??
@@ -977,8 +719,8 @@ export class SubagentThreadView implements Component {
 		}
 		this.unsubscribe = subscribe(() => this.tui.requestRender());
 		this.unsubscribeAnimation = subscribeProcessAnimation(() => {
-			if (!this.groups().some((group) => group.items.some((item) => !item.result.done))) return;
-			this.spinnerFrame = (this.spinnerFrame + 1) % WORKING_FRAMES.length;
+			if (!this.visibleRunning) return;
+			this.spinnerFrame++;
 			this.tui.requestRender();
 		}, WORKING_FRAME_INTERVAL_MS);
 	}
@@ -1010,42 +752,45 @@ export class SubagentThreadView implements Component {
 		return { group, index };
 	}
 
-	private conversation(item: SubagentThreadItem): ThreadState | undefined {
-		if (!this.interaction) return;
+	private conversation(item: SubagentThreadItem): ThreadState {
 		const key = threadKey(item);
-		let state = this.interaction.states.get(key);
-		if (!state) {
-			const scroll = new ScrollViewportController();
-			scroll.end(true);
-			const theme = this.theme;
-			const editor = new Editor(this.tui, {
-				borderColor: (text) => theme.fg("border", text),
+		const existing = this.interaction.states.get(key);
+		if (existing) return existing;
+		const scroll = new ScrollViewportController();
+		scroll.end(true);
+		const editor = new Editor(
+			this.tui,
+			{
+				borderColor: (text) => this.theme.fg("border", text),
 				selectList: getSelectListTheme(),
-			});
-			editor.disableSubmit = true;
-			state = { editor, scroll };
-			this.interaction.states.set(key, state);
-		}
-		this.transcript = state.scroll;
-		this.followTail = state.scroll.followEnd;
+			},
+			{ paddingX: this.interaction.editorPadding ?? 0 },
+		);
+		editor.disableSubmit = true;
+		// The first user message is the assignment, not an interactive submission.
+		const users = (item.result.messages ?? []).filter((message) => message.role === "user");
+		for (const message of users.slice(1)) editor.addToHistory(messageText(message));
+		const state = { editor, scroll };
+		this.interaction.states.set(key, state);
 		return state;
 	}
 
 	private disabledReason({ result }: SubagentThreadItem): string | undefined {
 		if (!result.done) return result.status === "running" ? undefined : `Agent ${result.status}`;
 		if (!result.sessionId || result.mode !== "persistent") return "One-shot agent finished";
-		const status = this.interaction?.sessionState(result.sessionId);
+		const status = this.interaction.sessionState(result.sessionId);
 		return status === "idle" ? undefined : `Session ${status ?? "unavailable"}`;
 	}
 
 	private async submit(item: SubagentThreadItem, state: ThreadState): Promise<void> {
 		const text = state.editor.getExpandedText();
-		if (!this.interaction || !text.trim() || state.pending || this.disabledReason(item)) return;
+		if (!text.trim() || state.pending || this.disabledReason(item)) return;
 		state.pending = true;
 		state.error = undefined;
 		this.tui.requestRender();
 		try {
 			await this.interaction.send(item, text);
+			state.editor.addToHistory(text);
 			state.editor.setText("");
 			state.scroll.end(true);
 		} catch (error) {
@@ -1056,8 +801,7 @@ export class SubagentThreadView implements Component {
 		}
 	}
 
-	private sequenceIdentity(item: SubagentThreadItem): string {
-		const messages = visibleThreadMessages(item.result.messages ?? []);
+	private sequenceIdentity(item: SubagentThreadItem, messages: readonly Message[]): string {
 		const last = messages.at(-1);
 		let lastIdentity = "none";
 		if (last && typeof last === "object") {
@@ -1075,9 +819,27 @@ export class SubagentThreadView implements Component {
 		return `${item.runId}:${item.result.taskId}:${messages.length}:${lastIdentity}`;
 	}
 
-	private contentLines(item: SubagentThreadItem, width: number): string[] {
-		const messages = visibleThreadMessages(item.result.messages ?? []);
-		const sequenceKey = this.sequenceIdentity(item);
+	private contentLines(item: SubagentThreadItem, messages: Message[], width: number): string[] {
+		const sequenceKey = this.sequenceIdentity(item, messages);
+		const fallback = messages.length ? undefined : item.result.output;
+		// Kitty placements are deletable by Pi when an overlay scrolls or closes. iTerm2
+		// images cannot be reliably cleared from a pinned overlay; keep its text fallback.
+		const showImages =
+			this.interaction.showImages !== false && getCapabilities().images === "kitty";
+		const cached = this.cachedTranscript;
+		if (
+			cached?.key === sequenceKey &&
+			cached.width === width &&
+			cached.showImages === showImages &&
+			cached.fallback === fallback &&
+			cached.expanded === this.expanded &&
+			messages.length === cached.messages.length &&
+			messages.every((message, i) => message === cached.messages[i])
+		)
+			return cached.lines;
+		this.cachedTranscript = undefined;
+		const pad = this.interaction.outputPad ?? CHAT_PADDING;
+		const markdownTheme = getMarkdownTheme();
 		if (this.seededSequenceKey !== sequenceKey) {
 			this.seededSequenceKey = sequenceKey;
 			this.presentation.tracker.reset();
@@ -1088,15 +850,23 @@ export class SubagentThreadView implements Component {
 		}
 		const components: Component[] = [];
 		const pendingTools = new Map<string, ToolExecutionComponent>();
+		if (messages[0]?.role !== "user")
+			components.push(new UserMessageComponent(item.result.task, markdownTheme, pad));
 
 		for (const message of messages) {
 			if (message.role === "user") {
-				components.push(new UserMessageComponent(messageText(message), getMarkdownTheme(), 1));
+				components.push(new UserMessageComponent(messageText(message), markdownTheme, pad));
 				continue;
 			}
 			if (message.role === "assistant") {
 				components.push(
-					new AssistantMessageComponent(message, false, getMarkdownTheme(), "Thinking...", 1),
+					new AssistantMessageComponent(
+						message,
+						this.interaction.hideThinking ?? false,
+						markdownTheme,
+						"Thinking...",
+						pad,
+					),
 				);
 				for (const part of message.content) {
 					if (part.type !== "toolCall" || part.name === "announce_step") continue;
@@ -1104,7 +874,7 @@ export class SubagentThreadView implements Component {
 						part.name,
 						part.id,
 						part.arguments,
-						{ showImages: false },
+						{ showImages, imageWidthCells: this.interaction.imageWidthCells, outputPad: pad },
 						renderOnlyToolDefinition(part.name, this.presentation.presentations),
 						this.tui,
 						item.result.cwd,
@@ -1118,30 +888,38 @@ export class SubagentThreadView implements Component {
 			if (message.role !== "toolResult") continue;
 			const tool = pendingTools.get(message.toolCallId);
 			if (tool) {
-				tool.updateResult(message);
+				const content = showImages
+					? message.content.filter(
+							(part) => part.type !== "image" || /^[a-z0-9+/]+={0,2}$/i.test(part.data),
+						)
+					: message.content;
+				tool.updateResult({ ...message, content });
 				pendingTools.delete(message.toolCallId);
 			}
 		}
 
-		if (messages.length === 0) {
-			components.push(new UserMessageComponent(item.result.task, getMarkdownTheme(), 1));
-			if (item.result.output)
-				components.push(new Markdown(item.result.output, 1, 0, getMarkdownTheme()));
+		if (fallback) components.push(new Markdown(fallback, pad, 0, markdownTheme));
+		const lines = components.flatMap((component) => component.render(width));
+		if (!pendingTools.size) {
+			// Quiet animation and scrolling reuse the transcript, including Pi's Kitty IDs.
+			// Pending tools render each frame for shimmer. Live RPC updates replace the message.
+			// Notifications and errors stay independent of transcript changes.
+			this.cachedTranscript = {
+				key: sequenceKey,
+				width,
+				expanded: this.expanded,
+				showImages,
+				fallback,
+				messages,
+				lines: [...lines],
+			};
 		}
+		return lines;
+	}
 
+	private notificationLines(item: SubagentThreadItem, width: number): string[] {
+		const lines: string[] = [];
 		const uiState = item.result.uiState;
-		const aboveWidgets = Object.values(uiState?.widgets ?? {})
-			.filter((widget) => widget.placement === "aboveEditor")
-			.flatMap((widget) => widget.lines);
-		const belowWidgets = Object.values(uiState?.widgets ?? {})
-			.filter((widget) => widget.placement === "belowEditor")
-			.flatMap((widget) => widget.lines);
-		const lines = [
-			...(aboveWidgets.length
-				? [...new Text(aboveWidgets.join("\n"), 1, 0).render(width), ""]
-				: []),
-			...components.flatMap((component) => component.render(width)),
-		];
 		for (const notification of uiState?.notifications ?? []) {
 			const color =
 				notification.type === "error"
@@ -1151,65 +929,38 @@ export class SubagentThreadView implements Component {
 						: "muted";
 			lines.push("", ...new Text(this.theme.fg(color, notification.message), 1, 0).render(width));
 		}
-		const statuses = Object.entries(uiState?.statuses ?? {}).filter(
-			([key]) => key !== "working" && key !== TOKEN_SPEED_STATUS_KEY && key !== "mcp",
-		);
-		if (statuses.length) {
-			lines.push(
-				"",
-				...new Text(statuses.map(([key, value]) => `${key}: ${value}`).join("\n"), 1, 0).render(
-					width,
-				),
-			);
-		}
-		if (belowWidgets.length)
-			lines.push("", ...new Text(belowWidgets.join("\n"), 1, 0).render(width));
 		if (item.result.error)
 			lines.push("", ...new Text(this.theme.fg("error", item.result.error), 1, 0).render(width));
-		if (!item.result.done) {
-			const frame = WORKING_FRAMES[this.spinnerFrame] ?? WORKING_FRAMES[0];
-			const fallback =
-				item.result.status === "queued"
-					? "Queued..."
-					: item.result.status === "stopping"
-						? "Stopping and cleaning up..."
-						: "Working...";
-			const working = uiState?.statuses.working ?? fallback;
-			lines.push("", ` ${this.theme.fg("warning", frame)} ${working}`);
-		}
 		return lines;
 	}
 
-	private footerHints(
-		width: number,
-		scrollable: boolean,
-		selectedRunning: boolean,
-		anyRunning: boolean,
-	): ThreadFooterHint[] {
+	private controlsText(item: SubagentThreadItem, anyRunning: boolean, width: number): string[] {
 		if (this.killArmed === "all")
-			return [
-				{ key: "Shift+K", label: "again to KILL ALL agents" },
-				{ key: "Esc", label: "cancel" },
-			];
+			return [width < 34 ? "KILL all? K" : "Shift+K again to KILL ALL agents", "Esc cancel"];
 		if (this.killArmed === "task")
-			return [
-				{ key: "k", label: "again to KILL this agent" },
-				{ key: "Esc", label: "cancel" },
-			];
-		return selectThreadFooterHints({
-			width: getContentWidth(width),
-			scrollable,
-			selectedRunning,
-			anyRunning,
-		});
+			return [width < 28 ? "KILL child? k" : "k again to KILL this agent", "Esc cancel"];
+		if (!this.controls) return [];
+		return [
+			"Tab editor",
+			"Esc parent",
+			"←/→ switch",
+			"↑/↓ recall in editor",
+			"PgUp/PgDn scroll",
+			"Ctrl+O details",
+			...(!this.disabledReason(item)
+				? [item.result.done ? "Enter resume in editor" : "Enter steer in editor"]
+				: []),
+			...(!item.result.done && this.interaction.killTask ? ["k kill"] : []),
+			...(anyRunning && this.interaction.killAll ? ["Shift+K kill all"] : []),
+		];
 	}
 
 	render(width: number): string[] {
 		const groups = this.groups();
 		const current = this.currentGroup(groups);
-		const contentWidth = getContentWidth(width);
 		const height = Math.max(1, this.tui.terminal.rows);
 		if (!current) {
+			this.visibleRunning = false;
 			return renderFullscreenScreen({
 				width,
 				height,
@@ -1220,262 +971,231 @@ export class SubagentThreadView implements Component {
 				theme: this.theme,
 			});
 		}
-		const { group } = current;
-		const item = group.items[this.selection.selected];
-		const statusIcon = !item.result.done
-			? (THREAD_STATUS_FRAMES[this.spinnerFrame % THREAD_STATUS_FRAMES.length] ??
-				THREAD_STATUS_FRAMES[0])
-			: item.result.error
-				? "✗"
-				: "✓";
-		const statusColor = !item.result.done ? "accent" : item.result.error ? "error" : "success";
-		const siblings = this.interaction
-			? groups.flatMap((candidate) => candidate.items)
-			: group.items;
-		const position = `Subagent ${siblings.indexOf(item) + 1}/${siblings.length}`;
-		const statusPosition = `${this.theme.fg(statusColor, this.theme.bold(statusIcon))} ${this.theme.fg(
-			"accent",
-			this.theme.bold(position),
-		)}`;
-		const modelLabel = formatReadableModel(item.result.model, item.result.thinking);
-		const contextLabel = formatContextLabel(item.result.contextUsage);
-		const mode = item.result.mode ?? "ephemeral";
-		const titleSegments = selectTitleSegments(contentWidth, [
-			{ text: statusPosition, fixed: true },
-			{ text: pastel(HEADER_PASTELS.model, this.theme.bold(modelLabel)), essential: true },
-			{ text: pastel(HEADER_PASTELS.context, this.theme.bold(contextLabel)) },
-			{ text: pastel(HEADER_PASTELS.mode, this.theme.bold(mode)) },
-		]);
-		const tokenSpeed = item.result.uiState?.statuses[TOKEN_SPEED_STATUS_KEY];
-		const metadataWidth = Math.max(0, Math.floor(contentWidth));
-		const usageRow =
-			item.result.workspace === "worktree" && item.result.worktree?.branch
-				? renderSelectedWorktreeUsage(
-						selectWorktreeUsageRow(metadataWidth, item.result.worktree.branch, item.result.usage),
-						item.result.usage,
-						metadataWidth,
-					)
-				: metadataWidth > 0
-					? truncateToWidth(formatColoredUsage(item.result.usage), metadataWidth, "")
-					: "";
-		const usageAndSpeed = [usageRow, tokenSpeed]
-			.filter((value): value is string => Boolean(value))
-			.join(TITLE_SEPARATOR);
-		const metadataLines = [
-			...(usageAndSpeed ? wrapTextWithAnsi(usageAndSpeed, Math.max(1, metadataWidth)) : []),
-			...(titleSegments.dropped.length
-				? wrapTextWithAnsi(
-						titleSegments.dropped.map((segment) => segment.text).join(TITLE_SEPARATOR),
-						Math.max(1, metadataWidth),
-					)
-				: []),
-		];
-		const wrappedTask = new Text(item.result.task, 0, 0).render(contentWidth);
-		const taskTitle = this.expanded ? [...wrappedTask] : wrappedTask.slice(0, 2);
-		if (!this.expanded && wrappedTask.length > 2 && taskTitle[1] !== undefined) {
-			taskTitle[1] = truncateToWidth(taskTitle[1], Math.max(1, contentWidth - 1), "") + "…";
-		}
-		const headerTitle = titleSegments.selected.join(
-			pastel(HEADER_PASTELS.separator, TITLE_SEPARATOR),
-		);
-		// Keep the input and footer reachable even with long expanded prompts or a short terminal.
-		const headerLines = [...metadataLines, "", ...taskTitle].slice(0, Math.max(0, height - 10));
+		const item = current.group.items[this.selection.selected];
+		const { result } = item;
 		const state = this.conversation(item);
+		const siblings = groups.flatMap((group) => group.items);
+		const activity = this.interaction.activity?.(item);
+		this.visibleRunning = !result.done;
+		const position = `Subagent ${siblings.indexOf(item) + 1}/${siblings.length}`;
+		const title = `${position} · ${oneLine(result.task.split(/\r?\n/, 1)[0] ?? "") || "Untitled task"}`;
+		const knownPercent = result.contextUsage?.percent;
 		const disabled = this.disabledReason(item);
-		const editing = state && !this.controls;
-		if (state)
-			state.editor.focused = Boolean(editing && this.focused && !disabled && !state.pending);
-		const editorLines =
-			editing && (!disabled || state.editor.getText()) && contentWidth > 2
-				? state.editor.render(contentWidth).slice(1)
-				: [];
-		if (state?.error) editorLines.push(this.theme.fg("error", state.error.replace(/\s+/g, " ")));
-		const renderedHeader = renderHeader({
-			width,
-			title: headerTitle,
-			lines: headerLines,
-			theme: this.theme,
-		});
-		const selectedRunning = !item.result.done;
-		const anyRunning = groups.some((candidate) =>
-			candidate.items.some((candidateItem) => !candidateItem.result.done),
+		const feedback =
+			this.controls || this.details || Boolean(state.error || state.pending || disabled);
+		state.editor.focused = this.focused && !this.controls && !disabled && !state.pending;
+		const editor = renderChildEditor(
+			state.editor,
+			Math.max(1, width),
+			height >= 6 ? height - 3 : Math.max(1, height - Number(feedback)),
+			title,
+			result.contextUsage?.tokens != null &&
+				result.contextUsage.contextWindow > 0 &&
+				typeof knownPercent === "number" &&
+				Number.isFinite(knownPercent)
+				? knownPercent
+				: undefined,
 		);
-		const content = this.contentLines(item, width);
-		// Calculate scrollability from a no-scroll footer first. Normal hint
-		// selection is guaranteed to stay on one row, so this fixed ordering
-		// cannot oscillate when adding PgUp/PgDn changes the hint text.
-		const hints = (scrollable: boolean) => {
-			if (!state || this.killArmed)
-				return this.footerHints(width, scrollable, selectedRunning, anyRunning);
-			const action = state.pending
-				? "Sending…"
-				: (disabled ?? (item.result.done ? "Enter resume" : "Enter steer"));
-			const hint = editing
-				? `Esc parent · ${action} · Tab controls · ←→ switch on empty${scrollable ? " · PgUp/PgDn scroll" : ""}`
-				: `Esc parent · Tab editor · ←→ agent · Ctrl+O details${anyRunning ? " · k/K stop" : ""}`;
-			return [truncateToWidth(hint, contentWidth, "…")];
+		const room = height - editor.length;
+		const innerWidth = Math.max(1, getContentWidth(width));
+		const inset = (lines: readonly string[]) => lines.map((line) => insetLine(line, width));
+		const messages = visibleThreadMessages(result.messages ?? []);
+		const git =
+			this.interaction.git?.(result, () => this.tui.requestRender()) ??
+			(result.worktree ? { branch: result.worktree.branch, isLinkedWorktree: true } : undefined);
+		const status = childStatus(result, messages, innerWidth, {
+			git,
+			activity,
+			modelName: this.interaction.modelName?.(result.model),
+			quota: this.interaction.quota?.(
+				activity?.model?.provider ?? result.model.split("/")[0],
+				activity?.account,
+			),
+		});
+		const controls = this.controlsText(
+			item,
+			siblings.some(({ result }) => !result.done),
+			innerWidth,
+		);
+		const details = this.details
+			? [`${result.mode ?? "ephemeral"} · ${formatCompactUsage(result.usage)}`]
+			: [];
+		const notice = state.error
+			? [this.theme.fg("error", oneLine(state.error))]
+			: state.pending
+				? [this.theme.fg("muted", "Sending…")]
+				: disabled
+					? [this.theme.fg(result.error ? "error" : "muted", disabled)]
+					: [];
+		// Optional widgets and extra status lines yield before the editor. A very
+		// short terminal can trade its last transcript row for feedback or controls.
+		let remaining = Math.max(0, room - Number(!feedback || room > 2));
+		const take = (lines: string[]) => {
+			const used = lines.slice(0, remaining);
+			remaining -= used.length;
+			return used;
 		};
-		const provisionalHints = hints(false);
-		const provisionalFooter = renderFooter({
-			width,
-			hints: provisionalHints,
-			lines: editorLines,
-			padding: 1,
-			theme: this.theme,
-		});
-		const provisionalBodyHeight = Math.max(
-			0,
-			height - renderedHeader.length - provisionalFooter.length,
+		const emergency = take(
+			wrapFooterSegments(this.killArmed ? [...controls, ...notice] : notice, innerWidth).filter(
+				Boolean,
+			),
 		);
-		const scrollable = content.length > provisionalBodyHeight;
-		const footerHints = hints(scrollable);
-		const renderedFooter = renderFooter({
-			width,
-			hints: footerHints,
-			lines: editorLines,
-			padding: 1,
-			theme: this.theme,
-		});
-		const bodyHeight = Math.max(0, height - renderedHeader.length - renderedFooter.length);
-		this.transcript.update(content.length, bodyHeight);
-		if (this.followTail) this.transcript.end(true);
-		const range = this.transcript.range;
-		const body = content.slice(range.start, range.end);
-		return renderFullscreenScreen({
-			width,
-			height,
-			title: headerTitle,
-			headerLines,
-			body,
-			bodyPaddingX: 0,
-			keyHints: footerHints,
-			footerLines: editorLines,
-			footerPadding: 1,
-			theme: this.theme,
-		});
+		const work = childActivityLines(
+			result,
+			innerWidth,
+			this.theme,
+			this.spinnerFrame,
+			item.startedAt,
+			activity,
+		);
+		const hints = wrapFooterSegments(
+			[...(!this.killArmed ? controls : []), ...details].map((line) =>
+				this.theme.fg("muted", line),
+			),
+			innerWidth,
+		).filter(Boolean);
+		const help = take(hints.slice(0, 1));
+		const working = take(work.slice(0, 1));
+		const footer = take(status.slice(0, 1));
+		help.push(...take(hints.slice(1)));
+		footer.push(...take(status.slice(1)));
+		const actions = take(work.slice(1));
+		const above = take(childWidgetLines(result, "aboveEditor", innerWidth));
+		const below = take(childWidgetLines(result, "belowEditor", innerWidth));
+		const spacing = take([""]);
+		const before = inset([...spacing, ...working, ...actions, ...above, ...emergency, ...help]);
+		const after = inset([...below, ...footer]);
+		const content = this.contentLines(item, messages, Math.max(1, width)).concat(
+			this.notificationLines(item, Math.max(1, width)),
+		);
+		const transcriptHeight = Math.max(0, room - before.length - after.length);
+		state.scroll.update(content.length, transcriptHeight);
+		const range = state.scroll.range;
+		const body = frameChildTranscript(content, range.start, range.end, width);
+		const padding = Array.from({ length: transcriptHeight - body.length }, () =>
+			fillLine("", width),
+		);
+		return [
+			...body,
+			...padding,
+			...before,
+			...editor.map((line) => fillLine(line, width)),
+			...after,
+		];
+	}
+
+	private scrollTranscript(scroll: ScrollViewportController, lines: number): void {
+		if (scroll.hasOverflow) scroll.scrollBy(lines);
+		if (lines > 0 && scroll.offset >= scroll.maxOffset) scroll.end(true);
+		this.tui.requestRender();
+	}
+
+	handleMouse(event: TuiMouseEvent): { handled: true } | undefined {
+		if (event.type !== "wheel" || !event.wheelDelta) return;
+		const current = this.currentGroup(this.groups());
+		if (current)
+			this.scrollTranscript(
+				this.conversation(current.group.items[this.selection.selected]).scroll,
+				event.wheelDelta,
+			);
+		// Like Pi's primary viewport, the child owns the wheel even over pinned chrome.
+		return { handled: true };
 	}
 
 	handleInput(data: string): void {
-		const groups = this.groups();
-		const current = this.currentGroup(groups);
-		if (matchesKey(data, "escape") && this.killArmed) {
-			this.killArmed = undefined;
-			this.tui.requestRender();
-			return;
-		}
-		if (matchesKey(data, "escape") || (!this.interaction && matchesKey(data, "up"))) {
-			this.done();
-			return;
-		}
-		if (!current) return;
-		const { group, index: groupIndex } = current;
-		const item = group.items[this.selection.selected];
-		const state = this.conversation(item);
-		if (state && matchesKey(data, "tab")) {
-			this.controls = !this.controls;
-			this.killArmed = undefined;
-			this.tui.requestRender();
-			return;
-		}
-		if (
-			state &&
-			(this.controls || !state.editor.getText()) &&
-			(matchesKey(data, "left") || matchesKey(data, "right"))
-		) {
-			const items = groups.flatMap((candidate) => candidate.items);
-			const index = items.indexOf(item);
-			const delta = matchesKey(data, "left") ? -1 : 1;
-			this.selectedThread = threadKey(items[(index + delta + items.length) % items.length]);
-			this.killArmed = undefined;
-			this.tui.requestRender();
-			return;
-		}
-		if (
-			state &&
-			!this.controls &&
-			!matchesKey(data, "pageUp") &&
-			!matchesKey(data, "pageDown") &&
-			!matchesKey(data, "ctrl+o")
-		) {
-			if (state.pending) return;
-			if (matchesKey(data, "enter")) void this.submit(item, state);
-			else if (!this.disabledReason(item)) state.editor.handleInput(data);
-			this.tui.requestRender();
-			return;
-		}
-		const killAllKey = matchesKey(data, "shift+k");
-		const killTaskKey = matchesKey(data, "k");
-		if (killTaskKey || killAllKey) {
-			const target = killAllKey ? "all" : "task";
-			const canKill =
-				target === "all"
-					? groups.some((candidate) =>
-							candidate.items.some((candidateItem) => !candidateItem.result.done),
-						)
-					: !item.result.done;
-			if (!canKill) {
+		if (isKeyRelease(data)) return;
+		if (matchesKey(data, "escape")) {
+			if (this.killArmed) {
 				this.killArmed = undefined;
 				this.tui.requestRender();
-				return;
-			}
-			if (this.killArmed !== target) {
-				this.killArmed = target;
-				this.tui.requestRender();
-				return;
-			}
-			if (target === "all") this.killAll();
-			else this.killTask(item.runId, item.result.taskId);
+			} else this.done();
+			return;
+		}
+		const groups = this.groups();
+		const current = this.currentGroup(groups);
+		if (!current) return;
+		const item = current.group.items[this.selection.selected];
+		const state = this.conversation(item);
+		const kb = this.interaction.keybindings;
+		const key = (
+			binding: Parameters<KeybindingsManager["matches"]>[1],
+			fallback?: Parameters<typeof matchesKey>[1],
+		) => kb?.matches?.(data, binding) ?? (fallback !== undefined && matchesKey(data, fallback));
+		if (matchesKey(data, "tab")) {
+			this.controls = !this.controls;
 			this.killArmed = undefined;
-			this.tui.requestRender();
-			return;
-		}
-		this.killArmed = undefined;
-		if (matchesKey(data, "ctrl+o")) {
-			this.expanded = !this.expanded;
-			this.tui.requestRender();
-			return;
-		}
-		if (matchesKey(data, "shift+left") || matchesKey(data, "shift+right")) {
-			this.selectedByGroup.set(group.key, this.selection.selected);
-			const delta = matchesKey(data, "shift+left") ? -1 : 1;
-			const nextGroup = groups[(groupIndex + delta + groups.length) % groups.length];
-			this.selectedGroupKey = nextGroup.key;
-			this.selectedThread = undefined;
-			this.selection.selected = this.selectedByGroup.get(nextGroup.key) ?? 0;
-			if (!state) this.transcript.home();
-			this.followTail = true;
-			this.onGroupSelect?.(nextGroup.key);
-			this.onSelect?.(nextGroup.items[this.selection.selected]?.result.taskId, nextGroup.key);
-		} else if (matchesKey(data, "left") || matchesKey(data, "right")) {
-			const delta = matchesKey(data, "left") ? -1 : 1;
-			this.selection.selected =
-				(this.selection.selected + delta + group.items.length) % group.items.length;
-			this.selectedByGroup.set(group.key, this.selection.selected);
-			if (!state) this.transcript.home();
-			this.followTail = true;
-			this.selectedThread = threadKey(group.items[this.selection.selected]);
-			this.onSelect?.(group.items[this.selection.selected].result.taskId, group.key);
-		} else if (matchesKey(data, "pageUp")) {
-			this.transcript.pageBy(-1);
-			this.followTail = false;
-		} else if (matchesKey(data, "pageDown")) {
-			this.transcript.pageBy(1);
-			if (this.transcript.offset === this.transcript.maxOffset) this.transcript.end(true);
-			this.followTail = this.transcript.followEnd;
-		} else if (matchesKey(data, "home")) {
-			this.transcript.home();
-			this.followTail = false;
-		} else if (matchesKey(data, "end")) {
-			this.transcript.end(true);
-			this.followTail = true;
+		} else if (this.controls && (matchesKey(data, "k") || matchesKey(data, "shift+k"))) {
+			const all = matchesKey(data, "shift+k");
+			const target = all ? "all" : "task";
+			const canKill = all
+				? this.interaction.killAll &&
+					groups.some((group) => group.items.some(({ result }) => !result.done))
+				: this.interaction.killTask && !item.result.done;
+			// Never arm or confirm without room to show at least the compact warning.
+			if (!canKill || this.tui.terminal.rows < 2 || getContentWidth(this.tui.terminal.columns) < 13)
+				this.killArmed = undefined;
+			else if (this.killArmed !== target) this.killArmed = target;
+			else {
+				this.killArmed = undefined;
+				if (all) this.interaction.killAll?.();
+				else this.interaction.killTask?.(item.runId, item.result.taskId);
+			}
+		} else {
+			this.killArmed = undefined;
+			const scroll = state.scroll;
+			const page = Math.max(1, scroll.pageSize - 4); // Pi keeps four lines of page overlap.
+			if (key("tui.altScreen.pageUp", "pageUp")) this.scrollTranscript(scroll, -page);
+			else if (key("tui.altScreen.pageDown", "pageDown")) this.scrollTranscript(scroll, page);
+			else if (key("tui.altScreen.lineUp")) this.scrollTranscript(scroll, -1);
+			else if (key("tui.altScreen.lineDown")) this.scrollTranscript(scroll, 1);
+			else if (key("tui.altScreen.halfPageUp"))
+				this.scrollTranscript(scroll, -Math.max(1, Math.floor(scroll.pageSize / 2)));
+			else if (key("tui.altScreen.halfPageDown"))
+				this.scrollTranscript(scroll, Math.max(1, Math.floor(scroll.pageSize / 2)));
+			else if (key("tui.altScreen.top", "ctrl+home") || (this.controls && matchesKey(data, "home")))
+				scroll.home();
+			else if (
+				key("tui.altScreen.bottom", "ctrl+end") ||
+				(this.controls && matchesKey(data, "end"))
+			)
+				scroll.end(true);
+			else if (key("app.tools.expand", "ctrl+o")) {
+				this.details = !this.details;
+				this.expanded = this.details;
+			} else if (
+				(this.controls || !state.editor.getText()) &&
+				(matchesKey(data, "left") || matchesKey(data, "right"))
+			) {
+				const items = groups.flatMap((group) => group.items);
+				const delta = matchesKey(data, "left") ? -1 : 1;
+				this.selectedThread = threadKey(
+					items[(items.indexOf(item) + delta + items.length) % items.length],
+				);
+			} else if (
+				this.controls &&
+				(matchesKey(data, "shift+left") || matchesKey(data, "shift+right"))
+			) {
+				this.selectedByGroup.set(current.group.key, this.selection.selected);
+				const delta = matchesKey(data, "shift+left") ? -1 : 1;
+				const next = groups[(current.index + delta + groups.length) % groups.length];
+				this.selectedThread = threadKey(
+					next.items[this.selectedByGroup.get(next.key) ?? 0] ?? next.items[0]!,
+				);
+			} else if (!this.controls && !state.pending) {
+				if (key("tui.input.submit", "enter")) void this.submit(item, state);
+				else if (!this.disabledReason(item)) state.editor.handleInput(data);
+			}
 		}
 		this.tui.requestRender();
 	}
 
-	invalidate(): void {}
+	invalidate(): void {
+		this.cachedTranscript = undefined;
+	}
 
 	dispose(): void {
 		this.unsubscribeAnimation();
 		this.unsubscribe();
+		this.cachedTranscript = undefined;
 	}
 }

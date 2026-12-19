@@ -1,4 +1,6 @@
 import {
+	InteractiveMode,
+	createEventBus,
 	createGrepTool,
 	initTheme,
 	ToolExecutionComponent,
@@ -38,6 +40,7 @@ const registered: Array<{
 }> = [];
 let resolveRenderer: ToolRendererResolver;
 minimalMode({
+	events: createEventBus(),
 	registerToolRenderer: (resolver: ToolRendererResolver) => {
 		resolveRenderer = resolver;
 	},
@@ -62,20 +65,75 @@ assert(
 );
 
 let label: string | undefined;
-emit(
-	"session_start",
-	{},
-	{
-		mode: "tui",
-		ui: {
-			setHiddenThinkingLabel: (value: string) => {
-				label = value;
+const ui = {
+	setHiddenThinkingLabel(value: string) {
+		label = value;
+	},
+};
+const initialStatus = Reflect.get(InteractiveMode.prototype, "showStatus");
+emit("session_start", {}, { mode: "tui", ui });
+assert("hidden thinking leaves no placeholder", label === "", String(label));
+{
+	const expanded: boolean[] = [];
+	let renders = 0;
+	const children: unknown[] = [
+		{
+			setExpanded(value: boolean) {
+				expanded.push(value);
 			},
 		},
-	},
-);
-assert("hidden thinking leaves no placeholder", label === "", String(label));
-for (const name of [...registered.map((tool) => tool.name), "tool_search", "job"]) {
+	];
+	const host = Object.assign(Object.create(InteractiveMode.prototype), {
+		runtimeHost: { session: { extensionRunner: { getUIContext: () => ui } } },
+		ui: {
+			requestRender() {
+				renders++;
+			},
+		},
+		chatContainer: {
+			children,
+			addChild(item: unknown) {
+				children.push(item);
+			},
+		},
+		pendingMessagesContainer: { children: [] },
+		loadedResourcesContainer: { children: [] },
+		toolOutputExpanded: false,
+	});
+	host.toggleToolOutputExpansion();
+	host.toggleToolOutputExpansion();
+	assert(
+		"native expansion and collapse redraw without messages or spacers",
+		expanded.join() === "true,false" && renders === 2 && children.length === 1,
+		JSON.stringify({ expanded, renders, rows: children.length }),
+	);
+	host.showStatus("Other status");
+	assert(
+		"unrelated status messages keep their normal spacing",
+		children.length === 3 && host.lastStatusMessage === "Other status",
+		String(children.length),
+	);
+	host.runtimeHost.session.extensionRunner.getUIContext = () => ({});
+	host.toggleToolOutputExpansion();
+	assert(
+		"other sessions retain native status feedback",
+		host.lastStatusMessage === "Tool output: expanded",
+		host.lastStatusMessage,
+	);
+	emit("session_shutdown");
+	assert(
+		"shutdown restores the native status handler",
+		Reflect.get(InteractiveMode.prototype, "showStatus") === initialStatus,
+		"status hook leaked",
+	);
+}
+for (const name of [
+	...registered.map((tool) => tool.name),
+	"tool_search",
+	"job",
+	"codex_web_search",
+	"ollama_web_search",
+]) {
 	const definition =
 		name === "job"
 			? {
@@ -126,7 +184,7 @@ for (const name of [...registered.map((tool) => tool.name), "tool_search", "job"
 	row.setExpanded(false);
 	assert(`${name} collapses again`, row.render(80).length === 0, JSON.stringify(row.render(80)));
 	row.updateResult({ ...result, isError: true });
-	if (name === "bash" || name === "job") {
+	if (name === "bash" || name === "job" || name.endsWith("_web_search")) {
 		assert(
 			`${name} failure leaves no rows`,
 			row.render(80).length === 0,
@@ -431,6 +489,18 @@ assert(
 );
 
 const bashTool = registered.find((candidate) => candidate.name === "bash")!;
+const bashSchema = bashTool.parameters as {
+	required: string[];
+	properties: Record<string, unknown>;
+};
+assert(
+	"Bash requests the label first and preserves compatibility with command-only callers",
+	Object.keys(bashSchema.properties)[0] === "label" &&
+		bashSchema.required.join() === "command" &&
+		!!bashSchema.properties.timeout &&
+		!!bashSchema.properties.label,
+	JSON.stringify(bashSchema),
+);
 const bashArgs = { command: "bun test", timeout: undefined };
 const bashContext = renderContext("bash-running", bashArgs);
 const runningBash = bashTool.renderCall?.(bashArgs, theme, bashContext).render(100) ?? [];
@@ -531,7 +601,7 @@ assert(
 const persistedToolCallId = "bash-persisted-duration";
 const persistedResult = await bashTool.execute?.(
 	persistedToolCallId,
-	{ command: "sleep 0.12" },
+	{ command: "sleep 0.12", label: "Timing check" },
 	undefined,
 	undefined,
 	{ cwd: process.cwd() },

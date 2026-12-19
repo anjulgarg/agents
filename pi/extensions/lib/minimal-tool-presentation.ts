@@ -13,6 +13,8 @@ import {
 	wrapTextWithAnsi,
 	type Component,
 } from "@earendil-works/pi-tui";
+import { MINIMAL_TOOL_NAMES } from "./live-actions.ts";
+import { diffStats } from "./diff-stats.ts";
 import { homedir } from "os";
 import {
 	SoftGroupTracker,
@@ -93,17 +95,6 @@ function bashFailureSuffix(text: string): string {
 	if (/timeout/i.test(text)) return " · timeout";
 	if (/aborted|cancelled/i.test(text)) return " · cancelled";
 	return " · failed";
-}
-
-function diffStats(diff: string | undefined): string | undefined {
-	if (!diff) return undefined;
-	let additions = 0;
-	let removals = 0;
-	for (const line of diff.split("\n")) {
-		if (line.startsWith("+") && !line.startsWith("+++")) additions++;
-		if (line.startsWith("-") && !line.startsWith("---")) removals++;
-	}
-	return `+${additions} −${removals}`;
 }
 
 function looksLikeTruncatedBashOutput(text: string): boolean {
@@ -303,18 +294,23 @@ export type MinimalToolPresentation = {
 	) => Component;
 };
 
-export const MINIMAL_TOOL_NAMES = ["read", "bash", "write", "edit", "find", "grep", "ls"] as const;
+export { MINIMAL_TOOL_NAMES };
 
 export type MinimalToolName = (typeof MINIMAL_TOOL_NAMES)[number];
 
 export type MinimalToolPresentations = Record<MinimalToolName, MinimalToolPresentation>;
 
 /** The main transcript's empty slots also suppress Pi's self-shell spacer. */
-export function quietToolRenderers(name: string, detail?: ToolRenderers): ToolRenderers {
+export function quietToolRenderers(
+	name: string,
+	detail?: ToolRenderers,
+	inline?: (id: string, theme: Theme) => Component,
+): ToolRenderers {
 	return {
 		renderShell: "self",
 		renderCall(args, theme, context) {
-			if (!context.expanded) return emptyCollapsedToolRender();
+			if (!context.expanded)
+				return inline?.(context.toolCallId, theme) ?? emptyCollapsedToolRender();
 			return (
 				detail?.renderCall?.(args, theme, { ...context, lastComponent: undefined }) ??
 				new Text(
@@ -335,7 +331,12 @@ export function quietToolRenderers(name: string, detail?: ToolRenderers): ToolRe
 			// Keep both foreground and background command receipts behind Ctrl+O.
 			if (
 				!options.expanded &&
-				(options.isPartial || !context.isError || name === "bash" || name === "job")
+				(options.isPartial ||
+					!context.isError ||
+					name === "bash" ||
+					name === "job" ||
+					name === "codex_web_search" ||
+					name === "ollama_web_search")
 			) {
 				return emptyCollapsedToolRender();
 			}
@@ -589,7 +590,8 @@ export function createMinimalToolPresentations(): MinimalToolPresentationBundle 
 				const activity = syncToolActivity(withCallState(context));
 				const diff = (result.details as { diff?: unknown } | undefined)?.diff;
 				const path = shortenPath(String(context.args.path || "")) || "...";
-				const stats = diffStats(typeof diff === "string" ? diff : undefined);
+				const counts = diffStats(diff);
+				const stats = counts && `+${counts.additions} −${counts.removals}`;
 				const details = [stats, formatToolDuration(activity.elapsedMs)].filter(Boolean).join(" · ");
 				let receipt: Component | undefined;
 				if (!isPartial) {

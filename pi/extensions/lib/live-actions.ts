@@ -1,0 +1,495 @@
+import type {
+	Theme,
+	ToolExecutionStartEvent,
+	ToolExecutionEndEvent,
+} from "@earendil-works/pi-coding-agent";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { stripVTControlCharacters } from "node:util";
+import { normalizeSearchQueries } from "./web-search-queries.ts";
+import { diffStats } from "./diff-stats.ts";
+
+const BASH_HOLD_MS = 1_000;
+export const ACTION_ROWS = 4;
+export const MINIMAL_TOOL_NAMES = ["read", "bash", "write", "edit", "find", "grep", "ls"] as const;
+export const QUIET_TOOL_NAMES = new Set<string>([
+	...MINIMAL_TOOL_NAMES,
+	"tool_search",
+	"job",
+	"codex_web_search",
+	"ollama_web_search",
+]);
+
+// The quiet transcript renderer and progress tracker can load in either order.
+export const INLINE_ACTIVITY_EVENT = "foreman:inline-activity";
+export interface InlineActivity {
+	toolCallId: string;
+	render(width: number, theme: Theme): string[];
+}
+
+function cleanLabel(value: unknown): string {
+	if (typeof value !== "string") return "";
+	return stripVTControlCharacters(value)
+		.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
+		.trim();
+}
+
+export function activityLabel(value: unknown): string {
+	return truncateToWidth(cleanLabel(value), 48);
+}
+
+// A preview is optional. Withhold the whole line rather than trying to parse
+// shell quoting around a possible credential. Never persist this display text.
+function commandPreview(value: unknown, partial = false): string {
+	if (typeof value !== "string") return "";
+	const command = stripVTControlCharacters(value)
+		.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
+		.trim();
+	if (
+		/(?:password|passwd|passphrase|secret|token|api[-_]?key|private[-_]?key|authorization|bearer|cookie|credential|access[-_]?key|--auth\b|(?:^|\s)-(?:u|p)\S*|:\/\/[^\s/]+@|\b(?:gh[pousr]_|github_pat_|sk-|AKIA)[a-z0-9_-]{8,})/i.test(
+			command,
+		)
+	)
+		return "[command hidden]";
+	if (partial) {
+		// Screen the entire available prefix first. Withhold the unfinished word
+		// (e.g. URL userinfo) until a boundary or toolcall_end confirms it.
+		const end = /\s$/.test(value) ? command.length : command.lastIndexOf(" ");
+		if (end <= 0) return "";
+		return truncateToWidth(`${command.slice(0, end)} …`, 512, "…");
+	}
+	return truncateToWidth(command, 512, "…");
+}
+
+type BashBatch = { total: number; running: number; failed: number };
+
+type Action = {
+	kind: string;
+	label: string;
+	path?: string;
+	group?: "read" | "search";
+	batch?: BashBatch;
+	command?: string;
+	lines?: number;
+	queryCount?: number;
+	stats?: ReturnType<typeof diffStats>;
+	failed?: boolean;
+};
+
+function describe({ toolName, args }: ToolExecutionStartEvent): Action | undefined {
+	const label = activityLabel(args?.label);
+	const path = activityLabel(args?.path);
+	const file = typeof args?.path === "string" ? activityLabel(args.path.split(/[\\/]/).pop()) : "";
+	switch (toolName) {
+		case "read":
+			return { kind: "read", path, label: file || "File", group: "read" };
+		case "edit":
+			return { kind: "edit", path, label: file || "File" };
+		case "write": {
+			// A write can overwrite existing content. Show its size, not invented additions.
+			const content = args?.content;
+			const lines =
+				typeof content === "string"
+					? (content.match(/\n/g)?.length ?? 0) + Number(!!content && !content.endsWith("\n"))
+					: undefined;
+			return { kind: "write", path, label: file || "File", lines };
+		}
+		case "grep":
+		case "find":
+		case "ls":
+			return {
+				kind: "search",
+				label: toolName === "ls" ? "Directory" : "Project",
+				path: activityLabel(args?.pattern) || path,
+				group: "search",
+			};
+		case "codex_web_search":
+		case "ollama_web_search":
+			return {
+				kind: "web",
+				label: cleanLabel(args?.label),
+				queryCount: normalizeSearchQueries(args ?? {}).length,
+			};
+		case "bash":
+			return { kind: "bash", label: label || "Shell command" };
+		// Progress, orchestration and job management already have their own UI.
+		case "job":
+		case "job_result":
+		case "job_status":
+		case "job_cancel":
+		case "announce_step":
+		case "tool_search":
+		case "todo":
+			return undefined;
+		default: {
+			const name = activityLabel(toolName);
+			if (!name) return undefined;
+			return {
+				kind: name.startsWith("mcp__") ? "mcp" : name,
+				label: label || (visibleWidth(name) > 8 ? name : ""),
+			};
+		}
+	}
+}
+
+// The subagent dashboard retains its compact operation column. In the main
+// conversation the heading carries the verb and children show the actual work.
+function inlineChild(action: Action, single: boolean): string {
+	let detail = action.path || action.label || action.kind;
+	if (action.kind === "web") {
+		const count = action.queryCount ?? 0;
+		const queries = count ? `${count} ${count === 1 ? "query" : "queries"}` : "Preparing search";
+		detail = single ? queries : `${action.label || "Web search"} · ${queries}`;
+	} else if (action.batch) {
+		const { total, running, failed } = action.batch;
+		if (total > 1 && !running) detail = `Ran ${total} commands`;
+		else detail = action.command ? `$ ${action.command}` : "Preparing command";
+		if (failed && total > 1) detail += ` · ${failed} failed`;
+	} else if (action.failed === false && action.lines !== undefined)
+		detail += ` · ${action.lines} line${action.lines === 1 ? "" : "s"}`;
+	return action.failed === undefined ? detail : `${action.failed ? "✗" : "✓"} ${detail}`;
+}
+
+function renderAction(action: Action, theme: Theme, width: number): string {
+	const running = action.failed === undefined;
+	const state = running
+		? theme.fg("accent", "◉")
+		: action.failed
+			? theme.fg("error", "✗")
+			: theme.fg("success", "✓");
+	const kind = truncateToWidth(action.kind, 8);
+	const prefix = `${state} ${theme.fg("dim", kind)}${" ".repeat(9 - visibleWidth(kind))}`;
+	const label = running ? action.label : theme.fg("muted", action.label);
+	let suffix = "";
+	if (action.failed === false) {
+		if (action.stats)
+			suffix =
+				theme.fg("success", `+${action.stats.additions}`) +
+				" " +
+				theme.fg("error", `−${action.stats.removals}`);
+		else if (action.lines !== undefined)
+			suffix = theme.fg("muted", `${action.lines} line${action.lines === 1 ? "" : "s"}`);
+	}
+	const gap = Math.min(width, 56) - visibleWidth(prefix + label + suffix);
+	return prefix + label + (suffix && gap >= 2 ? " ".repeat(gap) + suffix : "");
+}
+
+type OrderedAction = Action & { order: number; painted?: boolean; onPaint?: () => void };
+
+/** Foreground operations are matched by call ID, not completion order. */
+export class LiveActions {
+	private pending = new Map<string, OrderedAction>();
+	private sequence = 0;
+	private finished: OrderedAction[] = [];
+	private counts = { read: 0, search: 0 };
+	private batch?: BashBatch;
+	private displayed?: { order: number; until: number; title: string; command: string };
+	private operations = new Map<string, number>();
+	private additions = 0;
+	private removals = 0;
+	private failed = 0;
+	private freshBatch = false;
+	private startedAt?: number;
+	private finishedAt?: number;
+
+	// Only the inline view has a clock. It excludes time spent in Pi prompts.
+	constructor(private readonly clock?: () => number) {}
+
+	private get inline(): boolean {
+		return this.clock !== undefined;
+	}
+
+	get elapsed(): number {
+		if (this.startedAt === undefined || !this.clock) return 0;
+		return Math.max(0, (this.finishedAt ?? this.clock()) - this.startedAt);
+	}
+
+	// Keep the completed tree until the next call actually arrives: the next
+	// assistant message might instead contain the final response.
+	beginMessage(): void {
+		this.freshBatch = this.allFinished;
+	}
+
+	private get focusedSearch(): OrderedAction | undefined {
+		if (this.pending.size !== 1) return undefined;
+		const current = this.pending.values().next().value;
+		return current?.kind === "web" ? current : undefined;
+	}
+
+	heading(fallback?: string): string {
+		const search = this.focusedSearch;
+		if (search) return search.label || fallback || "Searching the web";
+		const done = this.allFinished;
+		const only = this.operations.size === 1;
+		const single = only && this.operations.values().next().value === 1;
+		const row = single ? (this.pending.values().next().value ?? this.finished[0]) : undefined;
+		const parts: string[] = [];
+		for (const [kind, n] of this.operations) {
+			const plural = n === 1 ? "" : "s";
+			const files = row?.label || `${n} file${plural}`;
+			switch (kind) {
+				case "bash":
+					if (row) {
+						const intent = row.label || fallback;
+						if (!done) return intent || "Running shell command";
+						if (row.batch && row.batch.total > 1) return `Ran ${row.batch.total} shell commands`;
+						if (!row.failed && intent) return intent;
+					}
+					parts.push(`${done ? "ran" : "running"} ${n} shell command${plural}`);
+					break;
+				case "edit": {
+					const stats =
+						this.additions || this.removals ? ` +${this.additions} −${this.removals}` : "";
+					const text = row
+						? `${done ? "edited" : "editing"} ${files}`
+						: `${done ? "made" : "making"} ${n} edit${plural}`;
+					parts.push(text + stats);
+					break;
+				}
+				case "write":
+					parts.push(`${done ? "wrote" : "writing"} ${files}`);
+					break;
+				case "read":
+					parts.push(`${done ? "read" : "reading"} ${files}`);
+					break;
+				case "web":
+					if (row) {
+						const intent =
+							row.label || fallback || (done ? "Searched the web" : "Searching the web");
+						return row.failed ? `Failed: ${row.label || "Web search"}` : intent;
+					}
+					parts.push(`${done ? "ran" : "running"} ${n} web search${n === 1 ? "" : "es"}`);
+					break;
+				case "search":
+					parts.push(`${done ? "ran" : "running"} ${n} search${n === 1 ? "" : "es"}`);
+					break;
+				default:
+					parts.push(
+						row?.label || fallback || `${done ? "ran" : "running"} ${n} ${kind} call${plural}`,
+					);
+			}
+		}
+		const text = parts.join(", ") || fallback || "Background jobs";
+		if (done && this.failed)
+			return single
+				? `Failed: ${row?.label || "operation"}`
+				: `${this.failed} failed in this batch`;
+		return text.charAt(0).toUpperCase() + text.slice(1);
+	}
+
+	get hasRows(): boolean {
+		return this.pending.size > 0 || this.finished.length > 0;
+	}
+
+	get allFinished(): boolean {
+		return this.pending.size === 0 && this.finished.length > 0;
+	}
+
+	// With buffered arguments, a local tool can finish before Pi's next frame.
+	// Yield only for a preview not yet drawn. Hidden/expanded views cannot block execution.
+	waitForFrame(id: string): Promise<void> | undefined {
+		const action = this.pending.get(id);
+		if (
+			!action ||
+			action.painted ||
+			(action.batch && this.holdingPrevious(action)) ||
+			(action.kind !== "write" && action.kind !== "edit" && !action.batch)
+		)
+			return;
+		return new Promise<void>((resolve) => {
+			const timeout = setTimeout(resolve, 40);
+			action.onPaint = () => {
+				clearTimeout(timeout);
+				resolve();
+			};
+		});
+	}
+
+	// Never scan partial file contents or expose incomplete command arguments.
+	preview(
+		toolCallId: string,
+		toolName: string,
+		args: Record<string, unknown>,
+		complete = false,
+	): boolean {
+		return this.start(
+			{
+				type: "tool_execution_start",
+				toolCallId,
+				toolName,
+				args: {
+					path: args?.path,
+					pattern: args?.pattern,
+					query: args?.query,
+					queries: args?.queries,
+					label: args?.label,
+					command: args?.command,
+				},
+			},
+			!complete,
+		);
+	}
+
+	start(event: ToolExecutionStartEvent, partial = false): boolean {
+		const action = describe(event);
+		if (!action) return false;
+		if (this.freshBatch) {
+			this.startedAt = undefined;
+			this.freshBatch = false;
+			this.operations.clear();
+			this.additions = this.removals = this.failed = 0;
+			this.finished = [];
+			this.counts = { read: 0, search: 0 };
+		}
+		const previous = this.pending.get(event.toolCallId);
+		if (this.clock && !previous) {
+			this.startedAt ??= this.clock();
+			this.finishedAt = undefined;
+			this.operations.set(action.kind, (this.operations.get(action.kind) ?? 0) + 1);
+		}
+		if (this.inline && action.kind === "bash") {
+			// Deltas and execution share the same slot. Only a new ID counts.
+			if (!previous) {
+				this.batch ??= { total: 0, running: 0, failed: 0 };
+				this.batch.total++;
+				this.batch.running++;
+				this.finished = this.finished.filter((row) => row.batch !== this.batch);
+			}
+			action.batch = previous?.batch ?? this.batch;
+			action.command = commandPreview(event.args?.command, partial);
+			const label = cleanLabel(event.args?.label) || previous?.label || "";
+			action.label =
+				label !== cleanLabel(event.args?.command) &&
+				commandPreview(event.args?.label ?? label) !== "[command hidden]"
+					? label
+					: "";
+		} else if (!previous) this.batch = undefined;
+		if (!action.batch || action.command === "[command hidden]") this.displayed = undefined;
+		this.pending.set(event.toolCallId, {
+			...action,
+			order: previous?.order ?? this.sequence++,
+			painted:
+				previous?.label === action.label && previous.command === action.command && previous.painted,
+		});
+		return true;
+	}
+
+	end(event: ToolExecutionEndEvent): boolean {
+		const action = this.pending.get(event.toolCallId);
+		this.pending.delete(event.toolCallId);
+		if (!action) return false;
+		if (this.pending.size === 0) this.finishedAt = this.clock?.();
+		action.failed = event.isError;
+		if (event.isError) {
+			this.failed++;
+			this.displayed = undefined;
+		}
+		if (action.batch) {
+			if (event.isError) action.batch.failed++;
+			if (--action.batch.running > 0) return true;
+			action.failed = action.batch.failed > 0;
+			if (action.batch.total > 1) action.command = undefined;
+		}
+		if (!event.isError && action.kind === "edit") {
+			action.stats = diffStats(event.result?.details?.diff);
+			this.additions += action.stats?.additions ?? 0;
+			this.removals += action.stats?.removals ?? 0;
+		}
+		if (!event.isError && action.group) {
+			const group = action.group;
+			const count = ++this.counts[group];
+			if (count > 1) action.label = group === "read" ? `${count} file reads` : `${count} searches`;
+			this.finished = this.finished.filter((row) => row.group !== group || row.failed);
+		}
+		this.record(action);
+		return true;
+	}
+
+	private record(action: OrderedAction) {
+		this.finished.push(action);
+		if (this.finished.length > ACTION_ROWS) this.finished.shift();
+	}
+
+	private holdingPrevious(action: OrderedAction): boolean {
+		return (
+			!!this.displayed &&
+			this.displayed.order !== action.order &&
+			this.clock!() < this.displayed.until
+		);
+	}
+
+	// Pace only the foreground Bash presentation. Keep consuming events, not a
+	// queue of stale frames. The existing loader redraws when the hold expires.
+	frame(width: number, theme: Theme, fallback?: string) {
+		const title = this.heading(fallback);
+		// Only remove a child if the heading already reports this exact success.
+		if (
+			this.allFinished &&
+			this.operations.size === 1 &&
+			this.batch &&
+			this.batch.total > 1 &&
+			!this.batch.failed
+		)
+			return { title, rows: [] };
+		if (this.clock && this.batch && this.operations.size === 1 && this.operations.has("bash")) {
+			const current =
+				Array.from(this.pending.values()).at(-1) ??
+				this.finished.findLast((row) => row.batch === this.batch);
+			if (current && this.displayed && this.holdingPrevious(current)) {
+				return {
+					title: this.displayed.title,
+					rows: this.render(width, theme, this.displayed.command),
+				};
+			}
+			if (current?.command && current.command !== "[command hidden]" && !current.failed) {
+				const until =
+					this.displayed?.order === current.order
+						? this.displayed.until
+						: this.clock() + BASH_HOLD_MS;
+				this.displayed = { order: current.order, until, title, command: current.command };
+			}
+		}
+		return { title, rows: this.render(width, theme) };
+	}
+
+	render(width: number, theme: Theme, heldCommand?: string): string[] {
+		// Map replacement keeps the batch's position but shows the newest live call.
+		const visible = new Map<BashBatch | OrderedAction, OrderedAction>();
+		for (const row of this.pending.values()) visible.set(row.batch ?? row, row);
+		const running = Array.from(visible.values());
+		const room = Math.max(0, ACTION_ROWS - running.length);
+		const overflow = running.length > ACTION_ROWS ? running.length - ACTION_ROWS + 1 : 0;
+		const actions = [
+			...this.finished.slice(Math.max(0, this.finished.length - room)),
+			...running.slice(overflow),
+		];
+		if (this.inline) actions.sort((a, b) => a.order - b.order);
+		const rows = actions.map((action) => {
+			if (heldCommand && action.batch === this.batch) return `$ ${heldCommand}`;
+			const line = this.inline
+				? inlineChild(
+						action,
+						action === this.focusedSearch ||
+							(this.operations.size === 1 && this.operations.get("web") === 1),
+					)
+				: renderAction(action, theme, width - 6);
+			if (this.inline && action.failed === undefined) {
+				action.painted = true;
+				action.onPaint?.();
+				action.onPaint = undefined;
+			}
+			return line;
+		});
+		if (overflow) {
+			const more = `+ ${overflow} more running`;
+			rows.unshift(this.inline ? more : theme.fg("muted", more));
+		}
+		return rows.map((line, index) => {
+			const branch = index === rows.length - 1 ? "└─ " : "├─ ";
+			if (!this.inline) return theme.fg("dim", `   ${branch}`) + line;
+			const prefix = rows.length === 1 ? "  ⎿  " : `  ${branch}`;
+			// Clip before applying color so the ellipsis cannot reset to bright white.
+			const clipped = truncateToWidth(prefix + line, width, "…");
+			return theme.fg("muted", stripVTControlCharacters(clipped));
+		});
+	}
+}

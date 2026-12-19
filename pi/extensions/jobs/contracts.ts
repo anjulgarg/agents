@@ -1,3 +1,12 @@
+export const JOB_FINISHED_EVENT = "foreman:job-finished";
+export type JobFinished = Pick<JobSnapshot, "jobId" | "label" | "status" | "durationMs">;
+export const JOB_ACTIVITY_EVENT = "foreman:job-activity";
+export const JOB_STATUS_KEY = "foreman-jobs";
+export interface JobActivity {
+	ids: string[];
+	open?: () => void;
+}
+
 export const JOB_MANAGEMENT_TOOLS = ["job_status", "job_result", "job_cancel"] as const;
 
 export type JobStatus =

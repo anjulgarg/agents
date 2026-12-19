@@ -1,3 +1,5 @@
+import { normalizeSearchQueries } from "./lib/web-search-queries.ts";
+export { normalizeSearchQueries } from "./lib/web-search-queries.ts";
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -42,21 +44,12 @@ type FetchResponse = {
 	links: string[];
 };
 
-export function normalizeSearchQueries(params: { query?: string; queries?: string[] }): string[] {
-	if (Array.isArray(params.queries)) {
-		const listed = params.queries.map((query) => query.replace(/\s+/g, " ").trim()).filter(Boolean);
-		if (listed.length > 0) {
-			return listed;
-		}
-	}
-	if (typeof params.query === "string") {
-		const single = params.query.replace(/\s+/g, " ").trim();
-		if (single) {
-			return [single];
-		}
-	}
-	return [];
-}
+const searchLabel = Type.Optional(
+	Type.String({
+		description: "Brief research purpose, at most 10 words. Send before queries.",
+		maxLength: 48,
+	}),
+);
 
 async function runCodexSearchQuery(query: string, signal?: AbortSignal): Promise<string> {
 	const answer = await codexComplete({
@@ -185,8 +178,9 @@ export default function (pi: ExtensionAPI) {
 		label: "Codex Web Search",
 		renderShell: "self",
 		description:
-			"Search the web for real-time information using Codex's native web_search tool. Reuses your existing codex (ChatGPT OAuth) login; no API key required. Prefer `queries` when several searches are known up front.",
+			"Search the web for real-time information using Codex's native web_search tool. Reuses your existing codex (ChatGPT OAuth) login; no API key required. Send a short purpose label first. Prefer `queries` when several searches are known up front.",
 		parameters: Type.Object({
+			label: searchLabel,
 			query: Type.Optional(
 				Type.String({
 					description: "A single search query. Ignored when `queries` is provided.",
@@ -232,8 +226,9 @@ export default function (pi: ExtensionAPI) {
 		label: "Ollama Web Search",
 		renderShell: "self",
 		description:
-			"Search the web via local Ollama's experimental web_search API. Requires Ollama running with web search enabled. Prefer `queries` when several searches are known up front.",
+			"Search the web via local Ollama's experimental web_search API. Requires Ollama running with web search enabled. Send a short purpose label first. Prefer `queries` when several searches are known up front.",
 		parameters: Type.Object({
+			label: searchLabel,
 			query: Type.Optional(
 				Type.String({
 					description: "A single search query. Ignored when `queries` is provided.",

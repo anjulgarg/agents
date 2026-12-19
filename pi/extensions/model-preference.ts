@@ -28,6 +28,7 @@ export interface ModelPreferenceState {
 	provider: string;
 	id: string;
 	thinkingLevel: ModelThinkingLevel;
+	speed?: "standard" | "fast";
 }
 
 export interface ParsedModelPreferenceCommand {
@@ -86,7 +87,8 @@ export function isModelPreferenceState(value: unknown): value is ModelPreference
 		state.provider.length > 0 &&
 		typeof state.id === "string" &&
 		state.id.length > 0 &&
-		isThinkingLevel(state.thinkingLevel)
+		isThinkingLevel(state.thinkingLevel) &&
+		(state.speed === undefined || state.speed === "standard" || state.speed === "fast")
 	);
 }
 

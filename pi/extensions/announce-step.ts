@@ -3,13 +3,23 @@ import {
 	type ExtensionAPI,
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { stripVTControlCharacters } from "node:util";
-import { Type } from "typebox";
-import { Container, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import {
-	PROCESS_ANIMATION_FRAME_INTERVAL_MS,
-	subscribeProcessAnimation,
-} from "./lib/animation-coordinator.ts";
+	JOB_ACTIVITY_EVENT,
+	JOB_FINISHED_EVENT,
+	isTerminalJobStatus,
+	type JobActivity,
+	type JobFinished,
+} from "./jobs/contracts.ts";
+import {
+	activityLabel,
+	LiveActions,
+	INLINE_ACTIVITY_EVENT,
+	QUIET_TOOL_NAMES,
+	type InlineActivity,
+} from "./lib/live-actions.ts";
+import { Type } from "typebox";
+import { Container, truncateToWidth, wrapTextWithAnsi, Text } from "@earendil-works/pi-tui";
+import { PROCESS_ANIMATION_FRAME_INTERVAL_MS } from "./lib/animation-coordinator.ts";
 import {
 	isHiddenSubagentWakeTurn,
 	isNoopAssistantEntry,
@@ -17,11 +27,19 @@ import {
 	sessionEntries,
 } from "./subagent/wake-turn.ts";
 
-export const WORKING_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const FLOWER = "✻";
+export const WORKING_FRAMES = ["·", "✢", "✳", "✶", FLOWER, "✽", FLOWER, "✶", "✳", "✢"];
 export const WORKING_FRAME_INTERVAL_MS = PROCESS_ANIMATION_FRAME_INTERVAL_MS;
-/** Advance every glyph in sequence without skipping frames. */
-export const WORKING_FRAME_ADVANCE = 1;
 
+function workingIndicator(ui: ExtensionContext["ui"]) {
+	// Pi renders custom frames verbatim, without applying its default spinner color.
+	return {
+		frames: WORKING_FRAMES.map((frame) => ui.theme.fg("accent", frame)),
+		intervalMs: WORKING_FRAME_INTERVAL_MS,
+	};
+}
+
+export const JOB_OUTCOME_ENTRY_TYPE = "foreman-job-outcome";
 export const ACTIVITY_ENTRY_TYPE = "announce-step-activity";
 export const WORKING_PHASE = "Working";
 
@@ -44,6 +62,9 @@ const MAX_TOOL_COUNT = 100_000;
 const EDITING_TOOLS = new Set(["edit", "write"]);
 
 interface TokenCounters {
+	sentTokens: number;
+	currentSentEstimate: number;
+	streamedCharacters: number;
 	receivedTokens: number;
 	currentReceivedEstimate: number;
 }
@@ -64,6 +85,8 @@ interface AnnouncementEntry {
 }
 
 export interface ActivityEntry {
+	jobIds?: string[];
+	completedAt?: string;
 	phase: typeof WORKING_PHASE;
 	durationMs: number;
 	status: ActivityStatus;
@@ -90,11 +113,26 @@ function displayStep(step: string): string {
 
 function formatDuration(durationMs: number): string {
 	const safeDuration = Number.isFinite(durationMs) ? Math.max(0, durationMs) : 0;
+	if (safeDuration < 100) return "<0.1s";
+	if (safeDuration < 1000) return `${Math.floor(safeDuration / 100) / 10}s`;
 	const totalSeconds = Math.floor(safeDuration / 1000);
 	if (totalSeconds < 60) return `${totalSeconds}s`;
 	const minutes = Math.floor(totalSeconds / 60);
 	const seconds = totalSeconds % 60;
 	return `${minutes}m ${seconds}s`;
+}
+
+const completionClock = new Intl.DateTimeFormat("en-US", {
+	hour: "numeric",
+	minute: "2-digit",
+	hour12: true,
+});
+
+function completionLabel(durationMs: number, timestamp: string): string {
+	const finished = Date.parse(timestamp);
+	const elapsed = `${FLOWER} Worked for ${formatDuration(durationMs)}`;
+	if (!Number.isFinite(finished)) return elapsed;
+	return `${elapsed} · done ${completionClock.format(finished).replace(/\s+/g, " ")}`;
 }
 
 function formatTokenCount(tokens: number): string {
@@ -138,7 +176,13 @@ export function formatSlice(
 }
 
 function createTokenCounters(): TokenCounters {
-	return { receivedTokens: 0, currentReceivedEstimate: 0 };
+	return {
+		sentTokens: 0,
+		currentSentEstimate: 0,
+		streamedCharacters: 0,
+		receivedTokens: 0,
+		currentReceivedEstimate: 0,
+	};
 }
 
 function createActiveRun(startedAt: number): ActiveRun {
@@ -172,6 +216,12 @@ function messageOutputTokens(message: unknown): number | undefined {
 	if (!message || typeof message !== "object") return undefined;
 	const usage = (message as { usage?: { output?: unknown } }).usage;
 	return safeNumber(usage?.output);
+}
+
+function promptTokens(message: unknown): number {
+	if (!isRecord(message) || !isRecord(message.usage)) return 0;
+	const { input, cacheRead, cacheWrite } = message.usage;
+	return (safeNumber(input) ?? 0) + (safeNumber(cacheRead) ?? 0) + (safeNumber(cacheWrite) ?? 0);
 }
 
 function estimateMessageTokens(message: unknown): number {
@@ -211,19 +261,6 @@ function safeWorkingMessage(context: ExtensionContext | undefined, message: stri
 	}
 }
 
-function safeWorkingFrame(context: ExtensionContext | undefined, frame: string): void {
-	if (!context || context.mode !== "tui") return;
-	try {
-		// A one-frame indicator disables Pi's private 80ms Loader timer. The
-		// process coordinator advances the same Braille spinner instead. Custom
-		// Loader frames render verbatim, so retain the host's accent explicitly.
-		const themedFrame = context.ui.theme?.fg("accent", frame) ?? frame;
-		context.ui.setWorkingIndicator({ frames: [themedFrame] });
-	} catch {
-		// Limited UI contexts can omit indicator customization safely.
-	}
-}
-
 function clearWorkingMessage(context: ExtensionContext | undefined): void {
 	if (!context || (context.mode !== "tui" && context.mode !== "rpc")) return;
 	try {
@@ -252,6 +289,10 @@ function activityEntryData(entry: unknown): ActivityEntry | undefined {
 		return undefined;
 	return {
 		phase: WORKING_PHASE,
+		jobIds: Array.isArray(data.jobIds)
+			? data.jobIds.filter((id): id is string => typeof id === "string")
+			: undefined,
+		completedAt: typeof data.completedAt === "string" ? data.completedAt : undefined,
 		durationMs: Math.max(0, data.durationMs),
 		status: data.status as ActivityStatus,
 		receivedTokens: safeNumber(data.receivedTokens) ?? 0,
@@ -314,24 +355,85 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 	// History can render before session_start registers the interactive tool.
 	pi.registerToolRenderer((name, next) => (name === STEP_TOOL ? hiddenStep : next()));
 	let sliceTimer: ReturnType<typeof setInterval> | undefined;
-	let unsubscribeWorkingAnimation: (() => void) | undefined;
-	let workingFrame = 0;
 	let workingContext: ExtensionContext | undefined;
 	let hiddenActivityIds = new Set<string>();
+
+	const runClock = () => (activeRun ? activeDuration(activeRun, Date.now()) : 0);
+	let actions = new LiveActions(runClock);
+	let anchor: string | undefined;
+	// Text may be commentary followed by more tools. Collapse visually first;
+	// persist only when Pi confirms this is the final answer.
+	let collapsed: { durationMs: number; completedAt: string } | undefined;
+	let activeJobs = new Set<string>();
+	const announcedJobs = new Set<string>();
+	const jobSuffix = (count: number) =>
+		count ? ` · ${countLabel(count, "job", "jobs")} running` : "";
+	let stopJobEvents: (() => void) | undefined;
+
+	// Pi displays pending steering and follow-ups after transcript components,
+	// before its working indicator. Reuse one quiet tool slot, not a session entry.
+	const attachTree = (id: string, name: string) => {
+		if (collapsed && name !== STEP_TOOL) clearTree();
+		if (anchor || !id || !QUIET_TOOL_NAMES.has(name)) return;
+		anchor = id;
+		pi.events.emit(INLINE_ACTIVITY_EVENT, {
+			toolCallId: id,
+			render(width, theme) {
+				if (
+					!activeRun ||
+					activeRun.uiPromptStartedAt !== undefined ||
+					!actions.hasRows ||
+					width < 1
+				)
+					return [];
+				if (collapsed)
+					return [
+						truncateToWidth(
+							` ${theme.fg("muted", completionLabel(collapsed.durationMs, collapsed.completedAt) + jobSuffix(activeJobs.size))}`,
+							width,
+							"…",
+						),
+					];
+				// Pi's native working loader already requests frames every 100 ms.
+				// Use that redraw cycle instead of starting another animation timer.
+				const elapsed = actions.elapsed;
+				const done = actions.allFinished;
+				const dot = theme.fg(done || Math.floor(elapsed / 500) % 2 ? "dim" : "accent", "●");
+				const frame = actions.frame(width, theme, activeRun.step);
+				const title = frame.title.replace(/[.!?…]+$/, "");
+				const suffix = `${done ? "" : "…"} · ${formatDuration(elapsed)}`;
+				const heading = title + theme.fg("muted", suffix);
+				const indent = width >= 5 ? 3 : 0;
+				const lines = wrapTextWithAnsi(heading, width - indent).map((line, index) => {
+					const prefix = !indent ? "" : index === 0 ? ` ${dot} ` : "   ";
+					return prefix + line;
+				});
+				return [...lines, ...frame.rows];
+			},
+		} satisfies InlineActivity);
+	};
+	const clearTree = () => {
+		if (anchor) pi.events.emit(INLINE_ACTIVITY_EVENT, undefined);
+		anchor = undefined;
+		collapsed = undefined;
+		actions = new LiveActions(runClock);
+	};
 
 	const stopSliceTimer = (): void => {
 		if (sliceTimer !== undefined) clearInterval(sliceTimer);
 		sliceTimer = undefined;
-		unsubscribeWorkingAnimation?.();
-		unsubscribeWorkingAnimation = undefined;
 	};
 
 	const updateWorkingLine = (now = Date.now()): void => {
 		if (!activeRun || activeRun.uiPromptStartedAt !== undefined) return;
 		if (workingContext?.mode === "tui") {
+			const duration = formatDuration(activeDuration(activeRun, now));
+			const received = formatTokenCount(tokenTotal(activeRun));
+			const sent = formatTokenCount(activeRun.sentTokens + activeRun.currentSentEstimate);
+			const effort = pi.getThinkingLevel();
 			safeWorkingMessage(
 				workingContext,
-				`${displayStep(activeRun.step ?? WORKING_PHASE)} · ${formatDuration(activeDuration(activeRun, now))}`,
+				`Working… (${duration} · ↓ ${received} tokens · ↑ ${sent} tokens · ${effort} effort)`,
 			);
 			return;
 		}
@@ -356,11 +458,9 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 				"Long tasks: show 2-5 words of progress per major phase. Batch with real work, never call alone.",
 			parameters: Type.Object({ step: Type.String({ maxLength: 64 }) }),
 			async execute(_id, { step }, signal) {
-				const label = stripVTControlCharacters(step)
-					.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
-					.trim();
+				const label = activityLabel(step);
 				if (activeRun && label && !signal?.aborted) {
-					activeRun.step = truncateToWidth(label, 48);
+					activeRun.step = label;
 					updateWorkingLine();
 				}
 				return { content: [{ type: "text", text: "ok" }], details: undefined };
@@ -373,29 +473,27 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 	const startSliceTimer = (): void => {
 		if (
 			sliceTimer !== undefined ||
-			unsubscribeWorkingAnimation !== undefined ||
 			!activeRun ||
+			activeRun.uiPromptStartedAt !== undefined ||
 			!workingContext ||
 			(workingContext.mode !== "tui" && workingContext.mode !== "rpc")
 		)
 			return;
-		if (workingContext.mode === "tui") {
-			workingFrame = 0;
-			safeWorkingFrame(workingContext, WORKING_FRAMES[workingFrame] ?? "");
-			unsubscribeWorkingAnimation = subscribeProcessAnimation((now) => {
-				workingFrame = (workingFrame + WORKING_FRAME_ADVANCE) % WORKING_FRAMES.length;
-				safeWorkingFrame(workingContext, WORKING_FRAMES[workingFrame] ?? "");
-				updateWorkingLine(now);
-			}, WORKING_FRAME_INTERVAL_MS);
-			return;
-		}
-		sliceTimer = setInterval(() => {
-			try {
-				updateWorkingLine();
-			} catch {
-				// RPC status updates are best-effort and must not surface as agent errors.
-			}
-		}, ACTIVITY_TIMER_INTERVAL_MS);
+		const tenths = workingContext.mode === "tui" && runClock() < 1000;
+		sliceTimer = setInterval(
+			() => {
+				if (tenths && runClock() >= 1000) {
+					stopSliceTimer();
+					startSliceTimer();
+				}
+				try {
+					updateWorkingLine();
+				} catch {
+					// Status updates are best-effort and must not surface as agent errors.
+				}
+			},
+			tenths ? 100 : ACTIVITY_TIMER_INTERVAL_MS,
+		);
 	};
 
 	const ensureRun = (now: number): ActiveRun => {
@@ -410,6 +508,8 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 			pi.appendEntry<ActivityEntry>(ACTIVITY_ENTRY_TYPE, {
 				phase: WORKING_PHASE,
 				durationMs: activeDuration(run, completedAt),
+				...collapsed,
+				...(activeJobs.size ? { jobIds: [...activeJobs] } : {}),
 				status: "completed",
 				receivedTokens: tokenTotal(run),
 				toolCount: run.toolCount,
@@ -429,6 +529,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 	const clearRuntime = (): void => {
 		const context = workingContext;
 		finishActiveRun();
+		clearTree();
 		stopSliceTimer();
 		clearWorkingMessage(context);
 		workingContext = undefined;
@@ -459,16 +560,40 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		LEGACY_ANNOUNCEMENT_UPDATE_ENTRY_TYPE,
 		() => new Container(),
 	);
+	pi.registerEntryRenderer<JobFinished>(JOB_OUTCOME_ENTRY_TYPE, (entry, _options, theme) => {
+		const job = entry.data;
+		if (!job || !isTerminalJobStatus(job.status)) return undefined;
+		const ok = job.status === "completed";
+		const result = job.status.replace("_", " ");
+		const label = activityLabel(job.label) || "Background command";
+		const duration = job.durationMs < 100 ? "<0.1s" : `${(job.durationMs / 1000).toFixed(1)}s`;
+		return new Text(
+			theme.fg(ok ? "success" : "error", ok ? "✓" : "✗") +
+				theme.fg("muted", ` ${label} ${result} · ${duration}`),
+			CHAT_PADDING,
+			0,
+		);
+	});
 	pi.registerEntryRenderer<ActivityEntry>(ACTIVITY_ENTRY_TYPE, (entry, { expanded }, theme) => {
 		const data = activityEntryData(entry);
 		if (!data || hiddenActivityIds.has(entry.id)) return undefined;
 		// Pi adds a spacer for any mounted entry, even one that renders zero lines.
-		const count = data.changedFiles.length;
-		if (!expanded && (!count || data.status !== "completed")) return undefined;
+		if (!expanded && data.status !== "completed") return undefined;
 		const label = expanded
 			? formatSlice(data.phase, data.durationMs, data.receivedTokens, data)
-			: `✓ ${countLabel(count, "file", "files")} changed · ${formatDuration(data.durationMs)}`;
-		return new Text(theme.fg("muted", label), CHAT_PADDING, 0);
+			: completionLabel(data.durationMs, data.completedAt ?? entry.timestamp);
+		if (expanded || !data.jobIds?.length)
+			return new Text(theme.fg("muted", label), CHAT_PADDING, 0);
+		const ids = data.jobIds;
+		return {
+			render(width: number) {
+				const running = ids.filter((id) => activeJobs.has(id)).length;
+				return new Text(theme.fg("muted", label + jobSuffix(running)), CHAT_PADDING, 0).render(
+					width,
+				);
+			},
+			invalidate() {},
+		};
 	});
 
 	pi.on("tool_execution_start", (event, ctx) => {
@@ -481,8 +606,18 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		run.toolCount = Math.min(MAX_TOOL_COUNT, run.toolCount + 1);
 		const path = pathFromToolEvent(event.toolName, event.args);
 		if (path && toolCallId) run.pendingEdits.set(toolCallId, path);
+		if (ctx?.mode === "tui" && toolCallId) {
+			attachTree(toolCallId, event.toolName);
+			actions.start(event);
+		}
 		updateWorkingLine();
 		startSliceTimer();
+	});
+
+	pi.on("tool_call", (event, ctx) => {
+		// Pi has mounted the tool by this point, even without streaming deltas.
+		if (ctx.mode === "tui" && anchor && !event.parentToolCallId)
+			return actions.waitForFrame(event.toolCallId);
 	});
 
 	pi.on("tool_execution_end", (event, ctx) => {
@@ -493,6 +628,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 			activeRun.changedFiles.add(path);
 		}
 		if (ctx) workingContext = ctx;
+		actions.end(event);
 		updateWorkingLine();
 	});
 
@@ -500,6 +636,9 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		if (!activeRun) return;
 		if (ctx) workingContext = ctx;
 		activeRun.currentReceivedEstimate = 0;
+		activeRun.streamedCharacters = 0;
+		if (ctx?.mode === "tui")
+			activeRun.currentSentEstimate = safeNumber(ctx.getContextUsage()?.tokens) ?? 0;
 		updateWorkingLine();
 	});
 
@@ -511,14 +650,71 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		startSliceTimer();
 	});
 
+	pi.on("message_start", (event, ctx) => {
+		if (event.message.role === "assistant" && actions.allFinished) {
+			actions.beginMessage();
+			if (activeRun) activeRun.step = undefined;
+		}
+		// A queued message is not a boundary until Pi actually delivers it.
+		if (event.message.role !== "user" || !activeRun) return;
+		if (activeRun.toolCount || activeRun.receiptAppended || anchor) {
+			if (activeRun.toolCount) appendActivity(activeRun);
+			clearTree();
+			activeRun = createActiveRun(Date.now());
+			workingContext = ctx;
+			updateWorkingLine();
+		}
+	});
+
 	pi.on("message_update", (event, ctx) => {
 		if (!activeRun || event.message.role !== "assistant") return;
 		if (ctx) workingContext = ctx;
-		const estimate = Math.max(
-			activeRun.currentReceivedEstimate,
-			messageOutputTokens(event.message) ?? estimateMessageTokens(event.message),
-		);
-		activeRun.currentReceivedEstimate = estimate;
+		const delta = event.assistantMessageEvent;
+		if (ctx?.mode === "tui" && Array.isArray(event.message.content)) {
+			// Providers can coalesce several tool calls into one partial message.
+			// Observe all file slots, not only the block named by this delta.
+			for (const [index, part] of event.message.content.entries()) {
+				if (part.type !== "toolCall" || !part.id || activeRun.seenToolIds.has(part.id)) continue;
+				if (
+					delta &&
+					"contentIndex" in delta &&
+					delta.contentIndex !== index &&
+					part.name !== "edit" &&
+					part.name !== "write"
+				)
+					continue;
+				attachTree(part.id, part.name);
+				if (part.name === STEP_TOOL)
+					activeRun.step = activityLabel(part.arguments?.step) || activeRun.step;
+				else
+					actions.preview(
+						part.id,
+						part.name,
+						part.arguments,
+						delta?.type === "toolcall_end" && delta.contentIndex === index,
+					);
+			}
+			if (
+				anchor &&
+				!collapsed &&
+				actions.allFinished &&
+				(delta?.type === "text_start" ||
+					event.message.content.some((part) => part.type === "text" && part.text.trim()))
+			) {
+				const now = Date.now();
+				collapsed = {
+					durationMs: activeDuration(activeRun, now),
+					completedAt: new Date(now).toISOString(),
+				};
+			}
+		}
+		// Usage is often zero until the final chunk. Count only new characters,
+		// never re-tokenize a growing write payload or add cumulative snapshots.
+		if (delta && "delta" in delta && typeof delta.delta === "string")
+			activeRun.streamedCharacters += delta.delta.length;
+		activeRun.currentReceivedEstimate =
+			messageOutputTokens(event.message) || Math.ceil(activeRun.streamedCharacters / 4);
+		activeRun.currentSentEstimate = promptTokens(event.message) || activeRun.currentSentEstimate;
 		updateWorkingLine();
 	});
 
@@ -538,11 +734,17 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		if (ctx) workingContext = ctx;
 		const output = messageOutputTokens(event.message);
 		activeRun.receivedTokens +=
-			output ?? Math.max(activeRun.currentReceivedEstimate, estimateMessageTokens(event.message));
+			output ?? (activeRun.currentReceivedEstimate || estimateMessageTokens(event.message));
+		activeRun.sentTokens += promptTokens(event.message) || activeRun.currentSentEstimate;
+		activeRun.currentSentEstimate = 0;
+		activeRun.streamedCharacters = 0;
 		activeRun.currentReceivedEstimate = 0;
 		// Pi inserts custom entries emitted during message_end immediately before
 		// the still-mounted streaming assistant component.
-		if (isTerminalAssistantMessage(event.message)) appendActivity(activeRun);
+		if (isTerminalAssistantMessage(event.message)) {
+			appendActivity(activeRun);
+			clearTree();
+		}
 		updateWorkingLine();
 	});
 
@@ -578,14 +780,39 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 	pi.on("session_start", (_event, ctx) => {
 		// Normally session_shutdown has already run. This guard also makes a
 		// direct replacement event safe and prevents a stale timer from surviving.
-		if (activeRun || sliceTimer !== undefined || unsubscribeWorkingAnimation || workingContext)
-			clearRuntime();
-		if (ctx.mode === "tui") registerStep();
+		if (activeRun || sliceTimer !== undefined || workingContext) clearRuntime();
+		stopJobEvents?.();
+		if (ctx.mode === "tui") {
+			registerStep();
+			ctx.ui.setWorkingIndicator(workingIndicator(ctx.ui));
+			const stopActivity = pi.events.on(JOB_ACTIVITY_EVENT, (data) => {
+				activeJobs = new Set((data as JobActivity).ids);
+			});
+			const stopOutcomes = pi.events.on(JOB_FINISHED_EVENT, (data) => {
+				const job = data as JobFinished;
+				if (!job?.jobId || !isTerminalJobStatus(job.status) || announcedJobs.has(job.jobId)) return;
+				announcedJobs.add(job.jobId);
+				pi.appendEntry<JobFinished>(JOB_OUTCOME_ENTRY_TYPE, {
+					jobId: job.jobId,
+					label: activityLabel(job.label),
+					status: job.status,
+					durationMs: job.durationMs,
+				});
+			});
+			stopJobEvents = () => {
+				stopActivity();
+				stopOutcomes();
+				activeJobs.clear();
+				announcedJobs.clear();
+			};
+		}
 		hiddenActivityIds = hiddenWakeActivityIds(sessionEntries(ctx));
 		reconcileLegacyEntries(ctx);
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {
+		stopJobEvents?.();
+		stopJobEvents = undefined;
 		if (ctx) workingContext = ctx;
 		clearRuntime();
 	});

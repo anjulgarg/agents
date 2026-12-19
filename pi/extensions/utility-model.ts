@@ -6,6 +6,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
+import { registerCompactionModel } from "./lib/compaction-model.ts";
 import {
 	createGlobalUtilityModelStore,
 	formatModelPreference,
@@ -40,6 +41,7 @@ export default function utilityModelExtension(
 	pi: ExtensionAPI,
 	globalStore: ModelPreferenceStore = createGlobalUtilityModelStore(),
 ): void {
+	registerCompactionModel(pi);
 	let configured: ModelPreferenceState | undefined;
 	let availableModels: Model<Api>[] = [];
 	let modelRegistry: ExtensionContext["modelRegistry"] | undefined;

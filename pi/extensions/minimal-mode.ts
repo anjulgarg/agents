@@ -10,7 +10,13 @@ import {
 	createLsTool,
 	createReadTool,
 	createWriteTool,
+	InteractiveMode,
 } from "@earendil-works/pi-coding-agent";
+import {
+	INLINE_ACTIVITY_EVENT,
+	QUIET_TOOL_NAMES,
+	type InlineActivity,
+} from "./lib/live-actions.ts";
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { Type } from "typebox";
@@ -22,7 +28,6 @@ import {
 } from "./lib/grep-summary.ts";
 import {
 	createMinimalToolPresentations,
-	MINIMAL_TOOL_NAMES,
 	quietToolRenderers,
 	type MinimalToolPresentationBundle,
 } from "./lib/minimal-tool-presentation.ts";
@@ -113,21 +118,70 @@ async function ensureRipgrep(warmUp: () => Promise<unknown>): Promise<string> {
 	return installed;
 }
 
+// Pi 1.10 appends a spacer and a status row even through ui.setToolsExpanded.
+// There is no public silent toggle. Filter just those two notices for this UI,
+// leaving Pi in charge of keybindings, expansion, dialogs and redraws.
+interface StatusHost {
+	showStatus(message: string): void;
+	session?: { extensionRunner?: { getUIContext?(): unknown } };
+	ui?: { requestRender?(): void };
+}
+
+function quietExpansionStatus(ui: unknown): (() => void) | undefined {
+	const host = InteractiveMode.prototype as unknown as StatusHost;
+	const original = host.showStatus;
+	if (
+		typeof original !== "function" ||
+		!Object.getOwnPropertyDescriptor(host, "showStatus")?.writable
+	)
+		return;
+	function filtered(this: StatusHost, message: string) {
+		if (
+			(message === "Tool output: collapsed" || message === "Tool output: expanded") &&
+			this.session?.extensionRunner?.getUIContext?.() === ui &&
+			this.ui?.requestRender
+		) {
+			this.ui.requestRender();
+			return;
+		}
+		original.call(this, message);
+	}
+	host.showStatus = filtered;
+	return () => {
+		if (host.showStatus === filtered) host.showStatus = original;
+	};
+}
+
 export default function (pi: ExtensionAPI) {
 	const bashDurations = new Map<string, number>();
 	const presentation: MinimalToolPresentationBundle = createMinimalToolPresentations();
 	bindSoftGroupTracker(pi as any, presentation.tracker, ["read", "find", "grep", "ls", "edit"]);
+	let activity: InlineActivity | undefined;
+	let unsubscribe: (() => void) | undefined;
+	let restoreStatus: (() => void) | undefined;
 	pi.on("session_start", (_event, ctx) => {
 		presentation.reset();
-		if (ctx.mode === "tui") ctx.ui.setHiddenThinkingLabel("");
+		unsubscribe?.();
+		restoreStatus?.();
+		activity = undefined;
+		if (ctx.mode !== "tui") return;
+		ctx.ui.setHiddenThinkingLabel("");
+		restoreStatus = quietExpansionStatus(ctx.ui);
+		unsubscribe = pi.events.on(INLINE_ACTIVITY_EVENT, (view) => {
+			activity = view as InlineActivity | undefined;
+		});
 	});
 
-	// Wrap display only. Pi still owns discovery and the registered tools keep
-	// their original renderers for expanded output and independent viewers.
-	const quietTools = new Set<string>([...MINIMAL_TOOL_NAMES, "tool_search", "job"]);
-	pi.registerToolRenderer((name, next) =>
-		quietTools.has(name) ? quietToolRenderers(name, next()) : next(),
-	);
+	// Wrap display only. Expanded output and independent viewers keep the original renderers.
+	pi.registerToolRenderer((name, next) => {
+		if (!QUIET_TOOL_NAMES.has(name)) return next();
+		return quietToolRenderers(name, next(), (id, theme) => ({
+			// The host may mount this call before the extension gets its first delta.
+			render: (width) =>
+				activity && activity.toolCallId === id ? activity.render(width, theme) : [],
+			invalidate() {},
+		}));
+	});
 
 	pi.on("tool_result", (event) => {
 		if (event.toolName !== "bash") return;
@@ -139,6 +193,9 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", () => {
+		unsubscribe?.();
+		restoreStatus?.();
+		activity = undefined;
 		bashDurations.clear();
 	});
 
@@ -173,14 +230,24 @@ export default function (pi: ExtensionAPI) {
 		label: "bash",
 		renderShell: "self",
 		description:
-			"Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first).",
-		parameters: getBuiltInTools(process.cwd()).bash.parameters,
+			"Execute a bash command in the current working directory. Always send label first, describing the purpose, then command. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first).",
+		parameters: Type.Object({
+			label: Type.Optional(
+				Type.String({
+					description:
+						"Brief purpose, at most 10 words. Send before command, e.g. Running authentication tests.",
+					maxLength: 48,
+				}),
+			),
+			...getBuiltInTools(process.cwd()).bash.parameters.properties,
+		}),
 
 		async execute(toolCallId, params, signal, onUpdate, ctx) {
 			const tools = getBuiltInTools(ctx.cwd);
 			const startedAt = performance.now();
 			try {
-				return await tools.bash.execute(toolCallId, params, signal, onUpdate);
+				const { label: _label, ...input } = params;
+				return await tools.bash.execute(toolCallId, input, signal, onUpdate);
 			} finally {
 				bashDurations.set(toolCallId, Math.max(0, performance.now() - startedAt));
 			}

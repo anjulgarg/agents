@@ -531,23 +531,24 @@ export class JobsListView implements Component {
 	}
 }
 
+export async function openJobs(ctx: ExtensionContext, manager: JobManagerApi): Promise<void> {
+	if (ctx.mode !== "tui") {
+		ctx.ui.notify("Jobs require interactive mode.", "warning");
+		return;
+	}
+	if (!manager.status().length) {
+		ctx.ui.notify("No jobs in this session.", "info");
+		return;
+	}
+	await ctx.ui.custom<void>(
+		(tui, theme, _keybindings, done) => new JobsListView(tui, theme, manager, done),
+		fullscreenOverlayOptions(),
+	);
+}
+
 export function registerJobCommand(pi: ExtensionAPI, manager: JobManagerApi): void {
 	pi.registerCommand("jobs", {
-		description: "List background jobs in this session (active first, then recent terminal jobs)",
-		handler: async (_args: string, ctx: ExtensionContext) => {
-			if (ctx.mode !== "tui") {
-				ctx.ui.notify("Jobs require interactive mode.", "warning");
-				return;
-			}
-			const jobs = manager.status();
-			if (jobs.length === 0) {
-				ctx.ui.notify("No jobs in this session.", "info");
-				return;
-			}
-			await ctx.ui.custom<void>(
-				(tui, theme, _keybindings, done) => new JobsListView(tui, theme, manager, done),
-				fullscreenOverlayOptions(),
-			);
-		},
+		description: "Manage background jobs and view recent output",
+		handler: (_args, ctx) => openJobs(ctx, manager),
 	});
 }

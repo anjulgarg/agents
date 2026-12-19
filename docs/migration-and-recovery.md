@@ -113,19 +113,24 @@ An existing copy of that entry in `~/.pi/agent/keybindings.json` is harmless and
 
 ## Quiet Pi transcript
 
-`minimal-mode` hides routine commands, reads, searches (including `tool_search`), edits and writes.
-Bash and background job receipts stay hidden even on failure. Other tool failures show a short
-reason. Press `Ctrl+O` for calls and full results, then again to collapse.
+`minimal-mode` and `announce-step` show a temporary inline tree above Pi’s pending messages.
+It previews complete Bash commands, grouping consecutive calls in one row. Common credential
+patterns suppress previews, but masking is not guaranteed. Keep secrets out of command lines.
+After completion, routine calls, including `tool_search`, disappear from collapsed history.
+Successful shell groups show one summary. Web searches show the purpose and query count.
+Running jobs share a footer count; use `↓` in the empty editor or `/jobs` to manage them.
+Each job has one completion line. Raw shell, job and search details stay hidden even on failure. Press `Ctrl+O` for calls and full results, then again to collapse.
 With thinking hidden (`Ctrl+T`), the placeholder disappears too.
 
-`announce-step` shows a spinner and elapsed time. In interactive Pi, the model can replace
-`Working...` with a short label such as `Tracing login failures...`. The `announce_step` tool asks
-for 2–5 words alongside real work at major phase changes, not a separate turn. Each update costs
-one tool call and a short `ok` result. Labels disappear when work settles. Pi keeps the calls in the
-session data but hides them from the transcript, even on replay with `Ctrl+O`. No additional model is used.
+The animated bottom flower shows elapsed time, generated and input token counts (estimated until
+usage arrives), and thinking effort. The inline dot pulses while the current batch runs. Headings
+use a Bash label, a filename, or counts and actual edit statistics. The `announce_step` tool can
+supply a fallback phase label. Pi keeps these calls in session data but hides them even with
+`Ctrl+O`. No additional model is used.
 
-Only successful `edit` and `write`
-calls leave a summary, counting each path once. Shell commands are not tracked as file edits.
+The completion line shows elapsed time and the local finish time, even without edits. `Ctrl+O`
+shows the details, counting each successfully edited or written path once. Shell commands are not
+tracked as file edits.
 Run `/reload` in Pi to pick up changes from a checkout already loaded as a package.
 
 ## Updating

@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
+import { ChildActivity } from "./child-activity.ts";
 
 import type {
 	ContextUsageSnapshot,
@@ -227,6 +228,7 @@ export function finalOutput(messages: Message[]): string {
 export class RpcChild {
 	readonly messages: Message[] = [];
 	readonly usage: UsageStats = emptyUsage();
+	readonly activity = new ChildActivity();
 
 	private readonly child: ChildProcess;
 	private readonly onEvent?: (event: RpcEvent) => void;
@@ -245,7 +247,6 @@ export class RpcChild {
 	private idle = true;
 	private readonly exitWaiters: Array<(code: number) => void> = [];
 	private buffer = "";
-	private partialAssistant?: AssistantMessage;
 	private uiState = emptyChildUiSnapshot();
 	private nextId = 1;
 	private terminating?: Promise<boolean>;
@@ -342,7 +343,9 @@ export class RpcChild {
 
 	/** Completed messages plus the latest streaming assistant snapshot. */
 	transcript(): readonly Message[] {
-		return this.partialAssistant ? [...this.messages, this.partialAssistant] : this.messages;
+		return this.activity.partialAssistant
+			? [...this.messages, this.activity.partialAssistant]
+			: this.messages;
 	}
 
 	uiSnapshot(): ChildUiSnapshot {
@@ -540,12 +543,13 @@ export class RpcChild {
 
 	private absorb(event: RpcEvent): void {
 		if (event.type === "extension_ui_request") {
-			this.absorbUiRequest(event);
+			if (!this.activity.consumeMetadata(event)) this.absorbUiRequest(event);
 			return;
 		}
+		this.activity.observe(event);
 		if (event.type === "message_update") {
 			const message = event.message as AssistantMessage | undefined;
-			if (message?.role === "assistant") this.partialAssistant = message;
+			if (message?.role === "assistant") this.activity.partialAssistant = message;
 			return;
 		}
 		if (event.type !== "message_end") return;
@@ -553,7 +557,7 @@ export class RpcChild {
 		if (!message) return;
 		this.messages.push(message);
 		if (message.role !== "assistant") return;
-		this.partialAssistant = undefined;
+		this.activity.partialAssistant = undefined;
 		this.usage.turns++;
 		this.usage.input += message.usage?.input ?? 0;
 		this.usage.output += message.usage?.output ?? 0;

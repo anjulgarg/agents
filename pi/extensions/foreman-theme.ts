@@ -17,7 +17,6 @@ import {
 	matchesKey,
 	truncateToWidth,
 	visibleWidth,
-	wrapTextWithAnsi,
 	type Component,
 	type EditorTheme,
 	type TUI,
@@ -29,8 +28,39 @@ import {
 	resolveCodexCredentials,
 	type CodexQuota,
 } from "./lib/codex-usage.ts";
+import { FAST_CREDIT_WARNING, priorityPayload, supportsCodexFast } from "./lib/codex-fast.ts";
+import { JOB_ACTIVITY_EVENT, JOB_STATUS_KEY, type JobActivity } from "./jobs/contracts.ts";
 import { createSubagentFooter } from "./lib/subagent-footer.ts";
+import {
+	CHILD_ACCOUNT_STATUS,
+	CHILD_MODEL_STATUS,
+	codexAccountFingerprint,
+	serveSharedQuota,
+} from "./lib/foreman-quota.ts";
 import { MODE_EVENT } from "./plan-mode/index.ts";
+import {
+	applyForemanEditorChrome,
+	foremanStatusSegments,
+	formatContextUsage,
+	formatCwd,
+	statusColor,
+	wrapFooterSegments,
+	type GitContext,
+	type SessionUsageTotals,
+} from "./lib/foreman-chrome.ts";
+export {
+	findEditorRuleIndex,
+	formatCacheHitRate,
+	formatEditorTopBorder,
+	formatExtensionStatuses,
+	formatGitBranch,
+	formatModelStatus,
+	formatSessionCost,
+	splitContextRail,
+	wrapFooterSegments,
+	type GitContext,
+	type SessionUsageTotals,
+} from "./lib/foreman-chrome.ts";
 
 /**
  * Cursor sits on `/command` plus at least one trailing space and no argument
@@ -51,106 +81,9 @@ export function isSlashCommandNamePrefix(prefix: string | undefined): boolean {
 	return typeof prefix === "string" && prefix.startsWith("/") && !prefix.slice(1).includes(" ");
 }
 
-const RESET_FG = "\x1b[39m";
 const FAST_MODE_PATH = join(getAgentDir(), "state", "fast-mode.json");
-const FAST_CREDIT_WARNING = "Fast mode uses 2x to 2.5x Codex credits.";
 const CODEX_USAGE_POLL_INTERVAL_MS = 60_000;
 const CODEX_USAGE_TIMEOUT_MS = 10_000;
-const BRANCH_ICON = "";
-const WORKTREE_ICON = "󰙅";
-
-const ANSI_PATTERN = /\x1b\[[0-9;]*m/g;
-const RAIL_LIGHT = "─";
-const RAIL_HEAVY = "━";
-/** Heavy left half, so the rail creeps by half a column instead of jumping. */
-const RAIL_HALF = "╸";
-/** An editor border rule, including its `↓ N more` overflow form. */
-const EDITOR_RULE_PATTERN = /^[─━╸]+(?: ↓ \d+ more [─━╸]*)?$/u;
-
-export interface GitContext {
-	branch?: string;
-	isLinkedWorktree: boolean;
-}
-
-function color(index: number, text: string): string {
-	return `\x1b[38;5;${index}m${text}${RESET_FG}`;
-}
-
-function fit(text: string, width: number): string {
-	return truncateToWidth(text, Math.max(0, width), "");
-}
-
-export function wrapFooterSegments(segments: readonly string[], width: number): string[] {
-	if (width <= 0) return [""];
-	const separator = " · ";
-	const lines: string[] = [];
-	let current = "";
-
-	for (const segment of segments) {
-		if (visibleWidth(segment) > width) {
-			if (current) lines.push(current);
-			const wrapped = wrapTextWithAnsi(segment, width);
-			lines.push(...wrapped.slice(0, -1));
-			current = wrapped.at(-1) ?? "";
-			continue;
-		}
-
-		if (!current) {
-			current = segment;
-			continue;
-		}
-
-		const candidate = `${current}${separator}${segment}`;
-		if (visibleWidth(candidate) <= width) current = candidate;
-		else {
-			lines.push(current);
-			current = segment;
-		}
-	}
-
-	if (current || lines.length === 0) lines.push(current);
-	return lines;
-}
-
-function formatCwd(cwd: string): string {
-	const home = process.env.HOME;
-	return home && cwd.startsWith(home) ? `~${cwd.slice(home.length)}` : cwd;
-}
-
-export function formatGitBranch(branch: string, isLinkedWorktree: boolean): string {
-	return `${isLinkedWorktree ? WORKTREE_ICON : BRANCH_ICON} ${branch}`;
-}
-
-export function formatModelStatus(
-	model: string,
-	thinkingLevel: string,
-	fastMode = false,
-	provider?: string,
-): string {
-	const displayModel = provider === "openrouter" ? model.replace(/^[^:]+:\s*/, "").trim() : model;
-	return `${fastMode ? "⚡ " : ""}${displayModel.toLowerCase()} ${thinkingLevel.toLowerCase()}`;
-}
-
-export function formatExtensionStatuses(statuses: ReadonlyMap<string, string>): string[] {
-	return [...statuses.entries()]
-		.sort(([left], [right]) => left.localeCompare(right))
-		.map(([, text]) =>
-			text
-				.replace(/[\r\n\t]/g, " ")
-				.replace(/ +/g, " ")
-				.trim(),
-		)
-		.filter(Boolean);
-}
-
-export function formatEditorTopBorder(width: number, sessionTitle: string | undefined): string {
-	const title = sessionTitle?.trim();
-	if (!title || width < 8) return "─".repeat(Math.max(0, width));
-	const compactTitle = truncateToWidth(title, Math.max(1, width - 6), "…");
-	const suffix = ` ${compactTitle} ──`;
-	return `${"─".repeat(Math.max(2, width - visibleWidth(suffix)))}${suffix}`;
-}
-
 const CONTEXT_USAGE_TTL_MS = 200;
 const SESSION_USAGE_TTL_MS = 200;
 const HERDR_SESSION_METADATA_SOURCE = "herdr:pi:session-name";
@@ -262,18 +195,6 @@ function invalidateFrameCaches(ctx: ExtensionContext): void {
 	sessionNameMemo = undefined;
 }
 
-export interface SessionUsageTotals {
-	/** Uncached prompt tokens. */
-	input: number;
-	output: number;
-	cacheRead: number;
-	cacheWrite: number;
-	/** Pi-compatible cache hit rate for the latest assistant response. */
-	latestCacheHitRate?: number;
-	/** Total session cost in USD, zero for subscription-backed models. */
-	cost: number;
-}
-
 function usageOf(entry: SessionEntry) {
 	if (entry.type === "message") {
 		if (entry.message.role === "assistant") return entry.message.usage;
@@ -307,23 +228,6 @@ export function computeSessionUsage(entries: readonly SessionEntry[]): SessionUs
 	return totals;
 }
 
-/** Pi's CH%: cache hit rate for the latest assistant response. */
-export function formatCacheHitRate(totals: SessionUsageTotals): string | undefined {
-	if (
-		(totals.cacheRead <= 0 && totals.cacheWrite <= 0) ||
-		totals.latestCacheHitRate === undefined
-	) {
-		return undefined;
-	}
-	return `ch ${totals.latestCacheHitRate.toFixed(1)}%`;
-}
-
-/** Total session cost, hidden while it is zero (subscription-backed models). */
-export function formatSessionCost(totals: SessionUsageTotals): string | undefined {
-	if (!(totals.cost > 0)) return undefined;
-	return `$${totals.cost.toFixed(2)}`;
-}
-
 interface SessionUsageMemo {
 	ctx: ExtensionContext;
 	totals: SessionUsageTotals;
@@ -354,35 +258,6 @@ export function contextRailPercent(ctx: ExtensionContext): number | undefined {
 	const contextWindow = ctx.model?.contextWindow;
 	if (!usage || usage.percent === null || !contextWindow) return undefined;
 	return Math.min(100, Math.max(0, usage.percent));
-}
-
-/**
- * Locate the editor's bottom rule. Autocomplete rows render below it, so the
- * rule is not reliably the last line; index 0 is the top border and is skipped.
- */
-export function findEditorRuleIndex(lines: readonly string[]): number {
-	for (let index = lines.length - 1; index > 0; index--) {
-		if (EDITOR_RULE_PATTERN.test((lines[index] ?? "").replace(ANSI_PATTERN, ""))) return index;
-	}
-	return -1;
-}
-
-/**
- * Split a border rule at `percent`, promoting spent columns to a heavy rule.
- * Only rule glyphs change, so the `↓ N more` indicator survives the overlay.
- */
-export function splitContextRail(rule: string, percent: number): { filled: string; free: string } {
-	const columns = [...rule];
-	const cells = (Math.min(100, Math.max(0, percent)) / 100) * columns.length;
-	let cut = Math.floor(cells);
-	const filled = columns
-		.slice(0, cut)
-		.map((column) => (column === RAIL_LIGHT ? RAIL_HEAVY : column));
-	if (cells - cut >= 0.5 && columns[cut] === RAIL_LIGHT) {
-		filled.push(RAIL_HALF);
-		cut += 1;
-	}
-	return { filled: filled.join(""), free: columns.slice(cut).join("") };
 }
 
 export function readGitContext(cwd: string): GitContext {
@@ -418,26 +293,12 @@ export function readGitContext(cwd: string): GitContext {
 function formatContext(ctx: ExtensionContext): string | undefined {
 	const usage = getMemoizedContextUsage(ctx);
 	const contextWindow = ctx.model?.contextWindow;
-	if (!usage || usage.percent === null || !contextWindow) return undefined;
-	const used = Math.round(usage.tokens / 1000);
-	const total = Math.round(contextWindow / 1000);
-	return `${used}k/${total}k (${Math.round(usage.percent)}%)`;
+	if (!usage || usage.tokens === null || usage.percent === null || !contextWindow) return undefined;
+	return formatContextUsage(usage.tokens, contextWindow, usage.percent);
 }
 
 function isCodexModel(ctx: ExtensionContext): boolean {
 	return ctx.model?.provider === "openai-codex";
-}
-
-function supportsFastMode(ctx: ExtensionContext): boolean {
-	if (!isCodexModel(ctx)) return false;
-	const id = ctx.model?.id;
-	return id === "gpt-5.4" || id === "gpt-5.5" || id?.startsWith("gpt-5.6-") === true;
-}
-
-function quotaColor(remaining: number, healthyColor: number): number {
-	if (remaining <= 10) return 203;
-	if (remaining <= 30) return 220;
-	return healthyColor;
 }
 
 function loadFastMode(): boolean {
@@ -481,7 +342,7 @@ function createHeader(theme: Theme, ctx: ExtensionContext): Component {
 				`${logo[1]}  ${theme.fg("muted", details)}`,
 				`${logo[2]}  ${theme.fg("muted", formatCwd(ctx.cwd))}`,
 			];
-			return ["", ...rows.map((row) => fit(row, width)), ""];
+			return ["", ...rows.map((row) => truncateToWidth(row, Math.max(0, width), "")), ""];
 		},
 		invalidate() {},
 	};
@@ -491,11 +352,12 @@ class PiEditor extends CustomEditor {
 	constructor(
 		tui: TUI,
 		theme: EditorTheme,
-		keybindings: KeybindingsManager,
+		private readonly appKeybindings: KeybindingsManager,
 		private readonly getSessionTitle: () => string | undefined,
 		private readonly getContextRailPercent: () => number | undefined,
+		private readonly manageJobs: () => boolean,
 	) {
-		super(tui, theme, keybindings, { paddingX: 0 });
+		super(tui, theme, appKeybindings, { paddingX: 0 });
 	}
 
 	private textBeforeCursor(): string {
@@ -511,7 +373,16 @@ class PiEditor extends CustomEditor {
 	}
 
 	handleInput(data: string): void {
+		if (
+			matchesKey(data, "down") &&
+			!this.getText() &&
+			!this.isShowingAutocomplete() &&
+			this.manageJobs()
+		)
+			return;
 		const editor = this as unknown as { autocompletePrefix?: string };
+		const acceptingCompactionArgument =
+			this.isShowingAutocomplete() && this.textBeforeCursor().startsWith("/compaction-model ");
 		const acceptingCommandName =
 			this.isShowingAutocomplete() && isSlashCommandNamePrefix(editor.autocompletePrefix);
 
@@ -519,7 +390,7 @@ class PiEditor extends CustomEditor {
 		// not fall through to file-path autocomplete.
 		if (
 			!this.isShowingAutocomplete() &&
-			this.keybindings.matches(data, "tui.input.tab") &&
+			this.appKeybindings.matches(data, "tui.input.tab") &&
 			isEmptySlashArgumentContext(this.textBeforeCursor())
 		) {
 			this.triggerArgumentAutocomplete(true);
@@ -549,31 +420,23 @@ class PiEditor extends CustomEditor {
 		// Chain into getArgumentCompletions so branch/worktree/model dropdowns
 		// appear without deleting and retyping the space.
 		if (
-			acceptingCommandName &&
-			this.keybindings.matches(data, "tui.input.tab") &&
+			(acceptingCommandName || acceptingCompactionArgument) &&
+			this.appKeybindings.matches(data, "tui.input.tab") &&
 			!this.isShowingAutocomplete() &&
-			isEmptySlashArgumentContext(this.textBeforeCursor())
+			this.textBeforeCursor().endsWith(" ")
 		) {
 			this.triggerArgumentAutocomplete(false);
 		}
 	}
 
 	render(width: number): string[] {
-		const lines = super.render(width);
-		const sessionTitle = this.getSessionTitle();
-		if (lines.length > 0 && sessionTitle) {
-			lines[0] = this.borderColor(formatEditorTopBorder(width, sessionTitle));
-		}
-		// The bottom rule doubles as a context-usage gauge: spent width is drawn
-		// heavy, free width keeps the ordinary border. Same border colour throughout.
-		const percent = this.getContextRailPercent();
-		const ruleIndex = percent === undefined ? -1 : findEditorRuleIndex(lines);
-		if (percent !== undefined && ruleIndex > 0) {
-			const rule = (lines[ruleIndex] ?? "").replace(ANSI_PATTERN, "");
-			const { filled, free } = splitContextRail(rule, percent);
-			lines[ruleIndex] = this.borderColor(`${filled}${free}`);
-		}
-		return lines;
+		return applyForemanEditorChrome(
+			super.render(width),
+			width,
+			this.borderColor,
+			this.getSessionTitle(),
+			this.getContextRailPercent(),
+		);
 	}
 }
 
@@ -592,45 +455,31 @@ export function createFooter(
 	return {
 		dispose: unsubscribe,
 		render(width: number): string[] {
-			const model = ctx.model?.name ?? ctx.model?.id ?? "No model";
-			const quota = isCodexModel(ctx) ? getCodexQuota() : undefined;
-			const branch = footerData.getGitBranch();
 			const mode = getMode();
-			const context = formatContext(ctx);
-			const sessionUsage = getMemoizedSessionUsage(ctx);
-			const cacheHitRate = formatCacheHitRate(sessionUsage);
-			const sessionCost = formatSessionCost(sessionUsage);
+			const rows = activeRows?.(width) ?? [];
+			const statuses = new Map(footerData.getExtensionStatuses());
+			const jobs = statuses.get(JOB_STATUS_KEY);
+			statuses.delete(JOB_STATUS_KEY);
+			statuses.delete("mcp");
+			statuses.delete("plan-mode");
 			const segments = [
-				mode === "plan" ? color(214, "plan") : color(78, "auto"),
-				branch ? color(150, formatGitBranch(branch, isLinkedWorktree())) : undefined,
-				color(117, formatCwd(ctx.cwd)),
-				color(
-					183,
-					formatModelStatus(
-						model,
-						getThinkingLevel(),
-						isFastMode() && supportsFastMode(ctx),
-						ctx.model?.provider,
-					),
-				),
-				context ? color(117, context) : undefined,
-				quota?.fiveHourRemaining !== undefined
-					? color(quotaColor(quota.fiveHourRemaining, 222), `5h ${quota.fiveHourRemaining}%`)
-					: undefined,
-				quota?.weeklyRemaining !== undefined
-					? color(quotaColor(quota.weeklyRemaining, 150), `7d ${quota.weeklyRemaining}%`)
-					: undefined,
-				cacheHitRate ? color(122, cacheHitRate) : undefined,
-				sessionCost ? color(211, sessionCost) : undefined,
-			].filter((segment): segment is string => Boolean(segment));
-
-			const extensionStatuses = footerData.getExtensionStatuses();
-			const filteredStatuses = new Map(
-				[...extensionStatuses].filter(([key]) => key !== "mcp" && key !== "plan-mode"),
-			);
-			segments.push(...formatExtensionStatuses(filteredStatuses));
-
-			return [...wrapFooterSegments(segments, width), ...(activeRows?.(width) ?? [])];
+				mode === "plan" ? statusColor(214, "plan") : statusColor(78, "auto"),
+				...(jobs ? [rows.length ? jobs : jobs.replace("/jobs", "↓ to manage")] : []),
+				...foremanStatusSegments({
+					branch: footerData.getGitBranch() ?? undefined,
+					isLinkedWorktree: isLinkedWorktree(),
+					cwd: ctx.cwd,
+					model: ctx.model?.name ?? ctx.model?.id ?? "No model",
+					thinking: getThinkingLevel(),
+					provider: ctx.model?.provider,
+					fastMode: isFastMode() && supportsCodexFast(ctx.model),
+					context: formatContext(ctx),
+					quota: isCodexModel(ctx) ? getCodexQuota() : undefined,
+					usage: getMemoizedSessionUsage(ctx),
+					statuses,
+				}),
+			];
+			return [...wrapFooterSegments(segments, width), ...rows];
 		},
 		invalidate() {},
 	};
@@ -640,13 +489,27 @@ export default function (pi: ExtensionAPI) {
 	let fastMode = loadFastMode();
 	let linkedWorktree = false;
 	let codexQuota: CodexQuota | undefined;
+	let quotaAccount: string | undefined;
 	let usagePollTimer: ReturnType<typeof setInterval> | undefined;
 	let usagePollAbort: AbortController | undefined;
 	let usagePollInFlight = false;
 	let agentMode = "auto";
 	let footerCtx: ExtensionContext | undefined;
+	const stopSharingQuota = serveSharedQuota(pi, () =>
+		codexQuota && quotaAccount && footerCtx?.model?.provider === "openai-codex"
+			? { quota: codexQuota, account: quotaAccount, provider: "openai-codex" }
+			: undefined,
+	);
 
 	const subagents = createSubagentFooter(pi);
+	let openJobs: JobActivity["open"];
+	const stopJobs = pi.events.on(JOB_ACTIVITY_EVENT, (data) => {
+		openJobs = (data as JobActivity).open;
+	});
+	pi.on("session_shutdown", () => {
+		stopJobs?.();
+		openJobs = undefined;
+	});
 	const installFooter = (ctx: ExtensionContext): void => {
 		if (ctx.mode !== "tui") return;
 		ctx.ui.setFooter((tui, theme, footerData) => {
@@ -674,7 +537,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	const refreshCodexQuota = async (ctx: ExtensionContext): Promise<void> => {
-		if (!isCodexModel(ctx) || usagePollInFlight) return;
+		if (ctx.mode !== "tui" || !isCodexModel(ctx) || usagePollInFlight) return;
 		usagePollInFlight = true;
 		usagePollAbort = new AbortController();
 		const timeout = setTimeout(() => usagePollAbort?.abort(), CODEX_USAGE_TIMEOUT_MS);
@@ -686,6 +549,7 @@ export default function (pi: ExtensionAPI) {
 			});
 			const nextQuota = codexQuotaFromUsage(report);
 			if (!nextQuota) return;
+			quotaAccount = codexAccountFingerprint(credentials.accountId);
 			codexQuota = nextQuota;
 			installFooter(ctx);
 		} catch {
@@ -702,7 +566,9 @@ export default function (pi: ExtensionAPI) {
 		handler: async (args, ctx) => {
 			const action = args.trim().toLowerCase();
 			if (action === "status") {
-				const availability = supportsFastMode(ctx) ? "available" : "unavailable for this model";
+				const availability = supportsCodexFast(ctx.model)
+					? "available"
+					: "unavailable for this model";
 				ctx.ui.notify(`Fast mode is ${fastMode ? "on" : "off"} (${availability}).`, "info");
 				return;
 			}
@@ -712,7 +578,7 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			const enabled = action === "on" ? true : action === "off" ? false : !fastMode;
-			if (enabled && !supportsFastMode(ctx)) {
+			if (enabled && !supportsCodexFast(ctx.model)) {
 				ctx.ui.notify("Fast mode requires a supported OpenAI Codex model.", "error");
 				return;
 			}
@@ -736,9 +602,8 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("before_provider_request", (event, ctx) => {
-		if (!fastMode || !supportsFastMode(ctx)) return;
-		if (!event.payload || typeof event.payload !== "object" || Array.isArray(event.payload)) return;
-		return { ...event.payload, service_tier: "priority" };
+		if (!fastMode || !supportsCodexFast(ctx.model)) return;
+		return priorityPayload(event.payload);
 	});
 
 	pi.on("message_end", (_event, ctx) => {
@@ -763,13 +628,34 @@ export default function (pi: ExtensionAPI) {
 		syncHerdrSessionName(event.name, ctx);
 	});
 
+	// Passive RPC display metadata. Do not read auth or infer an account from the provider alone.
+	const childModelStatus = (ctx: ExtensionContext): void => {
+		if (ctx.mode !== "rpc" || process.env.PI_SUBAGENT_CHILD !== "1" || !ctx.model) return;
+		const { id, name, provider } = ctx.model;
+		ctx.ui.setStatus(
+			CHILD_MODEL_STATUS,
+			JSON.stringify({ id, name, provider, thinking: pi.getThinkingLevel() }),
+		);
+	};
+	pi.on("thinking_level_select", (_event, ctx) => childModelStatus(ctx));
+	pi.on("after_provider_response", (event, ctx) => {
+		if (ctx.mode !== "rpc" || process.env.PI_SUBAGENT_CHILD !== "1" || !isCodexModel(ctx)) return;
+		const account = Object.entries(event.headers).find(
+			([key]) => key.toLowerCase() === "chatgpt-account-id",
+		)?.[1];
+		ctx.ui.setStatus(CHILD_ACCOUNT_STATUS, codexAccountFingerprint(account));
+	});
 	pi.on("model_select", (_event, ctx) => {
+		childModelStatus(ctx);
+		if (ctx.mode === "rpc" && process.env.PI_SUBAGENT_CHILD === "1")
+			ctx.ui.setStatus(CHILD_ACCOUNT_STATUS, undefined);
 		invalidateFrameCaches(ctx);
 		installFooter(ctx);
 		void refreshCodexQuota(ctx);
 	});
 
 	pi.on("session_shutdown", () => {
+		stopSharingQuota?.();
 		if (usagePollTimer) clearInterval(usagePollTimer);
 		usagePollTimer = undefined;
 		usagePollAbort?.abort();
@@ -777,6 +663,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", (_event, ctx) => {
+		childModelStatus(ctx);
 		invalidateFrameCaches(ctx);
 		if (ctx.mode !== "tui") return;
 
@@ -798,6 +685,11 @@ export default function (pi: ExtensionAPI) {
 					keybindings,
 					() => getMemoizedSessionName(() => pi.getSessionName()),
 					() => contextRailPercent(ctx),
+					() => {
+						if (!openJobs) return false;
+						openJobs();
+						return true;
+					},
 				),
 		);
 		void refreshCodexQuota(ctx);

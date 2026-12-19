@@ -202,17 +202,18 @@ export class JobReceiptLine implements Component {
 		private readonly theme: Theme,
 		private readonly segments: JobReceiptSegments | string,
 		private readonly bodyColor: string = "muted",
+		private readonly prefix: string = JOB_PREFIX,
 	) {}
 
 	render(width: number): string[] {
 		const renderWidth = Math.max(1, width - CHAT_PADDING);
-		const prefixWidth = visibleWidth(JOB_PREFIX);
+		const prefixWidth = visibleWidth(this.prefix);
 		const padding = " ".repeat(CHAT_PADDING);
-		const prefix = this.theme.fg("toolTitle", this.theme.bold(JOB_PREFIX));
+		const prefix = this.theme.fg("toolTitle", this.theme.bold(this.prefix));
 		if (typeof this.segments === "string") {
 			const bodyText = oneLine(this.segments);
 			if (renderWidth <= prefixWidth) {
-				return [`${padding}${truncateToWidth(`${JOB_PREFIX}${bodyText}`, renderWidth, "")}`];
+				return [`${padding}${truncateToWidth(`${this.prefix}${bodyText}`, renderWidth, "")}`];
 			}
 			const body = truncateToWidth(bodyText, renderWidth - prefixWidth, "…");
 			return [`${padding}${prefix}${this.theme.fg(this.bodyColor, body)}`];
@@ -220,7 +221,7 @@ export class JobReceiptLine implements Component {
 
 		const plain = plainReceiptBody(this.segments);
 		if (renderWidth <= prefixWidth) {
-			return [`${padding}${truncateToWidth(`${JOB_PREFIX}${plain}`, renderWidth, "")}`];
+			return [`${padding}${truncateToWidth(`${this.prefix}${plain}`, renderWidth, "")}`];
 		}
 
 		const bodyWidth = renderWidth - prefixWidth;
@@ -335,7 +336,7 @@ const JobParams = Type.Object({
 	}),
 	label: Type.Optional(
 		Type.String({
-			description: `Short label shown on the job row (max ${MAX_JOB_LABEL_LENGTH} characters)`,
+			description: `Describe the task, e.g. Running tests, not the command (max ${MAX_JOB_LABEL_LENGTH} characters)`,
 		}),
 	),
 	cwd: Type.Optional(
@@ -427,7 +428,12 @@ export function registerJobTools(
 			const cwd = resolveJobCwd(params.cwd, ctx.cwd, isDirectory);
 			const timeoutMs = resolveJobTimeoutMs(params.timeout);
 
-			const job = manager.start({ command, cwd, label: label || undefined, timeoutMs });
+			const job = manager.start({
+				command,
+				cwd,
+				label: label && label !== oneLine(command) ? label : "Background command",
+				timeoutMs,
+			});
 			options.onJobStarted?.(job);
 
 			const details: JobStartDetails = {

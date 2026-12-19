@@ -63,34 +63,89 @@ installed by the stack:
 
 ## Activity
 
-Interactive Pi shows one spinner with elapsed time. For long tasks, the model can call `announce_step`
-alongside real work to replace `Working` with a short phase label. Labels do not add transcript rows.
-Only successful edits and writes leave a muted file count before the final assistant message.
+The live action tree renders in the conversation, in the first quiet tool row for that message.
+Pi shows pending `Steering:` and `Follow-up:` messages below it, above the separate animated
+`Working…` indicator. Steering takes effect at the next interruption point; follow-ups wait for
+completion. Only delivery starts a new tree. Pi still owns queue ordering and editing.
+
+The bottom flower shows total active time, generated tokens (`↓`), input tokens (`↑`) and Pi’s
+current thinking level. Totals cover all requests in this run. While streaming, the input estimate
+comes from context usage and output is estimated from new text, thinking and tool arguments.
+Provider totals replace estimates when available. Cached input counts toward `↑`.
+
+Once operations finish, the tree folds into `✻ Worked for 8s · done 3:34 PM` as the response starts,
+before text appears. More tool calls after commentary open a new tree. Only the terminal response
+saves the summary. The local clock and elapsed time stay fixed while the answer streams and on replay. `Ctrl+O` reveals file, tool and token counts.
 New turns no longer add a horizontal divider. Resumed sessions hide old dividers too.
-A parent turn
-triggered only by a hidden subagent completion wake does not create a receipt unless it performs tool
+A parent turn triggered only by a hidden subagent completion wake does not create a receipt unless it performs tool
 work. New no-op wake responses suppress the `(blank)` sentinel; persisted no-op wake receipts and their
 separators stay hidden when older sessions render. Failure labels and error coloring are omitted. Other
 historical legacy announcement receipts remain readable.
 
-## Bottom activity panel
+## Inline action tree
 
-Live async commands, subagent activity, and todos share one fixed panel above the editor instead of
-animating transcript rows. The panel is capped at 10 lines and inserts a blank line between visible
-sections. Async commands appear first with up to 3 lines, subagents next with 1 line, and todos last
-with up to 6 lines. When the combined cap applies, earlier sections reserve space for later ones and
-each overflowing section uses a `+ N more` hint.
+A solid dot pulses between accent and dim every 500 ms while the batch runs. Its elapsed time
+excludes blocking prompts, stops when work finishes, and restarts for the next batch. The
+independent bottom flower keeps showing total run time.
+
+```text
+ ● Running authentication tests… · 2s
+  ⎿  $ npm test -- auth.test.ts
+
+ Steering: Include the sign-out flow too.
+ ✽ Working… (12s · ↓ 302 tokens · ↑ 5k tokens · medium effort)
+```
+
+Elapsed times start at `<0.1s`, use tenths during the first second, then show whole seconds.
+Bash asks for a `label` of at most ten words before `command`. Headings wrap instead of clipping. A single
+command keeps its label after completion. If the label is missing, the heading falls back to the
+current phase, then `Running shell command`. A single file operation uses its verb and filename. Mixed batches count calls by
+operation and sum actual successful edit diffs. Writes show lines written, not invented additions.
+`announce_step` can supply a fallback phase label and never creates a row or a model request.
+
+```text
+ ● Making 1 edit +2 −1, running 2 shell commands… · 4s
+  ├─ ✓ scratchpad.md
+  └─ $ sleep 5 && cat scratchpad.md
+```
+
+Up to four child rows are visible, all muted gray. A single child uses `⎿`; multiple children use
+connected `├─` and `└─` branches. Active operations take priority over completed results. Calls appear
+as arguments stream. If a file change or Bash preview has not yet rendered, the tool yields for its
+first frame (up to 40 ms). Only execution results produce `✓` or `✗`. Ctrl+O shows individual calls
+and results instead of the live tree. Toggling details does not add status lines to the transcript.
+
+Bash previews the command as it streams, withholding the unfinished word. The final preview is
+clipped to the terminal width.
+Consecutive Bash calls reuse one row. In a Bash-only batch the heading and command stay paired
+for 1,000 ms before switching to the latest call, skipping intermediate previews. Streaming updates
+for the same call, failures, masked previews, and the final answer do not wait for this hold. A completed
+batch reads `Ran 4 commands` or `Ran 4 commands · 1 failed`. Common credential patterns suppress the
+entire preview. This is best effort: do not put secrets in commands or labels. Tool history is unchanged.
+
+Successful Bash-only groups show just `Ran N shell commands`. Mixed batches and failures keep
+the details. Codex and Ollama web search use a short research label and a query count in the
+same tree. `Ctrl+O` reveals the full queries and results.
+
+## Background jobs and bottom activity panel
+
+Running jobs share one footer count. Press `↓` in an empty Foreman editor to open the job list,
+or use `/jobs` when subagents own `↓`. Select with the arrows, press Enter for live output, or
+press `x` twice to stop the selected job. Esc returns to the list or closes it.
+
+Completion receipts track only jobs still running from that turn. Each terminal job produces
+one outcome line with its label, status and duration, never a command or captured output.
+Starting a job or retrieving its output never counts as success. No extra model request is needed.
+
+The shared panel remains capped at 10 lines, including separators, for other sections such as todos.
 
 Extensions add declarative sections through the shared TUI bottom-panel compositor. It centralizes
 ordering, allocation, truncation, separators, repaint scheduling, and cleanup so future sections do
 not need another fixed widget or animation loop. A Jiti-safe process-wide coordinator owns every
 project-controlled visual frame source and synchronously batches their render requests onto 100 ms
-boundaries; slower requests round up to a multiple of that cadence. Tool and job shimmer, panel
-activity, and full-screen extension spinners all subscribe to that clock. The `Working` indicator uses
-single-frame updates from the same coordinator instead of Pi's independent 80 ms loader timer. It
-advances every glyph in sequence without frame skipping.
-Completed jobs leave the panel. With `minimal-mode`, Bash output and job receipts, including
-nonzero exits, appear only when expanded with `Ctrl+O`.
+boundaries; slower requests round up to a multiple of that cadence. Tool shimmer, panel
+activity, and full-screen extension spinners all subscribe to that clock. Pi’s loader cycles through the flower frames while work is active. The completion line stays still.
+With `minimal-mode`, full Bash output and job tool details appear only when expanded with `Ctrl+O`.
 
 ## Todo lifecycle
 

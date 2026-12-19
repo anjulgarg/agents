@@ -4,6 +4,8 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 
 import {
 	JOB_MANAGEMENT_TOOLS,
+	JOB_ACTIVITY_EVENT,
+	JOB_FINISHED_EVENT,
 	isTerminalJobStatus,
 	type JobManagerApi,
 	type JobResult,
@@ -12,14 +14,12 @@ import {
 	type PersistedJobRecord,
 } from "./contracts.ts";
 import {
-	ASYNC_ACTIVITY_REFRESH_MS,
 	JOB_STATE_ENTRY_TYPE,
 	JOB_WAKE_MESSAGE_TYPE,
 	latestJobRecords,
 	registerJobsExtension,
 	default as jobsExtensionDefault,
 } from "./index.ts";
-import { SHIMMER_TIMING } from "../lib/tui/index.ts";
 import {
 	DEFAULT_JOB_TIMEOUT_SECONDS,
 	JOB_TOOLS,
@@ -58,12 +58,6 @@ const taggedTheme = {
 } as any;
 
 const directories = new Set(["/repo", "/repo/sub", "/elsewhere"]);
-
-assert(
-	"job activity derives its repaint cadence from the shared shimmer contract",
-	ASYNC_ACTIVITY_REFRESH_MS === SHIMMER_TIMING.frameIntervalMs && ASYNC_ACTIVITY_REFRESH_MS === 100,
-	JSON.stringify({ ASYNC_ACTIVITY_REFRESH_MS, SHIMMER_TIMING }),
-);
 
 function makeSnapshot(overrides: Partial<JobSnapshot> = {}): JobSnapshot {
 	return {
@@ -184,6 +178,8 @@ class FakeManager implements JobManagerApi {
 }
 
 class FakePi {
+	published: Array<{ name: string; data: unknown }> = [];
+	events = { emit: (name: string, data: unknown) => this.published.push({ name, data }) };
 	tools = new Map<string, any>();
 	handlers = new Map<string, (event: any, ctx: any) => any>();
 	renderers = new Map<string, any>();
@@ -1099,20 +1095,25 @@ function testManagementRowVisibility(): void {
 	);
 }
 
-async function testFixedActivityPanel(): Promise<void> {
+async function testJobFooter(): Promise<void> {
 	const pi = new FakePi(["bash"]);
 	const manager = new FakeManager();
-	registerJobsExtension(pi as any, { createManager: () => manager, isDirectory: () => true });
-	let widget: any;
-	let renderRequests = 0;
-	const tui = { requestRender: () => renderRequests++ } as any;
-	const ui = {
-		theme: plainTheme,
-		setWidget: (_key: string, content: any) => {
-			widget?.dispose?.();
-			widget = typeof content === "function" ? content(tui, plainTheme) : undefined;
+	let persist!: (record: PersistedJobRecord) => void;
+	registerJobsExtension(pi as any, {
+		createManager: (options) => {
+			persist = options.persist!;
+			return manager;
 		},
-	} as any;
+		isDirectory: () => true,
+	});
+	let status: string | undefined;
+	let opened = 0;
+	const ui = {
+		setStatus: (_: string, value?: string) => (status = value),
+		custom: async () => {
+			opened++;
+		},
+	};
 	const ctx = {
 		mode: "tui",
 		cwd: "/repo",
@@ -1124,23 +1125,42 @@ async function testFixedActivityPanel(): Promise<void> {
 	for (let index = 1; index <= 5; index++) {
 		await jobTool.execute(
 			`call-${index}`,
-			{ command: `command-${index}`, label: `label-${index}` },
+			{ command: `command-${index}`, label: index === 2 ? undefined : `Running checks ${index}` },
 			undefined,
 			undefined,
 			ctx,
 		);
 	}
-	const running = widget.render(80).map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, ""));
+	const activity = pi.published.at(-1);
 	assert(
-		"running async commands occupy the fixed panel with command text and overflow",
-		running.length === 3 &&
-			running[0]!.includes("& command-1 · 4.2s") &&
-			!running[0]!.includes("running") &&
-			!running[0]!.includes("label-1") &&
-			running[2]!.includes("+ 3 more async commands"),
-		JSON.stringify(running),
+		"jobs share one short footer count",
+		status === "5 jobs · /jobs" && activity?.name === JOB_ACTIVITY_EVENT,
+		JSON.stringify({ status, activity }),
 	);
-
+	(activity!.data as any).open();
+	assert("footer opens the existing job manager", opened === 1, String(opened));
+	pi.published = [];
+	const snapshot = manager.status()[0]!;
+	persist({ snapshot });
+	assert(
+		"running snapshots do not announce success",
+		!pi.published.length,
+		JSON.stringify(pi.published),
+	);
+	persist({ snapshot: { ...snapshot, status: "completed" } });
+	assert(
+		"completion event contains only identity, label, outcome and duration",
+		pi.published.length === 1 &&
+			pi.published[0].name === JOB_FINISHED_EVENT &&
+			JSON.stringify(pi.published[0].data) ===
+				JSON.stringify({
+					jobId: snapshot.jobId,
+					label: snapshot.label,
+					status: "completed",
+					durationMs: snapshot.durationMs,
+				}),
+		JSON.stringify(pi.published),
+	);
 	for (const job of manager.status()) {
 		manager.setJob({
 			...job,
@@ -1149,9 +1169,9 @@ async function testFixedActivityPanel(): Promise<void> {
 		});
 	}
 	assert(
-		"completed async commands leave the panel and stop its animation host",
-		widget === undefined && renderRequests > 0,
-		JSON.stringify({ widget: Boolean(widget), renderRequests }),
+		"last completion clears the footer and navigation",
+		status === undefined && !(pi.published.at(-1)?.data as any).open,
+		JSON.stringify(pi.published),
 	);
 	await pi.handlers.get("session_shutdown")!({ type: "session_shutdown", reason: "quit" }, ctx);
 }
@@ -1373,5 +1393,5 @@ testTranscriptLivenessAndStyling();
 testExpandedLiveDetailsStayStatic();
 testExpandedDetailsAndErrors();
 testManagementRowVisibility();
-await testFixedActivityPanel();
+await testJobFooter();
 await testLifecycleAndPersistence();
