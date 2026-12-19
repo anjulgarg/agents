@@ -292,6 +292,7 @@ the sole in-progress item starts the next open item, and the widget hides when e
 The five visible widget slots prioritize unfinished items in list order. When fewer than five unfinished
 items remain, the latest completed items in list order fill the leading slots; older completed items move
 behind the `+ N more` overflow hint. Compact mutation receipts omit the repeated full queue; `/todos`
-and tool details still expose the complete state. Open todos never start a model turn at settlement. A changed queue is attached to the next turn;
-unchanged snapshots are skipped. Continue actionable work before ending a turn. An explicit
-`/todos:add` still requests a follow-up. Only mark work complete after verification.
+and tool details still expose the complete state. A changed queue is attached to the next turn;
+unchanged snapshots are skipped. Agent-created todos never start a turn. `/todos:add` starts work
+immediately when idle. During a run, additions share one follow-up with the latest unfinished list
+when the run settles. Aborting the run cancels that follow-up. Only mark work complete after verification.

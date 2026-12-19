@@ -424,7 +424,7 @@ export default function todoExtension(pi: ExtensionAPI) {
 	let currentCtx: ExtensionContext | undefined;
 	let todoPanel: BottomPanel | undefined;
 	let todoSection: BottomPanelSectionHandle | undefined;
-	let addFollowUpQueued = false;
+	let addFollowUpPending = false;
 	let lastTodoContextState: string | undefined;
 
 	const cloneTodos = (items: Todo[]): Todo[] => items.map((todo) => ({ ...todo }));
@@ -621,11 +621,9 @@ export default function todoExtension(pi: ExtensionAPI) {
 	};
 
 	/** Only explicit /todos:add requests can start a turn. Coalesce pending additions. */
-	const queueAddFollowUp = (): void => {
-		if (addFollowUpQueued) return;
+	const sendAddFollowUp = (): void => {
 		const checklist = formatActiveChecklist(todos);
 		if (!checklist) return;
-		addFollowUpQueued = true;
 		pi.sendMessage(
 			{
 				customType: TODO_RECONCILIATION_TYPE,
@@ -657,14 +655,14 @@ export default function todoExtension(pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		currentCtx = ctx;
-		addFollowUpQueued = false;
+		addFollowUpPending = false;
 		lastTodoContextState = undefined;
 		reconstruct(ctx);
 		updateWidget(ctx);
 	});
 	pi.on("session_tree", async (_event, ctx) => {
 		currentCtx = ctx;
-		addFollowUpQueued = false;
+		addFollowUpPending = false;
 		lastTodoContextState = undefined;
 		reconstruct(ctx);
 		updateWidget(ctx);
@@ -677,8 +675,14 @@ export default function todoExtension(pi: ExtensionAPI) {
 		currentCtx = undefined;
 	});
 
+	pi.on("agent_settled", ({ aborted }) => {
+		if (!addFollowUpPending) return;
+		addFollowUpPending = false;
+		if (!aborted) sendAddFollowUp();
+	});
+
 	pi.on("before_agent_start", () => {
-		addFollowUpQueued = false;
+		addFollowUpPending = false;
 		const state = todoContextState();
 		if (state === lastTodoContextState) return;
 		if (state === EMPTY_TODO_CONTEXT_STATE && lastTodoContextState === undefined) return;
@@ -983,7 +987,10 @@ export default function todoExtension(pi: ExtensionAPI) {
 				return;
 			}
 			const todo = addTodos([text], ctx)[0]!;
-			queueAddFollowUp();
+			if (!addFollowUpPending) {
+				addFollowUpPending = true;
+				if (ctx.isIdle()) sendAddFollowUp();
+			}
 			ctx.ui.notify(`Queued todo #${todo.id}: ${todo.text}`, "info");
 		},
 	});
@@ -997,7 +1004,7 @@ export default function todoExtension(pi: ExtensionAPI) {
 				return;
 			}
 			todos = [];
-			addFollowUpQueued = false;
+			addFollowUpPending = false;
 			persist();
 			updateWidget(ctx);
 			ctx.ui.notify(`Cleared ${count} todo${count === 1 ? "" : "s"}`, "info");

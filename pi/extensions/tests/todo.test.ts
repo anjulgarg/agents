@@ -62,6 +62,7 @@ assert("registers /todos:clear command", Boolean(clearCommand), "missing clear c
 function context(overrides: any = {}): any {
 	return {
 		mode: "tui",
+		isIdle: () => true,
 		hasUI: true,
 		sessionManager: { getBranch: () => [] },
 		ui: {
@@ -1042,4 +1043,37 @@ assert(
 		!boundedContent.includes("Bounded task 39") &&
 		boundedContent.length < 9_000,
 	JSON.stringify({ boundedPrompt, length: boundedContent.length }),
+);
+
+await clearCommand.handler("", clearCtx);
+const busy = context({ isIdle: () => false });
+const settle = (aborted = false) => handlers.get("agent_settled")?.({ aborted }, context());
+const baseline = sentMessages.length;
+const original = await run("replace", { items: ["Original work"] });
+await addCommand.handler("First addition", busy);
+await addCommand.handler("Latest addition", busy);
+await run("complete", { id: original.details.todos[0].id });
+assert("busy additions wait until settlement", sentMessages.length === baseline, "sent early");
+await settle();
+await settle();
+const followUp = sentMessages.at(-1)?.message.content;
+assert(
+	"one follow-up includes both additions and omits completed work",
+	sentMessages.length === baseline + 1 &&
+		followUp.includes("First addition") &&
+		followUp.includes("Latest addition") &&
+		!followUp.includes("Original work"),
+	JSON.stringify(followUp),
+);
+await addCommand.handler("Do not restart after Escape", busy);
+await settle(true);
+await settle();
+await addCommand.handler("Cleared before settlement", busy);
+await clearCommand.handler("", clearCtx);
+await run("add", { text: "Agent-created work" });
+await settle();
+assert(
+	"aborted, cleared and agent-created work do not trigger follow-ups",
+	sentMessages.length === baseline + 1,
+	JSON.stringify(sentMessages),
 );
