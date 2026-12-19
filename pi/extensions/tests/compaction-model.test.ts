@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import {
 	CHECKPOINT_INSTRUCTIONS,
@@ -720,7 +721,7 @@ async function adaptiveTests(): Promise<void> {
 		usage: { input: 900, output: 90, cost: { total: 0.01 } },
 	};
 	let settings = { ...defaults };
-	const manager = SessionManager.inMemory("/tmp/foreman-adaptive");
+	const manager = SessionManager.create(dir, dir);
 	manager.appendMessage(user("start the task") as any);
 	manager.appendMessage(say("working") as any);
 	const actx: any = {
@@ -756,7 +757,8 @@ async function adaptiveTests(): Promise<void> {
 	registerCompactionModel(
 		{
 			getThinkingLevel: () => "off",
-			appendEntry: (kind: string) => manager.appendCustomEntry(kind),
+			registerEntryRenderer: (kind: string, render: unknown) => handlers.set(kind, render),
+			appendEntry: (kind: string, data?: unknown) => manager.appendCustomEntry(kind, data),
 			// Pi's merged settings; nothing is read from disk.
 			getSettings: () => ({ compaction: { ...settings } }),
 			registerCommand: (name: string, command: unknown) => handlers.set(name, command),
@@ -863,12 +865,34 @@ async function adaptiveTests(): Promise<void> {
 	assert.equal(reused.usage.input, 900);
 	assert.equal(reused.details.foremanCheckpoint, true);
 	assert.match(reused.summary, /CHECKPOINT SUMMARY/);
+	const noticeCount = notices.length;
 	await finish(reused);
-	assert.match(
-		notices.at(-1)!,
-		/adaptive · checkpoint reused · 0 requests now · generated in \d+\.\ds with 1 request · 900 in/,
+	assert.equal(notices.length, noticeCount);
+	const receipt = () => {
+		const entry = manager.buildContextEntries().at(-1);
+		assert.ok(entry?.type === "custom" && entry.customType === "foreman-compaction-receipt");
+		return entry;
+	};
+	const reopened = SessionManager.open(manager.getSessionFile()!, dir);
+	const saved = reopened.buildContextEntries().at(-1);
+	assert.ok(saved?.type === "custom" && saved.customType === receipt().customType);
+	assert.deepEqual(
+		reopened.buildSessionProjection().messages,
+		manager.buildSessionProjection().messages,
 	);
-	assert.doesNotMatch(notices.at(-1)!, /warning/);
+	const render = (expanded: boolean, width: number) =>
+		handlers
+			.get(saved.customType)(saved, { expanded }, { fg: (_: string, text: string) => text })
+			.render(width) as string[];
+	assert.match(render(false, 100).join("\n"), /adaptive · checkpoint reused/);
+	assert.match(render(false, 100).join("\n"), /123.5k → ~\d+ tokens .*\$0.00 now/);
+	assert.match(render(false, 100).join("\n"), /generated in \d+\.\ds · ~\$0.0100/);
+	assert.match(
+		render(true, 180).join("\n"),
+		/checkpoint reused · 0 requests now · generated in \d+\.\ds with 1 request · 900 in/,
+	);
+	assert.ok(render(true, 28).every((line) => visibleWidth(line) <= 28));
+	assert.ok(!JSON.stringify(saved).includes("CHECKPOINT SUMMARY"));
 	assert.deepEqual(
 		(manager.buildSessionProjection().messages as any[]).map((x) => x.role),
 		["compactionSummary"],
@@ -1036,6 +1060,7 @@ async function adaptiveTests(): Promise<void> {
 	release();
 	await settle();
 	await finish(fallback.compaction);
+	assert.match(JSON.stringify(receipt().data), /checkpoint miss/);
 
 	// A failed checkpoint is not retried this cycle; hybrid then native fallback still work.
 	manager.appendMessage(user("fails") as any);
@@ -1056,4 +1081,16 @@ async function adaptiveTests(): Promise<void> {
 	manager.appendMessage(result("big", "q".repeat(1_000_000)) as any);
 	const oversize = await before();
 	assert.equal(oversize.compaction.details.foremanCheckpoint, undefined);
+	emit("session_compact_failed");
+	const finishNative = () => {
+		const id = manager.appendCompaction("Native", null, 10000);
+		emit("session_compact", { compactionEntry: manager.getEntry(id), fromExtension: false });
+		return JSON.stringify(receipt().data);
+	};
+	actx.scopedModels = [{ model: other }];
+	assert.equal(await before(), undefined);
+	assert.match(finishNative(), /native fallback.*cost unavailable.*Reason:/);
+	await preferenceCommand("clear");
+	assert.equal(await before(), undefined);
+	assert.match(finishNative(), /"status":"native"/);
 }

@@ -78,10 +78,16 @@ to close. Reopen to refresh. The inspector does not send prompts, run tools or s
 - **Tool output and summaries** use the active context after compaction. Token counts and savings
   are estimates from tool results and their summary metadata, not provider billing. Request-only
   changes such as duplicate-read masking can make actual input smaller.
-- **Cache and usage** cover the current branch, including earlier turns. Cache reuse divides reported
-  cache reads by all prompt tokens, including cache writes. An uncached request does not tell us why
-  the provider missed. Recorded compaction and tree summaries are separate from conversation cost.
-  `~` marks estimated prices. Auxiliary calls that report no usage are not included.
+- **Cache reuse** compares the current branch with its last 10 assistant requests that have complete
+  prompt counts and at least one prompt token. It divides cache reads by all prompt tokens,
+  including writes. Uncached means no cache reads were reported, not that we know why.
+- **Prompt cost and savings** use the estimates already recorded with request usage, not bills. A
+  cost category is unknown if any of its tokens lack a positive price. Savings compare the prompt
+  cost, including cache writes, with the cost of pricing the same tokens at each request's uncached
+  input rate. The percentage uses that all-uncached cost as the baseline. Writes can make caching
+  cost more. The view shows how many requests could be compared when pricing coverage is partial.
+- **Usage** keeps recorded compaction and tree summaries separate from conversation cost. `~`
+  marks estimates. Auxiliary calls that report no usage are not included.
 - **First token and output speed** use up to 50 recent assistant requests since load. Timing starts
   at Pi's provider request hook and measures the first streamed delta, including thinking or tool
   arguments, not necessarily visible prose. Speed is estimated after that delta. Missing events,

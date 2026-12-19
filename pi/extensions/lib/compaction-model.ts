@@ -32,6 +32,7 @@ import {
 	sameSettings,
 	type CompactionSettings,
 } from "./adaptive-compaction.ts";
+import { appendCompactionReceipt, registerCompactionReceipt } from "./compaction-receipt.ts";
 import { bindOutputSummaries, summaryTarget } from "./output-summary.ts";
 import { FAST_CREDIT_WARNING, priorityPayload } from "./codex-fast.ts";
 import {
@@ -216,6 +217,7 @@ export function registerCompactionModel(
 		join(getAgentDir(), "state", "compaction-model.json"),
 	),
 ): void {
+	registerCompactionReceipt(pi);
 	let session: ExtensionContext | undefined;
 	let stopSummaries: (() => void) | undefined;
 	function bindSummaries(ctx: ExtensionContext) {
@@ -466,10 +468,10 @@ export function registerCompactionModel(
 
 	interface Attempt {
 		started: number;
-		preference: ModelPreferenceState;
+		preference?: ModelPreferenceState;
 		strategy: Strategy;
 		tiers: string[];
-		fallback?: string;
+		fallback?: { model: string; reason: string };
 		/** Background generation time, only for a reused checkpoint. */
 		reusedMs?: number;
 	}
@@ -648,7 +650,9 @@ export function registerCompactionModel(
 		const details = event.compactionEntry.details as { foremanCompaction?: boolean } | undefined;
 		const elapsed = ((performance.now() - attempt.started) / 1000).toFixed(1);
 		let parts: (string | undefined)[];
-		if (event.fromExtension && details?.foremanCompaction) {
+		if (!attempt.preference && !event.fromExtension) {
+			parts = ["native"];
+		} else if (attempt.preference && event.fromExtension && details?.foremanCompaction) {
 			const speed = attempt.preference.speed === "fast" ? "fast requested" : "standard";
 			const count = attempt.tiers.length;
 			parts = [
@@ -663,16 +667,28 @@ export function registerCompactionModel(
 					? `checkpoint reused · 0 requests now · generated in ${(attempt.reusedMs / 1000).toFixed(1)}s with ${count} ${count === 1 ? "request" : "requests"}`
 					: `${count} ${count === 1 ? "request" : "requests"}`,
 			];
-		} else if (!event.fromExtension && attempt.fallback) {
+		} else if (!event.fromExtension && attempt.preference && attempt.fallback) {
 			parts = [
-				`native fallback: ${attempt.fallback}`,
+				`native fallback: ${attempt.fallback.model}`,
 				`configured: ${describe(attempt.preference)}`,
 				attempt.strategy,
 			];
 		} else return;
 		parts.push(describeUsage(event.compactionEntry.usage));
 		const route = parts.filter(Boolean).join(" · ");
-		// Pi rebuilds the chat on compaction_end, immediately after this hook returns.
+		// Append before Pi rebuilds the transcript from the saved projection.
+		try {
+			appendCompactionReceipt(pi, ctx, event.compactionEntry, {
+				strategy: attempt.strategy,
+				elapsed,
+				details: route,
+				reusedMs: written?.foremanCheckpoint ? attempt.reusedMs : undefined,
+				fallback: attempt.fallback?.reason,
+			});
+			return;
+		} catch {
+			// Receipt errors must not turn a committed compaction into a failure.
+		}
 		notifyLater(ctx, `Compacted in ${elapsed}s · ${route}`, "info");
 	});
 
@@ -681,6 +697,7 @@ export function registerCompactionModel(
 		if (event.signal.aborted) return { cancel: true };
 		const state = store.read();
 		if (state.status !== "configured" || !state.model) {
+			pending = { started: performance.now(), strategy: "native", tiers: [] };
 			discardCheckpoint(false);
 			return;
 		}
@@ -700,9 +717,11 @@ export function registerCompactionModel(
 		const attempt: Attempt = { started: performance.now(), preference, strategy, tiers: [] };
 		const stream = createStream(ctx, preference, attempt.tiers);
 		pending = attempt;
+		let reason = "Configured model unavailable";
 		try {
 			const model = resolve(catalog(ctx), preference);
 			if (!model) throw new Error("Unavailable compaction preference");
+			reason = "Configured compaction failed";
 			const preparation = preparationWithHistory(event);
 			// Hybrid summarizes history and any split-turn prefix in one request on a copy.
 			const result = await compact(
@@ -731,10 +750,13 @@ export function registerCompactionModel(
 			};
 		} catch {
 			if (event.signal.aborted) return { cancel: true };
-			attempt.fallback =
-				ctx.model && ctx.model.api !== "pi-virtual"
-					? formatModelPreference(ctx.model, pi.getThinkingLevel())
-					: "Pi-routed model";
+			attempt.fallback = {
+				reason,
+				model:
+					ctx.model && ctx.model.api !== "pi-virtual"
+						? formatModelPreference(ctx.model, pi.getThinkingLevel())
+						: "Pi-routed model",
+			};
 			ctx.ui.notify(
 				"Configured compaction unavailable or failed. Using native compaction.",
 				"warning",

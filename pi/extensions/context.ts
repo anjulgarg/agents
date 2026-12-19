@@ -3,8 +3,8 @@
  *
  * `/context` opens a keyboard-accessible breakdown of system prompt, tool
  * definitions, conversation, and tool results against the model context window.
- * Inspects only compaction-aware active context (not the full historical branch).
- * A diagnostics section adds tool output by tool, summary savings, provider cache use,
+ * The capacity breakdown uses only compaction-aware active context.
+ * A diagnostics section adds tool output by tool, summary savings, branch cache efficiency,
  * request timing, compaction checkpoints and cost, all session-local and computed on open.
  */
 
@@ -37,6 +37,7 @@ import {
 	summarizeBranchUsage,
 	summarizeTiming,
 	summarizeToolOutput,
+	type CacheStats,
 	type CompactionTelemetry,
 	type ContextDiagnostics,
 } from "./lib/context-diagnostics.ts";
@@ -685,6 +686,42 @@ export function collectDiagnostics(
 	};
 }
 
+function cacheUseSegments(scope: string, cache: CacheStats): string[] {
+	return [
+		`${scope}: ${formatPercent(cache.rate === null ? null : cache.rate * 100)} read`,
+		`${formatTokenCount(cache.promptTokens, false)} prompt tokens`,
+		`${cache.uncached}/${cache.promptRequests} uncached`,
+	];
+}
+
+function formatPromptEstimate(cost: number | null): string {
+	if (cost === null || !Number.isFinite(cost)) return "unknown";
+	if (cost === 0) return "none";
+	if (cost < 0.0001) return "<$0.0001";
+	return formatCost({ cost, billed: false });
+}
+
+function cacheSavingsSegments(scope: string, cache: CacheStats): string[] {
+	const { requests, withoutCache, net } = cache.savings;
+	if (!requests || !Number.isFinite(withoutCache) || !Number.isFinite(net))
+		return [`${scope}: unavailable`];
+	let change = "no net change";
+	if (Math.abs(net) > Number.EPSILON * withoutCache) {
+		const percent = Math.abs(net / withoutCache) * 100;
+		const direction = net > 0 ? "less" : "more";
+		const amount = formatPromptEstimate(Math.abs(net));
+		change = Number.isFinite(percent)
+			? `${percent < 1 ? "<1" : Math.round(percent)}% ${direction} (${amount})`
+			: `${amount} ${direction}`;
+	}
+	return [
+		`${scope}: ${change}`,
+		...(requests < cache.promptRequests
+			? [`${scope}: ${requests}/${cache.promptRequests} compared`]
+			: []),
+	];
+}
+
 /** Value segments for each diagnostics row; plain text, colored by the renderer. */
 export function diagnosticRows(d: ContextDiagnostics): Array<[string, string[]]> {
 	const rows: Array<[string, string[]]> = [];
@@ -712,16 +749,33 @@ export function diagnosticRows(d: ContextDiagnostics): Array<[string, string[]]>
 				]
 			: ["none in context"],
 	]);
-	const cache = d.usage.cache;
-	rows.push([
-		"Cache",
-		cache.rate === null
-			? ["no provider usage on this branch"]
-			: [
-					`${Math.round(cache.rate * 100)}% of ${formatTokenCount(cache.promptTokens)} prompt tokens read`,
-					`${cache.uncached} of ${cache.promptRequests} requests uncached`,
-				],
-	]);
+	const { cache, recentCache } = d.usage;
+	if (cache.rate === null) rows.push(["Cache", ["no reported prompt usage"]]);
+	else {
+		rows.push(["Cache", cacheUseSegments("Branch", cache)]);
+		rows.push([
+			"Cache recent",
+			cacheUseSegments(`Last ${recentCache.promptRequests}`, recentCache),
+		]);
+		rows.push([
+			"Prompt est.",
+			[
+				`Uncached ${formatPromptEstimate(cache.promptCost.input)}`,
+				`Cache read ${formatPromptEstimate(cache.promptCost.cacheRead)}`,
+				`Cache write ${formatPromptEstimate(cache.promptCost.cacheWrite)}`,
+			],
+		]);
+		rows.push([
+			"Savings est.",
+			cache.savings.requests
+				? [
+						"vs all uncached",
+						...cacheSavingsSegments("Branch", cache),
+						...cacheSavingsSegments("Recent", recentCache),
+					]
+				: ["comparison unavailable"],
+		]);
+	}
 	const t = d.timing;
 	rows.push([
 		"First token",

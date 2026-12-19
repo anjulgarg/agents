@@ -45,7 +45,13 @@ interface UsageLike {
 	output?: unknown;
 	cacheRead?: unknown;
 	cacheWrite?: unknown;
-	cost?: { total?: unknown; totalFromProvider?: unknown };
+	cost?: {
+		input?: unknown;
+		cacheRead?: unknown;
+		cacheWrite?: unknown;
+		total?: unknown;
+		totalFromProvider?: unknown;
+	};
 }
 
 const count = (value: unknown): number =>
@@ -68,8 +74,9 @@ export function addUsage(totals: UsageTotals, usage: unknown): boolean {
 	return true;
 }
 
+const RECENT_CACHE_REQUESTS = 10;
+
 export interface CacheStats {
-	requests: number;
 	/** All prompt tokens: uncached input plus cache reads and writes. */
 	promptTokens: number;
 	cacheRead: number;
@@ -79,11 +86,68 @@ export interface CacheStats {
 	promptRequests: number;
 	/** Of those, requests with no cache read, the first included. Causes are not inferred. */
 	uncached: number;
+	/** Recorded prompt cost estimates, null for a bucket with any unpriced tokens. */
+	promptCost: { input: number | null; cacheRead: number | null; cacheWrite: number | null };
+	/** Same-request estimates for the comparable subset only. Net savings can be negative. */
+	savings: { requests: number; withoutCache: number; net: number };
+}
+
+function emptyCacheStats(): CacheStats {
+	return {
+		promptTokens: 0,
+		cacheRead: 0,
+		rate: null,
+		promptRequests: 0,
+		uncached: 0,
+		promptCost: { input: 0, cacheRead: 0, cacheWrite: 0 },
+		savings: { requests: 0, withoutCache: 0, net: 0 },
+	};
+}
+
+const isTokenCount = (value: unknown): value is number =>
+	typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+// A zero cost for a nonempty bucket may mean a missing catalog price, not free tokens.
+const bucketCost = (tokens: number, cost: unknown): number | null =>
+	tokens === 0 ? 0 : count(cost) || null;
+
+const sumKnownCost = (total: number | null, cost: number | null): number | null =>
+	total === null || cost === null ? null : total + cost;
+
+function addCacheRequest(
+	stats: CacheStats,
+	input: number,
+	cacheRead: number,
+	cacheWrite: number,
+	cost: UsageLike["cost"],
+): void {
+	stats.promptTokens += input + cacheRead + cacheWrite;
+	stats.cacheRead += cacheRead;
+	stats.promptRequests += 1;
+	if (cacheRead === 0) stats.uncached += 1;
+
+	const inputCost = bucketCost(input, cost?.input);
+	const readCost = bucketCost(cacheRead, cost?.cacheRead);
+	const writeCost = bucketCost(cacheWrite, cost?.cacheWrite);
+	stats.promptCost.input = sumKnownCost(stats.promptCost.input, inputCost);
+	stats.promptCost.cacheRead = sumKnownCost(stats.promptCost.cacheRead, readCost);
+	stats.promptCost.cacheWrite = sumKnownCost(stats.promptCost.cacheWrite, writeCost);
+
+	// Reprice only at this request's observed uncached rate. Prices can differ even for the same model.
+	if (input === 0 || inputCost === null || readCost === null || writeCost === null) return;
+	const repriced = ((cacheRead + cacheWrite) / input) * inputCost;
+	const withoutCache = inputCost + repriced;
+	const net = repriced - (readCost + writeCost);
+	if (!Number.isFinite(withoutCache) || !Number.isFinite(net)) return;
+	stats.savings.requests += 1;
+	stats.savings.withoutCache += withoutCache;
+	stats.savings.net += net;
 }
 
 export interface BranchUsage {
 	conversation: UsageTotals;
 	cache: CacheStats;
+	recentCache: CacheStats;
 	/** Compaction and branch-summary usage recorded on the branch. */
 	recordedAuxiliary: UsageTotals;
 }
@@ -98,34 +162,27 @@ interface EntryLike {
 export function summarizeBranchUsage(entries: readonly unknown[]): BranchUsage {
 	const conversation = emptyUsage();
 	const recordedAuxiliary = emptyUsage();
-	let uncached = 0;
-	let promptRequests = 0;
-	for (const raw of entries) {
-		const entry = raw as EntryLike;
+	const cache = emptyCacheStats();
+	const recentCache = emptyCacheStats();
+	// Pi returns the branch in root-to-leaf order. Walk backwards to fill the recent window first.
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const entry = entries[i] as EntryLike;
 		if (entry?.type === "message" && entry.message?.role === "assistant") {
 			if (!addUsage(conversation, entry.message.usage)) continue;
-			const usage = entry.message.usage as UsageLike;
-			const prompt = count(usage.input) + count(usage.cacheRead) + count(usage.cacheWrite);
-			if (prompt <= 0) continue;
-			promptRequests += 1;
-			if (count(usage.cacheRead) === 0) uncached += 1;
+			const { input, cacheRead, cacheWrite, cost } = entry.message.usage as UsageLike;
+			if (!isTokenCount(input) || !isTokenCount(cacheRead) || !isTokenCount(cacheWrite)) continue;
+			if (input + cacheRead + cacheWrite === 0) continue;
+			addCacheRequest(cache, input, cacheRead, cacheWrite, cost);
+			if (recentCache.promptRequests < RECENT_CACHE_REQUESTS)
+				addCacheRequest(recentCache, input, cacheRead, cacheWrite, cost);
 		} else if (entry?.type === "compaction" || entry?.type === "branch_summary") {
 			addUsage(recordedAuxiliary, entry.usage);
 		}
 	}
-	const promptTokens = conversation.input + conversation.cacheRead + conversation.cacheWrite;
-	return {
-		conversation,
-		recordedAuxiliary,
-		cache: {
-			requests: conversation.requests,
-			promptTokens,
-			cacheRead: conversation.cacheRead,
-			rate: promptTokens > 0 ? conversation.cacheRead / promptTokens : null,
-			promptRequests,
-			uncached,
-		},
-	};
+	if (cache.promptTokens > 0) cache.rate = cache.cacheRead / cache.promptTokens;
+	if (recentCache.promptTokens > 0)
+		recentCache.rate = recentCache.cacheRead / recentCache.promptTokens;
+	return { conversation, recordedAuxiliary, cache, recentCache };
 }
 
 export interface ToolOutputRow {
@@ -362,7 +419,7 @@ export function formatSeconds(ms: number): string {
 	return ms < 10_000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms / 1000)}s`;
 }
 
-export function formatCost(totals: UsageTotals): string {
+export function formatCost(totals: Pick<UsageTotals, "billed" | "cost">): string {
 	const prefix = totals.billed ? "" : "~";
 	return totals.cost > 0 && totals.cost < 0.01
 		? `${prefix}$${totals.cost.toFixed(4)}`

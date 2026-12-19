@@ -599,6 +599,10 @@ const usage = (input: number, cacheRead: number, output: number, cost = 0, bille
 		totalFromProvider: billed,
 	},
 });
+const assistantEntry = (usage: unknown) => ({
+	type: "message",
+	message: { role: "assistant", provider: "p", model: "m", usage },
+});
 const toolResult = (id: string, toolName: string, text: string, extra: object = {}) => ({
 	role: "toolResult",
 	toolCallId: id,
@@ -661,7 +665,7 @@ async function diagnosticsTests(): Promise<void> {
 	const branchUsage = summarizeBranchUsage(branch);
 	assert(
 		"cache rate is input-weighted; uncached counts every prompt request, first included",
-		branchUsage.cache.requests === 3 &&
+		branchUsage.conversation.requests === 3 &&
 			branchUsage.cache.promptTokens === 2800 &&
 			Math.abs(branchUsage.cache.rate! - 900 / 2800) < 1e-9 &&
 			branchUsage.cache.promptRequests === 3 &&
@@ -677,6 +681,115 @@ async function diagnosticsTests(): Promise<void> {
 		JSON.stringify(branchUsage),
 	);
 	assert("no usage reports no rate", summarizeBranchUsage([]).cache.rate === null, "");
+
+	// --- prompt pricing uses the recorded buckets and each request's own uncached rate ---
+	const withReads = assistantEntry({
+		input: 100,
+		cacheRead: 800,
+		cacheWrite: 100,
+		cacheWrite1h: 100,
+		output: 10,
+		cost: {
+			input: 0.01,
+			cacheRead: 0.008,
+			cacheWrite: 0.02,
+			output: 0.05,
+			total: 0.2,
+			totalFromProvider: true,
+		},
+	});
+	const withWrites = assistantEntry({
+		input: 200,
+		cacheRead: 0,
+		cacheWrite: 100,
+		cost: { input: 0.1, cacheWrite: 0.08, total: 0.2, totalFromProvider: true },
+	});
+	const mixedPrices = summarizeBranchUsage([withReads, withWrites]);
+	const { promptCost, savings } = mixedPrices.cache;
+	assert(
+		"prices mixed-rate requests separately, including reads and writes but not output or billed totals",
+		mixedPrices.cache.promptTokens === 1300 &&
+			mixedPrices.cache.uncached === 1 &&
+			mixedPrices.conversation.billed &&
+			Math.abs(promptCost.input! - 0.11) < 1e-9 &&
+			promptCost.cacheRead === 0.008 &&
+			Math.abs(promptCost.cacheWrite! - 0.1) < 1e-9 &&
+			savings.requests === 2 &&
+			Math.abs(savings.withoutCache - 0.25) < 1e-9 &&
+			Math.abs(savings.net - 0.032) < 1e-9,
+		JSON.stringify(mixedPrices),
+	);
+	const unpriced = summarizeBranchUsage([
+		assistantEntry({
+			input: 100,
+			cacheRead: 900,
+			cacheWrite: 0,
+			cost: { input: 0, total: 0.02, totalFromProvider: true },
+		}),
+		assistantEntry({
+			input: 100,
+			cacheRead: 0,
+			cacheWrite: 50,
+			cost: { input: 0.01, cacheWrite: 0 },
+		}),
+	]);
+	assert(
+		"missing and zero prices are unknown even with a billed total or other priced tokens",
+		unpriced.cache.promptRequests === 2 &&
+			unpriced.cache.rate === 900 / 1150 &&
+			unpriced.cache.promptCost.input === null &&
+			unpriced.cache.promptCost.cacheRead === null &&
+			unpriced.cache.promptCost.cacheWrite === null &&
+			unpriced.cache.savings.requests === 0,
+		JSON.stringify(unpriced.cache),
+	);
+	const partlyComparable = summarizeBranchUsage([
+		withReads,
+		assistantEntry({ input: 0, cacheRead: 100, cacheWrite: 0, cost: { cacheRead: 0.001 } }),
+	]);
+	assert(
+		"fully cached prompts contribute costs but cannot borrow an uncached rate from another request",
+		partlyComparable.cache.promptRequests === 2 &&
+			Math.abs(partlyComparable.cache.promptCost.cacheRead! - 0.009) < 1e-9 &&
+			partlyComparable.cache.savings.requests === 1 &&
+			Math.abs(partlyComparable.cache.savings.withoutCache - 0.1) < 1e-9,
+		JSON.stringify(partlyComparable.cache),
+	);
+
+	const olderUncached = assistantEntry({
+		input: 9000,
+		cacheRead: 0,
+		cacheWrite: 0,
+		cost: { input: 0.09 },
+	});
+	const windowEntries = [
+		olderUncached,
+		olderUncached,
+		...Array.from({ length: 9 }, () => withReads),
+		assistantEntry({ input: 100, cacheRead: 0, cacheWrite: 400 }), // Eligible, but unpriced.
+		assistantEntry(usage(0, 0, 10)), // Output-only.
+		assistantEntry(usage(0, 0, 0)),
+		assistantEntry(undefined),
+		assistantEntry({ input: 100, cacheWrite: 0 }), // Incomplete prompt counters.
+		{ type: "message", message: { role: "toolResult", usage: withReads.message.usage } },
+		{ type: "compaction", usage: withReads.message.usage },
+		{ type: "branch_summary", usage: withReads.message.usage },
+		{ type: "usage", kind: "cache_warm", usage: withReads.message.usage },
+	];
+	const windowed = summarizeBranchUsage(windowEntries);
+	assert(
+		"recent cache stats use the last ten eligible requests, not the last ten entries or priced requests",
+		windowed.cache.promptRequests === 12 &&
+			windowed.cache.uncached === 3 &&
+			windowed.cache.rate === 7200 / 27_500 &&
+			windowed.cache.savings.requests === 11 &&
+			windowed.recentCache.promptRequests === 10 &&
+			windowed.recentCache.uncached === 1 &&
+			windowed.recentCache.rate === 7200 / 9500 &&
+			windowed.recentCache.savings.requests === 9 &&
+			windowed.recordedAuxiliary.requests === 2,
+		JSON.stringify(windowed),
+	);
 
 	// --- request timing with honest boundaries ---
 	let now = 0;
@@ -797,29 +910,64 @@ async function diagnosticsTests(): Promise<void> {
 	const rows = Object.fromEntries(diagnosticRows(diagnostics));
 	assert(
 		"rows report cache, timing, checkpoints and unused checkpoint spend",
-		rows.Cache[0].startsWith("32% of") &&
+		rows.Cache[0] === "Branch: 32% read" &&
+			rows["Cache recent"][0] === "Last 3: 32% read" &&
 			rows["First token"].join(" · ") ===
 				"0.8s median · last 0.5s · 2 timed in the last 50 requests · 1 aborted" &&
-			rows.Cache[1] === "2 of 3 requests uncached" &&
+			rows.Cache.includes("2/3 uncached") &&
 			rows.Compaction.join(" · ") ===
 				"adaptive · checkpoint ready · 1 hit · 0 misses · 1 discarded" &&
 			rows.Usage.some((u) => u.startsWith("unused checkpoints ≈3k in ~$0.03")),
 		JSON.stringify(rows),
 	);
-	for (const width of [100, 60, 34]) {
-		const lines = new ContextViewComponent(
-			breakdown,
-			theme,
-			() => undefined,
-			undefined,
-			diagnostics,
-		).render(width);
+	const rowsFor = (usage: typeof branchUsage) =>
+		Object.fromEntries(diagnosticRows({ ...diagnostics, usage }));
+	const pricedRows = rowsFor(mixedPrices);
+	assert(
+		"prompt costs and savings stay estimated even when request totals were billed",
+		pricedRows["Prompt est."].join(" · ") ===
+			"Uncached ~$0.11 · Cache read ~$0.0080 · Cache write ~$0.10" &&
+			pricedRows["Savings est."].includes("Branch: 13% less (~$0.03)") &&
+			pricedRows.Usage.includes("$0.40 conversation"),
+		JSON.stringify(pricedRows),
+	);
+	const writeRows = rowsFor(summarizeBranchUsage([withWrites]));
+	const unpricedRows = rowsFor(unpriced);
+	assert(
+		"distinguishes extra spend, absent token buckets, and unknown prices",
+		writeRows["Savings est."].includes("Branch: 20% more (~$0.03)") &&
+			writeRows["Prompt est."].includes("Cache read none") &&
+			unpricedRows["Prompt est."].every((row) => row.endsWith("unknown")) &&
+			unpricedRows["Savings est."][0] === "comparison unavailable",
+		JSON.stringify({ writeRows, unpricedRows }),
+	);
+	const tinyPriceRows = rowsFor(
+		summarizeBranchUsage([
+			assistantEntry({ input: 1, cacheRead: 0, cacheWrite: 0, cost: { input: 0.000001 } }),
+		]),
+	);
+	assert(
+		"small positive cost does not round to zero, but a comparable uncached request has no net savings",
+		tinyPriceRows["Prompt est."].includes("Uncached <$0.0001") &&
+			tinyPriceRows["Savings est."].includes("Branch: no net change"),
+		JSON.stringify(tinyPriceRows),
+	);
+	for (const width of [100, 60, 42, 34]) {
+		const lines = new ContextViewComponent(breakdown, theme, () => undefined, undefined, {
+			...diagnostics,
+			usage: windowed,
+		}).render(width);
 		assert(
-			`diagnostics fit width ${width} and keep existing sections`,
+			`diagnostics fit width ${width} and show both cache scopes and pricing coverage`,
 			lines.every((line) => visibleWidth(line) === width) &&
 				lines.some((l) => l.includes("TOOL RESULTS")) &&
 				lines.some((l) => l.includes("DIAGNOSTICS")) &&
-				lines.some((l) => l.includes("Cache")),
+				lines.some((l) => l.includes("Branch: 26% read")) &&
+				lines.some((l) => l.includes("Last 10: 76% read")) &&
+				lines.some((l) => l.includes("Branch: 52% less (~$0.56)")) &&
+				lines.some((l) => l.includes("Recent: 62% less (~$0.56)")) &&
+				lines.some((l) => l.includes("Branch: 11/12 compared")) &&
+				lines.some((l) => l.includes("Recent: 9/10 compared")),
 			lines.join("\n"),
 		);
 	}
@@ -845,7 +993,10 @@ async function diagnosticsTests(): Promise<void> {
 		"missing data is reported, not invented",
 		diagnosticRows({
 			toolOutput: summarizeToolOutput([]),
-			usage: summarizeBranchUsage([]),
+			usage: summarizeBranchUsage([
+				assistantEntry(usage(0, 0, 0)),
+				assistantEntry(usage(0, 0, 10)),
+			]),
 			timing: summarizeTiming([]),
 			percent: null,
 			usedTokens: null,
@@ -853,7 +1004,7 @@ async function diagnosticsTests(): Promise<void> {
 		})
 			.map(([, v]) => v.join(" · "))
 			.join("|") ===
-			"none in context|none in context|no provider usage on this branch|no requests since load|telemetry unavailable|no cost reported",
+			"none in context|none in context|no reported prompt usage|no requests since load|telemetry unavailable|no cost reported",
 		"",
 	);
 
@@ -900,11 +1051,13 @@ async function diagnosticsTests(): Promise<void> {
 		getContextUsage: () => ({ tokens: 10, percent: 1, contextWindow: 1000 }),
 		getSystemPrompt: () => "sys",
 		getSystemPromptOptions: () => ({ cwd: "/tmp" }),
-		sessionManager: { buildContextEntries: () => [], getBranch: () => branch },
+		sessionManager: { buildContextEntries: () => [], getBranch: () => windowEntries },
 	});
 	assert(
-		"/context shows timing from events and branch cache use",
-		opened.some((l) => l.includes("2.0s median")) && opened.some((l) => l.includes("32% of")),
+		"/context shows timing from events and cache estimates from branch entries",
+		opened.some((l) => l.includes("2.0s median")) &&
+			opened.some((l) => l.includes("Last 10: 76% read")) &&
+			opened.some((l) => l.includes("Branch: 52% less (~$0.56)")),
 		opened.join("\n"),
 	);
 	contextHandlers.get("session_start")!({});
