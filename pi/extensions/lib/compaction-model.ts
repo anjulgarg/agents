@@ -53,6 +53,7 @@ const usage =
 	"Usage: /compaction-model provider/model thinking [standard|fast] or /compaction-model clear";
 const strategyUsage = "Usage: /compaction-strategy [native|hybrid|adaptive]";
 type Strategy = CompactionStrategy | "adaptive";
+const DEFAULT_STRATEGY: Strategy = "adaptive";
 const STRATEGIES: readonly Strategy[] = ["native", "hybrid", "adaptive"];
 const STRATEGY_DESCRIPTIONS: Record<Strategy, string> = {
 	native: "Configured compaction model path, unchanged",
@@ -231,9 +232,9 @@ export function registerCompactionModel(
 		});
 	}
 
-	// Hybrid and adaptive are opt-in per running session. A new generation drops deferred
+	// Strategy overrides last for one session. A new generation drops deferred
 	// notices, pending state and any checkpoint.
-	let strategy: Strategy = "native";
+	let strategy: Strategy = DEFAULT_STRATEGY;
 	let generation = 0;
 
 	// Adaptive keeps at most one checkpoint, in memory, attempted once per compaction cycle.
@@ -294,7 +295,7 @@ export function registerCompactionModel(
 		generation += 1;
 		session = ctx;
 		bindSummaries(ctx);
-		strategy = "native";
+		strategy = DEFAULT_STRATEGY;
 		pending = undefined;
 		discardCheckpoint(true, false);
 		telemetry = newTelemetry();
@@ -307,7 +308,7 @@ export function registerCompactionModel(
 		session = undefined;
 		stopSummaries?.();
 		stopSummaries = undefined;
-		strategy = "native";
+		strategy = DEFAULT_STRATEGY;
 		pending = undefined;
 		discardCheckpoint(true);
 		stopTelemetry?.();
@@ -338,7 +339,7 @@ export function registerCompactionModel(
 		getArgumentCompletions: (prefix) => {
 			const query = prefix.trim().toLowerCase();
 			const items = STRATEGIES.filter((value) => value.startsWith(query)).map((value) => ({
-				label: value,
+				label: value === strategy ? `${value} (current)` : value,
 				value,
 				description: STRATEGY_DESCRIPTIONS[value],
 			}));

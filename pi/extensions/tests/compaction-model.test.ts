@@ -244,10 +244,14 @@ async function hybridTests(): Promise<void> {
 	rmSync(file, { force: true });
 	const s = session();
 	await s.submit("openai-codex/gpt-6.2-sol low fast");
-	assert.deepEqual(s.strategyLabels(""), ["native", "hybrid", "adaptive"]);
+	assert.deepEqual(s.strategyLabels(""), ["native", "hybrid", "adaptive (current)"]);
+	assert.equal(
+		s.handlers.get("compaction-strategy").getArgumentCompletions("ad")[0].value,
+		"adaptive",
+	);
 	assert.deepEqual(s.strategyLabels("hy"), ["hybrid"]);
 	await s.strategy("");
-	assert.match(notices.at(-1)!, /Compaction strategy: native for this session/);
+	assert.match(notices.at(-1)!, /Compaction strategy: adaptive for this session/);
 	await s.strategy("bogus");
 	assert.match(notices.at(-1)!, /Usage: \/compaction-strategy/);
 	response = {
@@ -289,6 +293,8 @@ async function hybridTests(): Promise<void> {
 
 	// Native strategy keeps Pi's two-request split path.
 	let before = requests.length;
+	await s.strategy("native");
+	assert.deepEqual(s.strategyLabels(""), ["native (current)", "hybrid", "adaptive"]);
 	const native = await s.compact(splitEvent);
 	assert.equal(requests.length - before, 2);
 	assert.match(native.compaction.summary, /Turn Context \(split turn\)/);
@@ -406,11 +412,15 @@ async function hybridTests(): Promise<void> {
 		assert.equal(notices.length, count, end);
 		await s.strategy("hybrid");
 	}
-	// Replacement resets the strategy to native.
+	// Replacement restores adaptive without an explicit strategy command.
+	assert.deepEqual(s.strategyLabels("hy"), ["hybrid (current)"]);
 	s.handlers.get("session_start")({}, ctx);
+	assert.deepEqual(s.strategyLabels(""), ["native", "hybrid", "adaptive (current)"]);
+	await s.strategy("");
+	assert.match(notices.at(-1)!, /adaptive for this session/);
 	before = requests.length;
 	await s.compact(splitEvent);
-	assert.equal(requests.length - before, 2);
+	assert.equal(requests.length - before, 1);
 
 	await maskingTests(s);
 }
@@ -437,6 +447,8 @@ async function maskingTests(s: ReturnType<typeof session>): Promise<void> {
 
 	// Native strategy never edits outgoing context.
 	s.handlers.get("session_start")({}, ctx);
+	assert.ok(s.context(sequential));
+	await s.strategy("native");
 	assert.equal(s.context(sequential), undefined);
 	await s.strategy("hybrid");
 
@@ -791,12 +803,16 @@ async function adaptiveTests(): Promise<void> {
 	emit("session_start");
 
 	// Native and hybrid never checkpoint.
+	await strategy("native");
 	await idle();
 	await strategy("hybrid");
 	await idle();
 	assert.equal(calls.length, 0);
 
-	await strategy("adaptive");
+	// Reload clears the hybrid override and enables background work by default.
+	emit("session_shutdown");
+	emit("session_start");
+	await strategy("");
 	assert.match(notices.at(-1)!, /adaptive for this session/);
 	// Skips: below threshold, busy, queued input, disabled, unavailable, impractically small.
 	actx.usage = { tokens: 239_231, contextWindow: 272_000, percent: 88 };

@@ -96,14 +96,15 @@ Pi owns when to compact and which messages to keep. `/compaction-model` shows th
 `/compaction-model openai-codex/gpt-6-luna medium fast` requests priority processing for summaries
 only, which can cost extra. `/compaction-model clear` restores Pi's active-model selection.
 
-Try `/compaction-strategy hybrid` for the current session. With a configured model it combines
+Every session loading Foreman’s utility-model extension starts in `adaptive` mode. With a configured
+model it combines
 history and the unfinished turn into one summary request. It also masks large, repeated file reads in
 outgoing conversation requests, even without a configured model. Masking can break prompt caching.
 It does not delete transcript entries or prune the text Pi uses for summarization. See
-[architecture](architecture.md) for thresholds. Run `/compaction-strategy native` or reload to stop
-both optimizations without clearing the model preference. Neither action rewrites existing summaries.
+[architecture](architecture.md) for thresholds. Run `/compaction-strategy native` to disable all
+optimizations for this session without clearing the model preference. Reload restores `adaptive`.
 
-For an idle-time checkpoint, select `/compaction-strategy adaptive` after setting a compaction model.
+With a compaction model set, adaptive mode also prepares a checkpoint while idle.
 With a 272,000-token window and the default reserve, preparation can start at 239,232 tokens. Pi
 still automatically compacts above 255,616. A ready checkpoint keeps **only** messages after the
 snapshot, even for immediate manual compaction. Use `/compact <focus>` for a fresh summary instead.
@@ -177,8 +178,7 @@ Hybrid introduced no observed contradictions. It won three pairs; in one tool-he
 reported `default`, not `priority`. The comparison measures the summary strategy, not masking,
 xhigh reasoning or the effect of priority. These fixtures are not representative of every session.
 
-This comparison did not measure background checkpoints or how often they are reused. Both hybrid
-and adaptive are opt-in; native remains the default.
+This comparison did not measure background checkpoints or how often they are reused.
 
 ## Activity
 
