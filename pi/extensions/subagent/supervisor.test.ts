@@ -742,6 +742,56 @@ async function testLiveUsageProjection(): Promise<void> {
 	}
 }
 
+function testPresetMetadata(): void {
+	const children: FakeChild[] = [];
+	const supervisor = new Supervisor({
+		cleanupTickMs: 0,
+		sendUserMessage: () => {},
+		createChild: (options) => {
+			const child = new FakeChild(options);
+			children.push(child);
+			return child;
+		},
+	});
+	try {
+		const { runId, taskIds } = supervisor.spawn(
+			[baseSpec(), baseSpec({ presetName: "reviewer", thinking: "high" })],
+			1,
+		);
+		const queued = supervisor.status(runId);
+		assert(
+			"preset metadata is available while queued without changing the ordinary task",
+			!Array.isArray(queued) &&
+				!("presetName" in queued.tasks[0]) &&
+				queued.tasks[1].status === "queued" &&
+				queued.tasks[1].presetName === "reviewer" &&
+				queued.tasks[1].mode === "ephemeral" &&
+				queued.tasks[1].model === "test/model" &&
+				queued.tasks[1].thinking === "high",
+			JSON.stringify(queued),
+		);
+
+		children[0].settle("ordinary result");
+		const live = supervisor.result(runId, taskIds[1]);
+		assert(
+			"running result retains its preset",
+			live.presetName === "reviewer",
+			JSON.stringify(live),
+		);
+		children[1].settle("preset result");
+		const result = supervisor.result(runId, taskIds[1]);
+		assert(
+			"completed result retains its preset without changing ordinary results",
+			result.presetName === "reviewer" &&
+				result.output === "preset result" &&
+				!("presetName" in supervisor.result(runId, taskIds[0])),
+			JSON.stringify(result),
+		);
+	} finally {
+		supervisor.dispose();
+	}
+}
+
 async function testResultDetail(): Promise<void> {
 	const name = "j. result() returns output+usage for a completed task";
 	const children: FakeChild[] = [];
@@ -1573,6 +1623,7 @@ async function main(): Promise<void> {
 	await testStatusTerse();
 	await testStatusReportsObjectiveActivity();
 	await testLiveUsageProjection();
+	testPresetMetadata();
 	await testResultDetail();
 	await testManualKillMetadata();
 	await testProgressCheckpoint();

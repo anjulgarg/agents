@@ -66,7 +66,7 @@ function ensurePiModulePath(): void {
 
 ensurePiModulePath();
 
-const { initTheme } = await import("@earendil-works/pi-coding-agent");
+const { CustomEditor, initTheme } = await import("@earendil-works/pi-coding-agent");
 const { compositeTuiLine, setCapabilityOverrides, visibleWidth } =
 	await import("@earendil-works/pi-tui");
 initTheme("dark");
@@ -76,6 +76,9 @@ const { ChildActivity } = await import("." + "/child-activity.ts");
 const { frameChildTranscript } = await import("." + "/child-chrome.ts");
 const { WORKING_FRAMES } = await import(".." + "/announce-step.ts");
 const { getProcessAnimationDiagnostics } = await import(".." + "/lib/animation-coordinator.ts");
+const { compactActivityModel, getActivityList, scrollActivityTitle } = await import(
+	".." + "/lib/active-activity.ts"
+);
 type SubagentDetails = import("./index.ts").SubagentDetails;
 type SubagentResultView = import("./index.ts").SubagentResultView;
 type SubagentThreadGroup = import("./ui.ts").SubagentThreadGroup;
@@ -241,6 +244,138 @@ const COMPACT_USAGE = {
 	cost: 0.0045,
 	turns: 18,
 };
+
+function testPresetActivity(): void {
+	check(
+		"activity: compact model strips one provider segment and preserves unrelated IDs",
+		compactActivityModel("openai-codex/gpt-6.2-sol", "max") === "gpt-6.2 sol max" &&
+			compactActivityModel("openrouter/vendor/custom-model-v2", "low") ===
+				"vendor/custom-model-v2 low",
+	);
+	check(
+		"activity: clipped title never breaks emoji, wide characters or combining marks",
+		scrollActivityTitle("A👩🏽‍💻界", 4, 20_000) === "👩🏽‍💻界" &&
+			scrollActivityTitle("A界e\u0301", 3, 20_000) === "界e\u0301",
+	);
+
+	const editor = Object.assign(Object.create(CustomEditor.prototype), {
+		getText: () => "",
+		isShowingAutocomplete: () => false,
+	});
+	const list = getActivityList({
+		events: { emit() {}, on: () => () => {} },
+		on() {},
+	} as any);
+	list.attach(
+		{ ...fakeTui, getFocusedComponent: () => editor, hasOverlay: () => false },
+		fakeTheme,
+	);
+	let input: (data: string) => unknown = () => {};
+	const originalNow = Date.now;
+	let now = 120_000;
+	Date.now = () => now;
+	try {
+		const agent = {
+			id: "scout",
+			presetName: "Scout",
+			label: "任務 👩🏽‍💻 e\u0301\nExamine the workspace and verify END",
+			model: "openai-codex/gpt-6.2-sol",
+			thinking: "max",
+			status: "running",
+			startedAt: now - 20_000,
+			tokens: "ꜛ1k ꜜ2k",
+			open() {},
+		};
+		list.update("subagent", [agent, { ...agent, id: "other", presetName: "Review" }], {
+			onTerminalInput: (handler: typeof input) => {
+				input = handler;
+				return () => {};
+			},
+		} as any);
+		check(
+			"activity: preset, normalized title, model, counts and time share one row",
+			/Scout · 任務 👩🏽‍💻 e\u0301 Examine.*gpt-6\.2 sol max  ·  ꜛ1k ꜜ2k  ·  20s  $/.test(
+				list.render(110)[0],
+			),
+		);
+		const render = () => list.render(48);
+		const title = (line: string) => line.slice(2, line.indexOf("  ꜛ")).trimEnd();
+		const initialRows = render();
+		input("\x1b[B");
+		const initialSelection = render();
+		now += 600;
+		check(
+			"activity: narrow rows keep counts and title starts during the selection pause",
+			initialSelection[0].startsWith("› Scout · 任務") &&
+				title(initialSelection[0]) === title(initialRows[0]) &&
+				render()[0] === initialSelection[0] &&
+				!initialSelection[0].includes("gpt-") &&
+				initialSelection[0].endsWith("ꜛ1k ꜜ2k  ·  20s  "),
+			initialSelection[0],
+		);
+		now += 1_400;
+		const moving = render();
+		now += 12_000;
+		const end = render();
+		now += 9_000;
+		const held = render();
+		check(
+			"activity: only the selected title scrolls, holds its end, and pins preset and stats",
+			title(moving[0]) !== title(initialSelection[0]) &&
+				title(end[0]).startsWith("Scout · ") &&
+				title(end[0]).endsWith("verify END") &&
+				title(held[0]) === title(end[0]) &&
+				title(held[1]) === title(initialRows[1]) &&
+				held[0].endsWith("ꜛ1k ꜜ2k  ·  43s  ") &&
+				[...moving, ...held].every((line) => visibleWidth(line) === 48),
+			held.join("\n"),
+		);
+		input("\x1b[B");
+		input("\x1b[A");
+		check(
+			"activity: reselecting the same row resets the title even without an intervening render",
+			title(render()[0]) === title(initialSelection[0]),
+		);
+	} finally {
+		Date.now = originalNow;
+		list.dispose();
+	}
+
+	const preset = subagentTask({
+		presetName: "Scout",
+		sessionName: "Review routes",
+		model: "openai-codex/gpt-6.2-sol",
+		thinking: "max",
+	});
+	const dashboard = makeSubagentDashboard(subagentRuns([preset]));
+	const dashboardRow = dashboard.render(80).find((line: string) => line.includes("Scout · ")) ?? "";
+	check(
+		"dashboard: preset, task title and compact metadata share one row",
+		/Scout · Review routes.*gpt-6\.2 sol max  ·  ꜛ1 ꜜ1  ·  \d+s/.test(dashboardRow),
+		dashboardRow,
+	);
+	const unnamed = makeSubagentDashboard(subagentRuns([{ ...preset, sessionName: undefined }]));
+	check(
+		"dashboard: unnamed preset omits the generic task title",
+		unnamed.render(68).some((line: string) => /#1 Scout\s{2,}gpt-6\.2/.test(line)),
+	);
+	dashboard.dispose();
+	unnamed.dispose();
+	const thread = makeThread([preset]);
+	check(
+		"thread: preset precedes the dynamic editor title",
+		thread
+			.render(120)
+			.some((line: string) => line.includes("Subagent 1/1 · Scout · Review routes")),
+	);
+	thread.dispose();
+	const unnamedThread = makeThread([{ ...preset, sessionName: undefined }]);
+	check(
+		"thread: unnamed preset leaves only its name by the position",
+		unnamedThread.render(120).some((line: string) => line.includes("Subagent 1/1 · Scout ──")),
+	);
+	unnamedThread.dispose();
+}
 
 function testSubagentDashboard(): void {
 	renders("subagent: empty state", (w) => makeSubagentDashboard(subagentRuns([])).render(w));
@@ -1005,6 +1140,7 @@ function testSubagentDashboard(): void {
 	);
 }
 
+testPresetActivity();
 testSubagentDashboard();
 
 console.log(

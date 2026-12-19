@@ -50,6 +50,8 @@ export const MANUAL_KILL_ERROR =
 
 export interface TaskSpawnSpec {
 	sessionName?: string;
+	/** Preset identity for ephemeral tasks, independent of execution settings. */
+	presetName?: string;
 	/** Stable assignment shown in dashboards and persisted state. */
 	task: string;
 	/** Full child prompt, including direct dependency handoffs. Defaults to task. */
@@ -75,6 +77,7 @@ export interface TaskState {
 	index: number;
 	taskId: string;
 	sessionName?: string;
+	presetName?: string;
 	task: string;
 	model: string;
 	thinking: ThinkingLevel;
@@ -228,6 +231,7 @@ export interface TaskSnapshot {
 	taskId: string;
 	index: number;
 	status: TaskStatus;
+	presetName?: string;
 	model: string;
 	thinking: ThinkingLevel;
 	workspace: WorkspaceMode;
@@ -257,6 +261,7 @@ export interface RunSnapshot {
 export interface TaskResult {
 	output: string;
 	usage: UsageStats;
+	presetName?: string;
 	mode?: SubagentMode;
 	sessionId?: string;
 	error?: string;
@@ -521,6 +526,7 @@ export class Supervisor {
 				taskId: `${runId}:${index}`,
 				task: spec.task,
 				sessionName: spec.sessionName,
+				presetName: mode === "ephemeral" ? spec.presetName : undefined,
 				model: spec.model,
 				thinking: spec.thinking,
 				workspace: spec.workspace,
@@ -672,6 +678,7 @@ export class Supervisor {
 		return {
 			output: task.output,
 			usage: { ...task.usage },
+			...(task.presetName === undefined ? {} : { presetName: task.presetName }),
 			mode: task.mode,
 			sessionId: task.sessionId,
 			error: task.error,
@@ -933,6 +940,7 @@ export class Supervisor {
 					taskId: task.taskId,
 					index: task.index,
 					status: task.status,
+					...(task.presetName === undefined ? {} : { presetName: task.presetName }),
 					model: task.model,
 					thinking: task.thinking,
 					workspace: task.workspace,
@@ -1106,7 +1114,7 @@ export class Supervisor {
 				deliveredCheckpoints.length === 1 ? deliveredCheckpoints[0] : deliveredCheckpoints;
 			parts.push(
 				`Progress checkpoint: ${JSON.stringify(payload)}\n` +
-					"Inspect this supplied snapshot. If activity is healthy, settle without calling subagent_status. " +
+					"If activity is healthy, continue independent work or settle. " +
 					"Do not poll between checkpoints. Use one fresh subagent_status only when steering or aborting requires current race-safe evidence.",
 			);
 		}

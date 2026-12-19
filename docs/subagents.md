@@ -5,15 +5,50 @@ The Pi subagent extension runs delegated work in separate Pi processes. Each inv
 The parent cache-stability invariant does not cover a child's initial prompt or any isolated utility
 completion: each is a separate provider request with its own prompt and cache behavior.
 
-Spawn and resume return terminating tool results. Pi therefore skips the routine post-tool parent model
-call, reaches `agent_settled`, and waits for an extension wake instead of giving the parent an opportunity
-to poll. Independent parent tool work may be issued in the same tool-call batch; Pi only terminates a
-batch when every result in it is terminating. Failures wake immediately. Successful tasks from one run
+`subagent` and `subagent_resume` accept a top-level `parentMode` per call, not per child:
+
+- `wait` (default) skips the next parent model call if every tool in the batch terminates.
+- `continue` lets the parent do independent work. Stop when it runs out. Never poll.
+
+Notifications steer a busy parent or wake a settled one. Failures wake immediately. Successful tasks from one run
 are combined into a single wake after that run becomes terminal, so staggered parallel completions do not
 create repeated no-op parent turns. Active invocations also emit one bounded progress checkpoint every two
 minutes; an outstanding checkpoint is deduplicated, and completion cancels its timer. New no-op wake
 responses suppress the `(blank)` sentinel, while historical no-op turns render without their standalone
 `Working...` receipt and separator artifacts.
+
+## Named investigation presets
+
+Create `~/.pi/agent/agents/scout.md` (or `agents/scout.md` inside your custom Pi agent directory).
+Replace `provider/model-id` with an exact model from `/scoped-models` that supports the chosen
+thinking level. Use a provider you trust with the workspace. Personal presets stay outside the
+repository. Foreman does not load project-local agent definitions.
+
+```markdown
+---
+name: Scout
+model: provider/model-id
+thinking: medium
+tools: [read, grep, find, ls]
+maxParallel: 5
+---
+
+Trace the assigned question through the implementation and tests. Cite file:line evidence,
+distinguish observations from inferences, and flag gaps.
+```
+
+Run `/reload` after adding, removing or renaming files. Each lower-case kebab-case filename
+registers `/agent:<id>`. For example, `/agent:scout Trace how settings reach the UI` asks the
+current parent model to split the question into independent briefs and combine the evidence.
+The command checks model availability before sending that request. It does not change the parent
+model. The parent chooses how many workers to launch, not necessarily five.
+
+The `subagent` tool accepts `preset: "scout"` for a single task, a whole batch, or an individual
+batch entry. Foreman applies the preset on dispatch, including its Markdown instructions. Presets
+are one-shot, read-only investigations with an explicit subset of `read`, `grep`, `find`, and `ls`
+from the parent's active tools. No shell or write tools are granted. An unavailable preset model
+is an error, never a request to substitute the parent's model. `maxParallel` limits the number of
+tasks using that preset per batch (1 to 10); the overall supervisor limit is unchanged.
 
 ## Ephemeral and persistent modes
 
@@ -75,7 +110,7 @@ Children inherit the parent's active tool allowlist. When that allowlist has no 
 A progress checkpoint contains observable activity, not a transcript or a semantic verdict. Its bounded
 payload reports elapsed time, event age, turns, output-token and cost totals plus deltas, tool counts, at
 most six recent tools, changed files, structured recent errors, and consecutive tool failures. If activity
-is healthy, the parent settles without calling `subagent_status`. Steering or aborting may use one fresh
+is healthy, continue independent work or settle. Steering or aborting may use one fresh
 status snapshot for race-safe evidence. An active `subagent_status` result is terminating, so an accidental
 check cannot become a polling loop. There is no watchdog, stuck detector, heuristic health signal,
 acknowledgment tool, or mutation-based progress verdict. Only checkpoints, explicit parent decisions,
@@ -98,11 +133,14 @@ The recovery classifier retries transient HTTP 429 and 5xx responses, upstream c
 
 The list below the Foreman status line shows up to four activity rows at a time, interleaving active
 and queued subagents with background jobs by start time, oldest first. Agent rows show the session
-name, elapsed time, and, when space permits, the model and input/output tokens for this invocation
+name prefixed by the preset name when present, elapsed time, and, when space permits, the model
+without the provider, thinking level and input/output tokens for this invocation
 (`ꜛ18k ꜜ2k`, excluding cache reads and writes). Without the Foreman UI extension, the list appears
 below the editor. From an empty editor, press **Down** to select, **Up/Down** to scroll, and **Enter**
 to open the selected conversation or job output. **Up** past the first row or **Esc** deselects.
-Finished work disappears from the list without closing any open detail view.
+Rows never wrap. Narrow layouts drop the model and thinking level before dropping token counts.
+Select a clipped task title to scroll it once after a short pause; the preset and statistics stay
+fixed. Finished work disappears from the list without closing any open detail view.
 
 Use **`/subagent`** to browse all active and completed conversations in this session. Select a row and press Enter to open it, or Tab to inspect its details. Opening a conversation does not start a worker.
 

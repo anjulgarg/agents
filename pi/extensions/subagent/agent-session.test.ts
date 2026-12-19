@@ -97,7 +97,8 @@ async function waitFor(predicate: () => boolean, timeoutMs = 1_000): Promise<voi
 	}
 }
 
-async function main(): Promise<void> {
+async function checkSession(parentMode?: "continue"): Promise<void> {
+	const callsBeforeWake = parentMode ? 2 : 1;
 	const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-subagent-agent-session-"));
 	const children: FakeChild[] = [];
 	const contexts: Context[] = [];
@@ -134,12 +135,27 @@ async function main(): Promise<void> {
 									type: "toolCall",
 									id: "spawn-1",
 									name: "subagent",
-									arguments: { task: "inspect", access: "read-only" },
+									arguments: {
+										task: "inspect",
+										access: "read-only",
+										...(parentMode ? { parentMode } : {}),
+									},
 								},
 							],
 							"toolUse",
 						)
-					: assistantMessage([{ type: "text", text: "Completion wake handled." }], "stop"),
+					: assistantMessage(
+							[
+								{
+									type: "text",
+									text:
+										providerCalls <= callsBeforeWake
+											? "Independent work done."
+											: "Completion wake handled.",
+								},
+							],
+							"stop",
+						),
 			);
 		},
 	});
@@ -190,17 +206,17 @@ async function main(): Promise<void> {
 	try {
 		await session.prompt("Delegate this task.");
 		await new Promise((resolve) => setTimeout(resolve, 20));
-		if (providerCalls !== 1 || children.length !== 1 || session.isStreaming) {
+		if (providerCalls !== callsBeforeWake || children.length !== 1 || session.isStreaming) {
 			throw new Error(
-				`spawn did not settle cleanly: calls=${providerCalls} children=${children.length} streaming=${session.isStreaming}`,
+				`spawn (${parentMode ?? "wait"}) did not settle cleanly: calls=${providerCalls} children=${children.length} streaming=${session.isStreaming}`,
 			);
 		}
 
 		children[0].settle("done");
-		await waitFor(() => providerCalls === 2);
+		await waitFor(() => providerCalls === callsBeforeWake + 1);
 		await session.agent.waitForIdle();
 
-		const wakeContext = contexts[1]?.messages
+		const wakeContext = contexts[callsBeforeWake]?.messages
 			.map((message) => {
 				if (message.role !== "user") return "";
 				if (typeof message.content === "string") return message.content;
@@ -210,13 +226,14 @@ async function main(): Promise<void> {
 					.join("\n");
 			})
 			.join("\n");
-		if (providerCallCount() !== 2 || !wakeContext.includes("Subagent task 1 done: done")) {
+		if (
+			providerCallCount() !== callsBeforeWake + 1 ||
+			!wakeContext.includes("Subagent task 1 done: done")
+		) {
 			throw new Error(`completion wake mismatch: calls=${providerCalls} context=${wakeContext}`);
 		}
 
-		console.log(
-			"PASS: real AgentSession stops after subagent spawn and resumes exactly once on completion",
-		);
+		console.log(`PASS: real AgentSession ${parentMode ?? "wait"} receives one completion wake`);
 	} finally {
 		session.dispose();
 		supervisor?.dispose();
@@ -224,7 +241,9 @@ async function main(): Promise<void> {
 	}
 }
 
-void main().catch((error) => {
-	console.error(error);
-	process.exitCode = 1;
-});
+void checkSession()
+	.then(() => checkSession("continue"))
+	.catch((error) => {
+		console.error(error);
+		process.exitCode = 1;
+	});

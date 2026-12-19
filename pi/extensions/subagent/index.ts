@@ -1,7 +1,6 @@
-import { type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 
-import type { Model } from "@earendil-works/pi-ai";
 import { bindSubagentControl } from "./control.ts";
 import { SUBAGENT_WAKE_MESSAGE_TYPE } from "./contracts.ts";
 
@@ -15,7 +14,8 @@ export {
 	validateContainedRuntimePath,
 } from "./persistent.ts";
 import { Supervisor, type ChildFactory } from "./supervisor.ts";
-import { registerSubagentTools } from "./tools.ts";
+import { registerPresetCommands } from "./preset-commands.ts";
+import { registerSubagentTools, type SubagentToolOptions } from "./tools.ts";
 import { registerSubagentLifecycle } from "./lifecycle.ts";
 export {
 	PERSISTENT_SESSION_STATES,
@@ -49,14 +49,12 @@ export {
 } from "./runtime.ts";
 export { formatStatusReport, formatStatusSummary, formatTaskWithHandoffs } from "./tools.ts";
 
-export interface SubagentExtensionOptions {
+export interface SubagentExtensionOptions extends SubagentToolOptions {
 	/** Inject a temporary persistent runtime root in tests. */
 	persistentStateRoot?: string;
 	createSupervisor?: (options: ConstructorParameters<typeof Supervisor>[0]) => Supervisor;
 	createChild?: ChildFactory;
 	proc?: ProcAccess;
-	/** Inject model resolution in tests instead of using the native Pi model scope. */
-	getModels?: (ctx: ExtensionContext) => Promise<Model<any>[]>;
 	/** Disable process-exit handlers in tests (Supervisor still installs its own). */
 	cleanupTickMs?: number;
 }
@@ -101,4 +99,5 @@ export function registerSubagentExtension(
 export default function (pi: ExtensionAPI) {
 	if (process.env.PI_SUBAGENT_CHILD === "1") return;
 	registerSubagentExtension(pi);
+	registerPresetCommands(pi);
 }

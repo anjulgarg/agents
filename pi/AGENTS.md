@@ -29,6 +29,13 @@ Use plain English. If a technical term matters, explain it briefly.
 - Wait for any result, approval, or safety check that determines whether or how to act. When unsure, run sequentially.
 - Pair routine progress and todo updates with substantive work when practical.
 
+## Delegation
+
+- Delegate independent work or review when the time or quality gain justifies the cost. Keep simple or tightly coupled work local. Use jobs for long-running commands.
+- Respect approvals and user choices. Agree on shared contracts first. Give each worker a clear goal, exclusive write scope, constraints, and checks.
+- Use `parentMode: "continue"` only for independent work alongside workers. Otherwise wait. Never poll or duplicate work.
+- Integrate and verify the combined result yourself.
+
 ## Planning
 
 - For clear, reversible fixes and small refactors, implement and verify directly.

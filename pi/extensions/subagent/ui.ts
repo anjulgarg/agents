@@ -1,4 +1,3 @@
-import { stripVTControlCharacters } from "node:util";
 import type { Message } from "@earendil-works/pi-ai";
 import {
 	AssistantMessageComponent,
@@ -20,6 +19,7 @@ import {
 	matchesKey,
 	Text,
 	truncateToWidth,
+	visibleWidth,
 	type Component,
 	type TUI,
 } from "@earendil-works/pi-tui";
@@ -41,6 +41,12 @@ import {
 	type MinimalToolName,
 } from "../lib/minimal-tool-presentation.ts";
 import { subscribeProcessAnimation } from "../lib/animation-coordinator.ts";
+import {
+	activityDuration,
+	activityTitleParts,
+	compactActivityModel,
+	layoutActivityText,
+} from "../lib/active-activity.ts";
 import { completionLabel } from "../announce-step.ts";
 import { wrapFooterSegments, type GitContext } from "../lib/foreman-chrome.ts";
 import type { CodexQuota } from "../lib/codex-usage.ts";
@@ -145,10 +151,6 @@ export function formatActiveTokens(usage: UsageStats): string {
 	return `ꜛ${input} ꜜ${output}`;
 }
 
-function taskLabel(task: string): string {
-	return stripVTControlCharacters(task).replace(/\s+/g, " ").trim();
-}
-
 interface DashboardItem {
 	key: string;
 	runId: string;
@@ -202,29 +204,28 @@ export class SubagentDashboard implements Component {
 
 	private listLines(items: DashboardItem[], width: number, height: number): string[] {
 		const lines = [this.theme.fg("muted", this.theme.bold("Agents"))];
-		const visibleItems = Math.max(1, Math.floor(Math.max(0, height - 1) / 2));
-		const range = this.selection.update(items.length, visibleItems);
+		const range = this.selection.update(items.length, Math.max(1, height - 1));
 		if (items.length === 0) {
 			lines.push(this.theme.fg("muted", "No subagent runs in this session."));
 			return lines;
 		}
+		const now = Date.now();
 		for (let index = range.start; index < range.end; index++) {
-			const item = items[index];
-			const icon = !item.result.done ? "◌" : item.result.error ? "✗" : "✓";
-			const prefix = index === this.selection.selected ? "› " : "  ";
-			const statusColor = !item.result.done ? "warning" : item.result.error ? "error" : "success";
-			const title = `${prefix}${this.theme.fg(statusColor, icon)} #${index + 1} ${taskLabel(item.result.sessionName || "Subagent")}`;
-			lines.push(truncateToWidth(title, width, "…"));
-			lines.push(
-				truncateToWidth(
-					this.theme.fg(
-						"dim",
-						`    ${item.result.model}:${item.result.thinking} · ${item.result.workspace} · ${item.result.mode ?? "ephemeral"}${item.result.sessionId ? ` · ${item.result.sessionId}` : ""}`,
-					),
-					width,
-					"…",
-				),
+			const { result, startedAt } = items[index];
+			const icon = !result.done ? "◌" : result.error ? "✗" : "✓";
+			const marker = index === this.selection.selected ? "› " : "  ";
+			const statusColor = !result.done ? "warning" : result.error ? "error" : "success";
+			const prefix = `${marker}${this.theme.fg(statusColor, icon)} #${index + 1} `;
+			const { preset, title } = activityTitleParts(
+				result.presetName,
+				result.sessionName || "Subagent",
 			);
+			const { heading, suffix } = layoutActivityText(width - visibleWidth(prefix), preset, title, {
+				model: compactActivityModel(result.model, result.thinking),
+				tokens: result.status !== "queued" ? formatActiveTokens(result.usage) : undefined,
+				duration: result.done ? undefined : activityDuration(startedAt, now),
+			});
+			lines.push(truncateToWidth(prefix + heading + this.theme.fg("dim", suffix), width, ""));
 		}
 		return lines;
 	}
@@ -240,7 +241,11 @@ export class SubagentDashboard implements Component {
 				"muted",
 				`status=${item.result.status} · mode=${item.result.mode ?? "ephemeral"}${item.result.sessionId ? ` · sessionId=${item.result.sessionId}` : ""} · taskId=${item.result.taskId}`,
 			),
-			this.theme.fg("dim", taskLabel(item.result.task)),
+			this.theme.fg(
+				"dim",
+				`workspace=${item.result.workspace} · ${compactActivityModel(item.result.model, item.result.thinking)}`,
+			),
+			this.theme.fg("dim", oneLine(item.result.task)),
 		];
 		if (item.result.worktree) {
 			lines.push(this.theme.fg("muted", item.result.worktree.branch));
@@ -828,7 +833,13 @@ export class SubagentThreadView implements Component {
 		const activity = this.interaction.activity?.(item);
 		this.visibleRunning = !result.done;
 		const position = `Subagent ${siblings.indexOf(item) + 1}/${siblings.length}`;
-		const title = result.sessionName ? `${position} · ${taskLabel(result.sessionName)}` : position;
+		const { preset, title: sessionTitle } = activityTitleParts(
+			result.presetName,
+			result.sessionName,
+		);
+		const title = [position, preset, sessionTitle === "Subagent" ? "" : sessionTitle]
+			.filter(Boolean)
+			.join(TITLE_SEPARATOR);
 		const knownPercent = result.contextUsage?.percent;
 		const disabled = this.disabledReason(item);
 		const feedback =
@@ -856,7 +867,7 @@ export class SubagentThreadView implements Component {
 		const status = childStatus(result, messages, innerWidth, {
 			git,
 			activity,
-			modelName: this.interaction.modelName?.(result.model),
+			modelName: this.interaction.modelName?.(result.model) ?? compactActivityModel(result.model),
 			quota: this.interaction.quota?.(
 				activity?.model?.provider ?? result.model.split("/")[0],
 				activity?.account,

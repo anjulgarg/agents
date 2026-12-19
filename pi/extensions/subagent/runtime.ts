@@ -60,7 +60,7 @@ import {
 } from "./ui.ts";
 import { readSharedQuota } from "../lib/foreman-quota.ts";
 import type { GitContext } from "../lib/foreman-chrome.ts";
-import { getActivityList } from "../lib/active-activity.ts";
+import { getActivityList, type ActivityRow } from "../lib/active-activity.ts";
 import { fullscreenOverlayOptions } from "../lib/tui/index.ts";
 
 const execFileAsync = promisify(execFile);
@@ -76,6 +76,7 @@ const INTERNAL_WAKE_GUIDANCE = [
 
 interface PersistedTask {
 	sessionName?: string;
+	presetName?: string;
 	taskId: string;
 	index: number;
 	task: string;
@@ -738,6 +739,7 @@ export class SubagentRuntime {
 					index: task.index,
 					task: task.task,
 					sessionName: task.sessionName,
+					presetName: task.presetName,
 					status: task.status,
 					model: task.model,
 					thinking: task.thinking,
@@ -877,6 +879,7 @@ export class SubagentRuntime {
 		return {
 			output: task.output ?? "",
 			usage: task.usage ?? emptyUsage(),
+			...(task.presetName === undefined ? {} : { presetName: task.presetName }),
 			mode: task.mode,
 			sessionId: task.sessionId,
 			error: task.error,
@@ -1172,6 +1175,7 @@ export class SubagentRuntime {
 			taskId: task.taskId,
 			task: task.task,
 			sessionName: task.sessionName,
+			...(task.presetName === undefined ? {} : { presetName: task.presetName }),
 			mode: task.mode,
 			sessionId: task.sessionId,
 			model: task.model,
@@ -1211,6 +1215,7 @@ export class SubagentRuntime {
 				taskId: task.taskId,
 				index: task.index,
 				status: task.status,
+				...(task.presetName === undefined ? {} : { presetName: task.presetName }),
 				model: task.model,
 				thinking: task.thinking,
 				workspace: task.workspace,
@@ -1242,6 +1247,7 @@ export class SubagentRuntime {
 				taskId: task.taskId,
 				task: task.task,
 				sessionName: task.sessionName,
+				...(task.presetName === undefined ? {} : { presetName: task.presetName }),
 				model: task.model,
 				thinking: task.thinking,
 				workspace: task.workspace,
@@ -1292,12 +1298,14 @@ export class SubagentRuntime {
 		const rows = [...this.supervisor.runs.values()].flatMap(({ tasks }) =>
 			tasks
 				.filter((task) => !isTerminalStatus(task.status))
-				.map((task) => ({
+				.map((task): ActivityRow => ({
 					id: task.taskId,
 					label: task.sessionName?.trim() || "Subagent",
 					status: task.status,
 					startedAt: task.startedAt,
 					model: task.model,
+					presetName: task.presetName,
+					thinking: task.thinking,
 					get tokens() {
 						return task.status === "queued"
 							? undefined

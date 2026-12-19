@@ -110,6 +110,7 @@ export interface Handoff {
 /** Stable cross-extension subset of the subagent:update event payload. */
 export interface SubagentUpdateResult {
 	taskId?: string;
+	presetName?: string;
 	mode?: SubagentMode;
 	sessionId?: string;
 	done: boolean;
@@ -135,6 +136,7 @@ export interface SubagentResultView {
 	index: number;
 	taskId: string;
 	sessionName?: string;
+	presetName?: string;
 	task: string;
 	/** Absent in legacy records; omitted mode is the ephemeral default. */
 	mode?: SubagentMode;
