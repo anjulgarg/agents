@@ -546,7 +546,7 @@ export class SynchronizedShimmerRender implements Component {
 		private readonly showLiveDuration = false,
 	) {}
 
-	render(width: number): string[] {
+	render(width: number): readonly string[] {
 		let lines = this.content.render(width);
 		const liveSuffix = liveDurationSuffix(this.activity);
 		if (this.activity.active && this.showLiveDuration && lines.length > 0) {
@@ -556,16 +556,17 @@ export class SynchronizedShimmerRender implements Component {
 			const index = firstContentLine === -1 ? lines.length - 1 : firstContentLine;
 			const suffixWidth = visibleWidth(liveSuffix);
 			const content = trimRenderedLineEnd(lines[index] ?? "");
-			lines = [...lines];
+			const next = [...lines];
 			if (width <= suffixWidth) {
-				lines[index] = this.theme.fg("muted", truncateToWidth(liveSuffix.trim(), width, "…"));
+				next[index] = this.theme.fg("muted", truncateToWidth(liveSuffix.trim(), width, "…"));
 			} else {
 				const available = width - suffixWidth;
 				// Ellipsis, not a bare cut, so a clipped row still reads as clipped.
 				const fitted =
 					visibleWidth(content) <= available ? content : truncateToWidth(content, available, "…");
-				lines[index] = `${fitted}${this.theme.fg("muted", liveSuffix)}`;
+				next[index] = `${fitted}${this.theme.fg("muted", liveSuffix)}`;
 			}
+			lines = next;
 		}
 		const elapsedMs = this.activity.active
 			? liveToolElapsedMs(this.activity)

@@ -107,8 +107,8 @@ function testLineAndFrameBounds(): void {
 		visibleWidth(line) === 6 &&
 			frame.length === 5 &&
 			frame.every((entry) => visibleWidth(entry) === 8) &&
-			frame[0]?.includes("header") &&
-			frame.at(-1)?.includes("footer") &&
+			frame[0]?.includes("header") === true &&
+			frame.at(-1)?.includes("footer") === true &&
 			frame.some((entry) => entry.includes("one")),
 		JSON.stringify({ line, frame }),
 	);

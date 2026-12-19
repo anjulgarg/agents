@@ -1,9 +1,10 @@
-import type {
-	Api,
-	AssistantMessage,
-	Context as ModelContext,
-	Model,
-	SimpleStreamOptions,
+import {
+	normalizeContext,
+	type Api,
+	type AssistantMessage,
+	type Context as ModelContext,
+	type Model,
+	type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
@@ -87,7 +88,8 @@ export async function completeDirectRequest(
 	const customStream = modelRegistry.getRegisteredProviderConfig(model.provider)?.streamSimple;
 	if (customStream) {
 		return withCancellation(
-			customStream(requestModel, context, options).result(),
+			// Pi normalizes the context before any provider stream; do the same here.
+			customStream(requestModel, normalizeContext(context), options).result(),
 			requestOptions.signal,
 		);
 	}

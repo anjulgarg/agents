@@ -5,7 +5,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
-import { StringEnum, type Model } from "@earendil-works/pi-ai";
+import type { Model } from "@earendil-works/pi-ai";
+import { stringEnum } from "../lib/string-enum.ts";
 import {
 	getMarkdownTheme,
 	type ExtensionAPI,
@@ -99,7 +100,7 @@ export interface SubagentToolOptions {
 	getModels?: (ctx: ExtensionContext) => Promise<Model<any>[]>;
 }
 
-const AccessSchema = StringEnum(["read-only", "write"] as const, {
+const AccessSchema = stringEnum(["read-only", "write"] as const, {
 	description: 'Task access contract; defaults to "write"',
 });
 const TimeoutMinutesSchema = Type.Number({
@@ -128,19 +129,19 @@ const TaskSchema = Type.Object({
 		}),
 	),
 	thinking: Type.Optional(
-		StringEnum(THINKING_LEVELS, {
+		stringEnum(THINKING_LEVELS, {
 			description:
 				"Thinking level; overrides the shared level. Omit unless the user explicitly requested an exact thinking level.",
 		}),
 	),
 	workspace: Type.Optional(
-		StringEnum(WORKSPACE_MODES, {
+		stringEnum(WORKSPACE_MODES, {
 			description:
 				'"shared" edits the current workspace; "worktree" creates an isolated Git worktree',
 		}),
 	),
 	mode: Type.Optional(
-		StringEnum(SUBAGENT_MODES, {
+		stringEnum(SUBAGENT_MODES, {
 			description:
 				'"ephemeral" is one-shot; "persistent" retains the exact child conversation for resume',
 		}),
@@ -181,19 +182,19 @@ const SubagentParams = Type.Object({
 		}),
 	),
 	thinking: Type.Optional(
-		StringEnum(THINKING_LEVELS, {
+		stringEnum(THINKING_LEVELS, {
 			description:
 				"Default thinking level for tasks without an override. Omit unless the user explicitly requested an exact level; omission inherits the parent thinking level.",
 		}),
 	),
 	mode: Type.Optional(
-		StringEnum(SUBAGENT_MODES, {
+		stringEnum(SUBAGENT_MODES, {
 			description:
 				"Default child mode; persistent retains the exact conversation and can be resumed by session ID",
 		}),
 	),
 	workspace: Type.Optional(
-		StringEnum(WORKSPACE_MODES, {
+		stringEnum(WORKSPACE_MODES, {
 			description: 'Default workspace mode; defaults to "shared"',
 		}),
 	),

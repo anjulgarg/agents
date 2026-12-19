@@ -70,6 +70,26 @@ restart only the persisted 2 KiB tail is available. `job_result` still returns c
 A summary may omit facts or include mistakes. An extra model call can reduce parent context but
 adds latency and may cost more, especially when the normal job wake alone would have sufficed.
 
+## Context diagnostics
+
+Open `/context` and press `End` to see diagnostics. Use the arrow or page keys to scroll and `Esc`
+to close. Reopen to refresh. The inspector does not send prompts, run tools or save a profiling log.
+
+- **Tool output and summaries** use the active context after compaction. Token counts and savings
+  are estimates from tool results and their summary metadata, not provider billing. Request-only
+  changes such as duplicate-read masking can make actual input smaller.
+- **Cache and usage** cover the current branch, including earlier turns. Cache reuse divides reported
+  cache reads by all prompt tokens, including cache writes. An uncached request does not tell us why
+  the provider missed. Recorded compaction and tree summaries are separate from conversation cost.
+  `~` marks estimated prices. Auxiliary calls that report no usage are not included.
+- **First token and output speed** use up to 50 recent assistant requests since load. Timing starts
+  at Pi's provider request hook and measures the first streamed delta, including thinking or tool
+  arguments, not necessarily visible prose. Speed is estimated after that delta. Missing events,
+  very short streams and failed requests can leave metrics unavailable.
+- **Compaction** shows the current strategy, checkpoint state and reuse counters when the utility-model
+  extension is loaded. Discarded checkpoint costs are shown only when usage was available. Runtime
+  counters reset on session replacement or reload; they are not reconstructed from old transcripts.
+
 ## Compaction
 
 Pi owns when to compact and which messages to keep. `/compaction-model` shows the global preference.
@@ -164,6 +184,11 @@ and adaptive are opt-in; native remains the default.
 
 LSP calls share the activity tree with shell commands and jobs. Their action and source position
 appear inline; Ctrl+O reveals the full call and result.
+
+TypeScript and JavaScript lookups use the semantic server from the first request. A cold lookup
+can take longer while the project loads, but it avoids file-only results from the syntax server.
+Files outside the configured project can still be missed. Cross-check with text search before
+removing or renaming a symbol across projects.
 
 The live action tree renders in the conversation, in the first quiet tool row for that message.
 Pi shows pending `Steering:` and `Follow-up:` messages below it, above the separate animated

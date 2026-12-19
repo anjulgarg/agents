@@ -64,6 +64,7 @@ describe("package and repository safety", () => {
 		expect(files).not.toContainEqual(
 			expect.stringMatching(/^(?:test|src|scripts|docs\/plans)(?:\/|$)/),
 		);
+		expect(files).not.toContain("pi/extensions/tsconfig.json");
 		for (const privateConfig of [
 			"pi/config/settings.json",
 			"pi/config/mcp.json",

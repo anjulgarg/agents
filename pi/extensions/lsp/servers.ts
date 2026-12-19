@@ -169,6 +169,8 @@ export function buildInitializeOptions(): Record<string, unknown> {
 			includeCompletionsWithInsertText: true,
 		},
 		tsserver: {
+			// The syntax server can return file-only references during project startup.
+			useSyntaxServer: "never",
 			logVerbosity: "off",
 		},
 	};

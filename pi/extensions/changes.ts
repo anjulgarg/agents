@@ -2,6 +2,8 @@ import { mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
+	ExecOptions,
+	ExecResult,
 	ExtensionAPI,
 	ExtensionCommandContext,
 	ExtensionContext,
@@ -1088,7 +1090,16 @@ export async function fetchFileDiff(
 	}
 }
 
-async function findRepositoryRoot(pi: ExtensionAPI, cwd: string): Promise<string | undefined> {
+/** The part of Pi's extension API that /changes uses. */
+export type ChangesHost = Pick<ExtensionAPI, "registerCommand" | "registerShortcut"> & {
+	exec(
+		command: string,
+		args: string[],
+		options?: ExecOptions,
+	): Promise<Pick<ExecResult, "code" | "stdout" | "stderr">>;
+};
+
+async function findRepositoryRoot(pi: ChangesHost, cwd: string): Promise<string | undefined> {
 	try {
 		const result = await pi.exec("git", ["rev-parse", "--show-toplevel"], {
 			cwd,
@@ -1102,7 +1113,7 @@ async function findRepositoryRoot(pi: ExtensionAPI, cwd: string): Promise<string
 	}
 }
 
-function piGitExec(pi: ExtensionAPI): GitExec {
+function piGitExec(pi: ChangesHost): GitExec {
 	return async (command, args, options) => {
 		const result = await pi.exec(command, [...args], options);
 		return { code: result.code, stdout: result.stdout, stderr: result.stderr };
@@ -1110,7 +1121,7 @@ function piGitExec(pi: ExtensionAPI): GitExec {
 }
 
 async function isSnapshotCurrent(
-	pi: ExtensionAPI,
+	pi: ChangesHost,
 	root: string,
 	snapshot: ChangesSnapshot,
 	signal: AbortSignal,
@@ -1120,7 +1131,7 @@ async function isSnapshotCurrent(
 }
 
 async function loadChanges(
-	pi: ExtensionAPI,
+	pi: ChangesHost,
 	root: string,
 	signal: AbortSignal,
 ): Promise<ChangesDisplay> {
@@ -1315,7 +1326,9 @@ export class ChangesView implements Component {
 			const ahead = files.filter((file) => file.scopes.includes("unpushed")).length;
 			const fileWord = files.length === 1 ? "file" : "files";
 			const parts: string[] = [];
-			const muted = (text: string): void => parts.push(this.theme.fg("muted", text));
+			const muted = (text: string): void => {
+				parts.push(this.theme.fg("muted", text));
+			};
 			muted(`${files.length} ${fileWord}`);
 			const stats = this.display.snapshot.lineStats;
 			if (stats.available && (stats.additions > 0 || stats.deletions > 0)) {
@@ -1664,7 +1677,7 @@ export class ChangesView implements Component {
 	}
 }
 
-export default function changesExtension(pi: ExtensionAPI): void {
+export default function changesExtension(pi: ChangesHost): void {
 	let activeView = false;
 	const openChangesView = async (ctx: ExtensionContext): Promise<void> => {
 		if (ctx.mode !== "tui") {

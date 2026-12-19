@@ -5,7 +5,7 @@
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import * as path from "node:path";
-import { LspClient } from "./client.ts";
+import { LspClient, type LspServerCapabilities } from "./client.ts";
 import { canonicalizeRoot, toFileUri } from "./paths.ts";
 import {
 	buildInitializeOptions,
@@ -264,7 +264,7 @@ export class LspManager {
 	}
 }
 
-function listCapabilityNames(caps: Record<string, unknown>): string[] {
+function listCapabilityNames(caps: LspServerCapabilities): string[] {
 	const names: string[] = [];
 	if (caps.definitionProvider) names.push("definition");
 	if (caps.referencesProvider) names.push("references");

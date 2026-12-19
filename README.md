@@ -135,9 +135,16 @@ npm run test:e2e
 npm run pack:check
 ```
 
-`npm run check` audits the repository, checks formatting and lint, type-checks, runs the unified
-Vitest suite, and builds the CLI. Extension test cases use up to four isolated child processes by
-default; set `EXTENSION_TEST_CONCURRENCY=1` for serial execution or
+`npm run check` audits the repository, checks formatting and lint, type-checks both TypeScript
+projects, runs the unified Vitest suite, and builds the CLI. `npm run typecheck:extensions` checks
+Pi extensions and their tests alone. The nested `pi/extensions/tsconfig.json` also lets editors
+and language servers discover extension references without opening every file first.
+
+The audit reports source size without enforcing a limit. Only the unpacked npm package is
+limited to 2.5 MiB.
+
+Extension test cases use up to four isolated child processes by default;
+set `EXTENSION_TEST_CONCURRENCY=1` for serial execution or
 `EXTENSION_TEST_VERBOSE=1` to show full passing-test output. The end-to-end suite runs offline with
 unique temporary homes and never mutates a real home directory.
 

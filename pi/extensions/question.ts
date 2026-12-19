@@ -1,4 +1,4 @@
-import { StringEnum } from "@earendil-works/pi-ai";
+import { stringEnum } from "./lib/string-enum.ts";
 import { keyHint, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	Container,
@@ -87,7 +87,7 @@ const QuestionSchema = Type.Object({
 	}),
 	question: Type.String({ description: "Focused question shown to the user" }),
 	mode: Type.Optional(
-		StringEnum(SELECTION_MODES, {
+		stringEnum(SELECTION_MODES, {
 			description:
 				'"single" selects one option, "multiple" selects any number, and "input" requests freeform text',
 		}),

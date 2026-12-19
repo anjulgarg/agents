@@ -1,10 +1,13 @@
-import type { ToolRenderContext } from "@earendil-works/pi-coding-agent";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Container, type Component } from "@earendil-works/pi-tui";
 import {
 	SynchronizedShimmerRender,
 	syncToolActivity,
 	type ToolActivityTheme,
 } from "../pi-tui-soft-group/index.ts";
+
+/** Pi's tool render context, which Pi 1.10 exposes only through `ToolDefinition`. */
+type ToolRenderContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
 
 /** Padding used by first-party tool rows with `renderShell: "self"`. */
 export const TOOL_CHAT_PADDING = 1;
@@ -65,7 +68,7 @@ export class ExpandableToolRender implements Component {
 		private readonly activityTheme?: ToolActivityTheme,
 	) {}
 
-	render(width: number): string[] {
+	render(width: number): readonly string[] {
 		const activity = syncToolActivity(this.context);
 		if (activity.active) {
 			return new SynchronizedShimmerRender(

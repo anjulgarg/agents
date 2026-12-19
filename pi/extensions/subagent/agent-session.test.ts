@@ -102,6 +102,8 @@ async function main(): Promise<void> {
 	const children: FakeChild[] = [];
 	const contexts: Context[] = [];
 	let providerCalls = 0;
+	// Read through a call: the provider closure changes the count across awaits.
+	const providerCallCount = (): number => providerCalls;
 	let supervisor: Supervisor | undefined;
 
 	const modelRuntime = await ModelRuntime.create({ modelsPath: null });
@@ -208,7 +210,7 @@ async function main(): Promise<void> {
 					.join("\n");
 			})
 			.join("\n");
-		if (providerCalls !== 2 || !wakeContext.includes("Subagent task 1 done: done")) {
+		if (providerCallCount() !== 2 || !wakeContext.includes("Subagent task 1 done: done")) {
 			throw new Error(`completion wake mismatch: calls=${providerCalls} context=${wakeContext}`);
 		}
 

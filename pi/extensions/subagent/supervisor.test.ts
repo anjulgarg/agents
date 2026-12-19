@@ -159,6 +159,8 @@ async function testPersistentMetadata(): Promise<void> {
 	const name = "a. persistent mode and session identity reach child and snapshot";
 	const children: FakeChild[] = [];
 	let received: RpcChildOptions | undefined;
+	// Read through a call: createChild assigns it during spawn().
+	const lastReceived = (): RpcChildOptions | undefined => received;
 	const supervisor = new Supervisor({
 		cleanupTickMs: 0,
 		sendUserMessage: () => {},
@@ -206,7 +208,7 @@ async function testPersistentMetadata(): Promise<void> {
 			supervisor.spawn([baseSpec({ tools: [tool] })]);
 			assert(
 				`${name} (native MCP access through ${tool} remains available)`,
-				received?.disableMcp === false,
+				lastReceived()?.disableMcp === false,
 				JSON.stringify(received),
 			);
 			children.at(-1)!.settle("native MCP result");
@@ -484,7 +486,11 @@ async function testHardTimeout(): Promise<void> {
 		assert(`${name} (child killed)`, children[0].killed, "child was not killed on timeout");
 		assert(
 			`${name} (transcript frozen)`,
-			task?.messages?.[0]?.content?.[0]?.text === "partial work before timeout",
+			(() => {
+				const content = task?.messages?.[0]?.content;
+				const part = Array.isArray(content) ? content[0] : undefined;
+				return part?.type === "text" && part.text === "partial work before timeout";
+			})(),
 			`messages=${JSON.stringify(task?.messages)}`,
 		);
 	} finally {

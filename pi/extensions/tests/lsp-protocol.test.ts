@@ -13,6 +13,7 @@ import {
 	JsonRpcConnection,
 	ProtocolError,
 	DEFAULT_MAX_MESSAGE_BYTES,
+	type FrameParseState,
 } from "../lsp/protocol.ts";
 
 function assert(name: string, condition: boolean, details?: string): void {
@@ -39,7 +40,7 @@ const fixtureServer = path.join(
 	const a = encodeMessage({ jsonrpc: "2.0", id: 1, result: "one" });
 	const b = encodeMessage({ jsonrpc: "2.0", method: "ping", params: { n: 2 } });
 	const combined = Buffer.concat([a, b]);
-	let state = {
+	let state: FrameParseState = {
 		buffer: Buffer.alloc(0),
 		maxMessageBytes: DEFAULT_MAX_MESSAGE_BYTES,
 		maxBufferBytes: 4 * 1024 * 1024,
@@ -54,7 +55,7 @@ const fixtureServer = path.join(
 {
 	const full = encodeMessage({ jsonrpc: "2.0", id: 7, result: { ok: true } });
 	const mid = Math.floor(full.byteLength / 2);
-	let state = {
+	let state: FrameParseState = {
 		buffer: Buffer.alloc(0),
 		maxMessageBytes: DEFAULT_MAX_MESSAGE_BYTES,
 		maxBufferBytes: 4 * 1024 * 1024,
@@ -73,7 +74,7 @@ const fixtureServer = path.join(
 }
 
 {
-	let state = {
+	let state: FrameParseState = {
 		buffer: Buffer.alloc(0),
 		maxMessageBytes: 64,
 		maxBufferBytes: 4 * 1024 * 1024,
@@ -84,7 +85,7 @@ const fixtureServer = path.join(
 }
 
 {
-	let state = {
+	let state: FrameParseState = {
 		buffer: Buffer.alloc(0),
 		maxMessageBytes: DEFAULT_MAX_MESSAGE_BYTES,
 		maxBufferBytes: 4 * 1024 * 1024,

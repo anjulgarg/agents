@@ -67,13 +67,13 @@ export type GitRunner = (
 	options?: { env?: Record<string, string>; timeout?: number },
 ) => Promise<GitResult>;
 
-export interface SnapshotResult {
+export type SnapshotResult = {
 	created: boolean;
 	id: string;
 	ref: string;
 	commit: string;
 	tree: string;
-}
+};
 
 export interface RestorePlan {
 	safety: SnapshotResult;
@@ -365,7 +365,7 @@ function isCheckpointEntry(data: unknown): data is CheckpointEntry {
 }
 
 function textResult(text: string): AgentToolResult {
-	return { content: [{ type: "text", text }] };
+	return { content: [{ type: "text", text }], details: undefined };
 }
 
 function shortenPath(p: string): string {

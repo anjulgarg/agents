@@ -86,6 +86,7 @@ const {
 type ChangeScope = import("../changes.ts").ChangeScope;
 type ChangeKind = import("../changes.ts").ChangeKind;
 type GitChange = import("../changes.ts").GitChange;
+type ChangesHost = import("../changes.ts").ChangesHost;
 type ChangedFile = import("../changes.ts").ChangedFile;
 type ChangesDisplay = import("../changes.ts").ChangesDisplay;
 type ChangeLineStats = import("../changes.ts").ChangeLineStats;
@@ -877,7 +878,7 @@ async function testCommandHarness(): Promise<void> {
 	const shortcuts = new Map<string, AnyRecord>();
 	const notifications: Array<{ message: string; type?: string }> = [];
 	let execCalls = 0;
-	const pi: AnyRecord = {
+	const pi: ChangesHost = {
 		registerCommand: (name: string, command: AnyRecord) => commands.set(name, command),
 		registerShortcut: (shortcut: string, options: AnyRecord) => shortcuts.set(shortcut, options),
 		exec: async (_command: string, _args: readonly string[]) => {
@@ -889,7 +890,7 @@ async function testCommandHarness(): Promise<void> {
 	const command = commands.get("changes");
 	assert(
 		"registers /changes",
-		Boolean(command) && typeof command.handler === "function",
+		command !== undefined && typeof command.handler === "function",
 		inspect([...commands.keys()]),
 	);
 	if (!command) return;
@@ -916,7 +917,7 @@ async function testCommandHarness(): Promise<void> {
 	let editorText = "";
 	let pasted = "";
 	let set = "";
-	const tuiPi: AnyRecord = {
+	const tuiPi: ChangesHost = {
 		...pi,
 		exec: async (_command: string, args: readonly string[]) => {
 			execCalls++;
@@ -947,7 +948,7 @@ async function testCommandHarness(): Promise<void> {
 				pasted = text;
 				editorText += text;
 			},
-			custom: async (factory: AnyRecord, _options: AnyRecord) => {
+			custom: async (factory: (...args: unknown[]) => AnyRecord, _options: AnyRecord) => {
 				customCalls++;
 				const component = factory(
 					{ terminal: { rows: 8 }, requestRender: () => undefined },
@@ -983,7 +984,7 @@ async function testCommandHarness(): Promise<void> {
 
 async function testCommandEditHandoff(): Promise<void> {
 	const commands = new Map<string, AnyRecord>();
-	const pi: AnyRecord = {
+	const pi: ChangesHost = {
 		registerCommand: (name: string, command: AnyRecord) => commands.set(name, command),
 		registerShortcut: () => undefined,
 		exec: async (_command: string, args: readonly string[]) => {
@@ -1021,7 +1022,7 @@ async function testCommandEditHandoff(): Promise<void> {
 				setStatus: (key: string, text: string | undefined) => {
 					redrawRequests.push({ key, text });
 				},
-				custom: async (factory: AnyRecord) => {
+				custom: async (factory: (...args: unknown[]) => AnyRecord) => {
 					const component = factory(
 						{ terminal: { rows: 12 }, requestRender: () => undefined },
 						{ fg: (_color: string, text: string) => text, bold: (text: string) => text },

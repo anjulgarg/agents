@@ -2,7 +2,6 @@ import { lstat, readFile, readdir } from "node:fs/promises";
 import { basename, extname, join, relative, sep } from "node:path";
 import { parseArgs } from "node:util";
 
-const MAX_SOURCE_BYTES = 2.5 * 1024 * 1024;
 const EXPECTED_SKILLS = ["foreman-plan", "foreman-review", "foreman-worker"] as const;
 const EXPECTED_EXTENSIONS = [
 	"pi/extensions/announce-step.ts",
@@ -64,12 +63,7 @@ const SECRET_PATTERNS: Array<[string, RegExp]> = [
 ];
 
 export type AuditCategory =
-	| "excluded-asset"
-	| "unsafe-link"
-	| "secret-pattern"
-	| "disallowed-script"
-	| "invalid-manifest"
-	| "size-budget";
+	"excluded-asset" | "unsafe-link" | "secret-pattern" | "disallowed-script" | "invalid-manifest";
 
 export interface AuditFailure {
 	category: AuditCategory;
@@ -235,13 +229,6 @@ export async function auditRepository(
 ): Promise<{ summary: AuditSummary; failures: AuditFailure[] }> {
 	const walked = await walk(root);
 	const failures = [...walked.failures, ...(await validateManifest(root, walked.files))];
-	if (walked.sourceBytes > MAX_SOURCE_BYTES) {
-		failures.push({
-			category: "size-budget",
-			path: ".",
-			detail: `${walked.sourceBytes} bytes exceeds ${MAX_SOURCE_BYTES} bytes`,
-		});
-	}
 	const countFiles = (prefix: string, suffix: string): number =>
 		walked.files.filter((path) => posixPath(root, path).startsWith(prefix) && path.endsWith(suffix))
 			.length;

@@ -95,6 +95,9 @@ type ContextUsageSnapshot = import("./rpc-client.ts").ContextUsageSnapshot;
 const { Supervisor } = await import(supervisorPath);
 type SupervisorInstance = InstanceType<typeof Supervisor>;
 type ChildHandle = import("./supervisor.ts").ChildHandle;
+type SupervisorOptions = import("./supervisor.ts").SupervisorOptions;
+type TaskState = import("./supervisor.ts").TaskState;
+type KillAllOptions = NonNullable<Parameters<import("./supervisor.ts").Supervisor["killAll"]>[0]>;
 
 const {
 	derivePersistentSessionPaths,
@@ -330,7 +333,7 @@ function fakeCtx(overrides: Record<string, unknown> = {}) {
 		},
 		ui: {
 			notify: () => {},
-			custom: async () => {},
+			custom: async (_factory?: unknown) => {},
 		},
 		signal: undefined as AbortSignal | undefined,
 		...overrides,
@@ -354,6 +357,15 @@ function fail(name: string, detail: string): void {
 function assert(name: string, condition: boolean, detail: string): void {
 	if (condition) pass(name);
 	else fail(name, detail);
+}
+
+/** The task with this id in a persisted `{ run: { tasks } }` snapshot. */
+function findPersistedTask(data: unknown, taskId: string): Record<string, unknown> | undefined {
+	if (!data || typeof data !== "object" || !("run" in data)) return undefined;
+	const run = data.run;
+	if (!run || typeof run !== "object" || !("tasks" in run) || !Array.isArray(run.tasks))
+		return undefined;
+	return run.tasks.find((task) => task?.taskId === taskId);
 }
 
 const resultOptions = (expanded: boolean) => ({ expanded, isPartial: false });
@@ -1622,10 +1634,10 @@ async function testAgentSettledHook(): Promise<void> {
 	const supervisor = registerSubagentExtension(pi as any, {
 		cleanupTickMs: 0,
 		getModels: fakeModels,
-		createSupervisor: (opts) => {
+		createSupervisor: (opts: SupervisorOptions) => {
 			const inner = new Supervisor({
 				...opts,
-				createChild: (options) => {
+				createChild: (options: RpcChildOptions) => {
 					const child = new FakeChild(options);
 					children.push(child);
 					return child;
@@ -1658,17 +1670,17 @@ async function testAbortCallsKillAll(): Promise<void> {
 	const supervisor = registerSubagentExtension(pi as any, {
 		cleanupTickMs: 0,
 		getModels: fakeModels,
-		createSupervisor: (opts) => {
+		createSupervisor: (opts: SupervisorOptions) => {
 			const inner = new Supervisor({
 				...opts,
-				createChild: (options) => {
+				createChild: (options: RpcChildOptions) => {
 					const child = new FakeChild(options);
 					children.push(child);
 					return child;
 				},
 			});
 			const original = inner.killAll.bind(inner);
-			inner.killAll = (options = {}) => {
+			inner.killAll = (options: KillAllOptions = {}) => {
 				killAllCalls++;
 				killAllNotifyParent.push(options.notifyParent ?? true);
 				original(options);
@@ -1759,7 +1771,7 @@ async function testPidSweepSkipsInnocent(): Promise<void> {
 		isAlive: () => true,
 		readCmdline: () => "vim\0/tmp/notes.txt\0",
 		readEnviron: () => "HOME=/tmp\0",
-		kill: (pid) => {
+		kill: (pid: number) => {
 			killed.push(pid);
 		},
 	});
@@ -1782,7 +1794,7 @@ async function testPidSweepSkipsInnocent(): Promise<void> {
 			isAlive: () => true,
 			readCmdline: () => "pi\0--mode\0rpc\0--model\0x\0",
 			readEnviron: () => "PI_SUBAGENT_CHILD=1\0PI_SUBAGENT_OWNER_TOKEN=owned\0PATH=/usr/bin\0",
-			kill: (pid) => {
+			kill: (pid: number) => {
 				killed.push(pid);
 			},
 		},
@@ -1799,7 +1811,7 @@ async function testPidSweepSkipsInnocent(): Promise<void> {
 		isAlive: () => true,
 		readCmdline: () => "pi\0--mode\0rpc\0--model\0x\0",
 		readEnviron: () => "PI_SUBAGENT_CHILD=1\0",
-		kill: (pid) => {
+		kill: (pid: number) => {
 			killed.push(pid);
 		},
 	});
@@ -1816,7 +1828,7 @@ async function testPidSweepSkipsInnocent(): Promise<void> {
 			isAlive: () => true,
 			readCmdline: () => "pi\0--mode\0rpc\0--model\0x\0",
 			readEnviron: () => "PI_SUBAGENT_CHILD=1\0PI_SUBAGENT_OWNER_TOKEN=other\0",
-			kill: (pid) => {
+			kill: (pid: number) => {
 				killed.push(pid);
 			},
 		},
@@ -2134,7 +2146,7 @@ async function testTimedOutEphemeralTranscriptSurvivesReload(): Promise<void> {
 	const pi = new FakePi();
 	const children: FakeChild[] = [];
 	const supervisor = install(pi, children, {
-		createSupervisor: (options: ConstructorParameters<typeof Supervisor>[0]) =>
+		createSupervisor: (options: SupervisorOptions) =>
 			new Supervisor({ ...options, taskTimeoutMs: 25 }),
 	});
 	const sessionManager = {
@@ -2426,8 +2438,8 @@ async function testInteractiveConversations(): Promise<void> {
 			"active rows follow the entire wrapped status line",
 			status.length > 1 &&
 				rows.slice(0, -2).join() === status.join() &&
-				rows.at(-2)?.includes("persistent child") &&
-				rows.at(-1)?.includes("temporary child"),
+				rows.at(-2)?.includes("persistent child") === true &&
+				rows.at(-1)?.includes("temporary child") === true,
 			rows.join("\n"),
 		);
 		const id = children[0].persistentSession?.sessionId;
@@ -3061,7 +3073,7 @@ async function testPublicConcurrencyLimit(): Promise<void> {
 		const runId = (result.details as { runId: string }).runId;
 		const statuses = supervisor.runs
 			.get(runId)
-			?.tasks.map((task) => task.status)
+			?.tasks.map((task: TaskState) => task.status)
 			.join(",");
 		assert(
 			name,
@@ -3108,7 +3120,7 @@ async function testPublicMaximumConcurrency(): Promise<void> {
 				children.length === 10 &&
 				supervisor.runs
 					.get(result.details.runId)
-					?.tasks.every((task) => task.status === "running") === true &&
+					?.tasks.every((task: TaskState) => task.status === "running") === true &&
 				rejection.includes("At most 10 subagents are allowed"),
 			`children=${children.length} rejection=${JSON.stringify(rejection)}`,
 		);
@@ -3165,7 +3177,7 @@ async function testContextTelemetryEphemeralProjection(): Promise<void> {
 				e.customType === "subagent-state" &&
 				(e.data as any)?.run?.tasks?.some((t: any) => t.taskId === taskId),
 		);
-		const persisted = entry?.data?.run?.tasks?.find((t: any) => t.taskId === taskId);
+		const persisted = findPersistedTask(entry?.data, taskId);
 		assert(
 			`${name} (persisted bounded snapshot only)`,
 			JSON.stringify(persisted?.contextUsage) ===
@@ -3211,7 +3223,7 @@ async function testContextTelemetryPersistentRestore(): Promise<void> {
 				e.customType === "subagent-state" &&
 				(e.data as any)?.run?.tasks?.some((t: any) => t.taskId === taskId),
 		);
-		const persisted = entry?.data?.run?.tasks?.find((t: any) => t.taskId === taskId);
+		const persisted = findPersistedTask(entry?.data, taskId);
 		assert(
 			`${name} (reaped record persisted)`,
 			persisted?.reaped === true &&

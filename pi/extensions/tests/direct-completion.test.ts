@@ -88,13 +88,13 @@ async function testAuthPropagation(): Promise<void> {
 		model as never,
 		context as never,
 		requestOptions as never,
-		(async (requestModel, _context, options) => {
+		async (requestModel, _context, options) => {
 			captured = {
 				model: requestModel as typeof model,
 				options: options as Record<string, unknown>,
 			};
 			return assistant;
-		}) as never,
+		},
 	);
 	assert(
 		"propagates auth apiKey, headers, env, and credential-derived base URL",
@@ -258,14 +258,14 @@ async function testNoContextMutation(): Promise<void> {
 		model as never,
 		context as never,
 		{ maxTokens: 5 } as never,
-		(async (_model, usedContext) => {
+		async (_model, usedContext) => {
 			assert(
 				"does not add tools via helper; passes caller context as-is",
 				JSON.stringify(usedContext) === before,
 				JSON.stringify(usedContext),
 			);
 			return assistant;
-		}) as never,
+		},
 	);
 	assert(
 		"does not mutate the caller context object",

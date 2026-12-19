@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
-import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { Text, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
@@ -62,7 +62,7 @@ function defaultIsDirectory(candidate: string): boolean {
 	}
 }
 
-function textResult<T>(text: string, details?: T): AgentToolResult<T> {
+function textResult<T>(text: string, details?: T): AgentToolResult<T | undefined> {
 	return { content: [{ type: "text", text }], details };
 }
 
@@ -202,7 +202,7 @@ export class JobReceiptLine implements Component {
 	constructor(
 		private readonly theme: Theme,
 		private readonly segments: JobReceiptSegments | string,
-		private readonly bodyColor: string = "muted",
+		private readonly bodyColor: ThemeColor = "muted",
 		private readonly prefix: string = JOB_PREFIX,
 	) {}
 

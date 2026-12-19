@@ -4,6 +4,8 @@
  * `/context` opens a keyboard-accessible breakdown of system prompt, tool
  * definitions, conversation, and tool results against the model context window.
  * Inspects only compaction-aware active context (not the full historical branch).
+ * A diagnostics section adds tool output by tool, summary savings, provider cache use,
+ * request timing, compaction checkpoints and cost, all session-local and computed on open.
  */
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
@@ -17,8 +19,27 @@ import {
 	type Theme,
 	type ToolInfo,
 } from "@earendil-works/pi-coding-agent";
-import { matchesKey, truncateToWidth, visibleWidth, type TUI } from "@earendil-works/pi-tui";
+import {
+	matchesKey,
+	truncateToWidth,
+	visibleWidth,
+	wrapTextWithAnsi,
+	type TUI,
+} from "@earendil-works/pi-tui";
 
+import {
+	COMPACTION_TELEMETRY_EVENT,
+	diagnosticHints,
+	formatCost,
+	formatSeconds,
+	MAX_SAMPLES,
+	RequestProfiler,
+	summarizeBranchUsage,
+	summarizeTiming,
+	summarizeToolOutput,
+	type CompactionTelemetry,
+	type ContextDiagnostics,
+} from "./lib/context-diagnostics.ts";
 import {
 	fullscreenOverlayOptions,
 	getContentWidth,
@@ -574,7 +595,11 @@ export function buildContextBreakdown(input: {
 	};
 }
 
-function collectBreakdown(pi: ExtensionAPI, ctx: ExtensionCommandContext): ContextBreakdown {
+function collectBreakdown(
+	pi: ExtensionAPI,
+	ctx: ExtensionCommandContext,
+	active?: AgentMessage[],
+): ContextBreakdown {
 	const usage = typeof ctx.getContextUsage === "function" ? ctx.getContextUsage() : undefined;
 	let systemPrompt: string | undefined;
 	try {
@@ -589,11 +614,13 @@ function collectBreakdown(pi: ExtensionAPI, ctx: ExtensionCommandContext): Conte
 		systemPromptOptions = undefined;
 	}
 
-	let messages: AgentMessage[] = [];
-	try {
-		messages = getActiveContextMessages(ctx.sessionManager);
-	} catch {
-		messages = [];
+	let messages: AgentMessage[] = active ?? [];
+	if (!active) {
+		try {
+			messages = getActiveContextMessages(ctx.sessionManager);
+		} catch {
+			messages = [];
+		}
 	}
 
 	let allTools: ToolInfo[] = [];
@@ -621,6 +648,131 @@ function collectBreakdown(pi: ExtensionAPI, ctx: ExtensionCommandContext): Conte
 	});
 }
 
+/** One pass over data already held by Pi, only when /context opens. */
+export function collectDiagnostics(
+	pi: Pick<ExtensionAPI, "events">,
+	ctx: Pick<ExtensionCommandContext, "sessionManager">,
+	messages: AgentMessage[],
+	breakdown: Pick<ContextBreakdown, "percent" | "usedTokens"> &
+		Partial<Pick<ContextBreakdown, "system" | "tools" | "conversation" | "toolResults">>,
+	profiler: RequestProfiler,
+): ContextDiagnostics {
+	let branch: readonly unknown[] = [];
+	try {
+		branch = ctx.sessionManager.getBranch?.() ?? [];
+	} catch {
+		branch = [];
+	}
+	// Pull-only: the compaction extension fills this in if it is loaded.
+	const request: { telemetry?: CompactionTelemetry } = {};
+	try {
+		pi.events?.emit(COMPACTION_TELEMETRY_EVENT, request);
+	} catch {
+		request.telemetry = undefined;
+	}
+	return {
+		toolOutput: summarizeToolOutput(messages),
+		usage: summarizeBranchUsage(branch),
+		timing: summarizeTiming(profiler.samples),
+		compaction: request.telemetry,
+		percent: breakdown.percent,
+		usedTokens: breakdown.usedTokens,
+		estimatedTokens:
+			(breakdown.system?.total ?? 0) +
+			(breakdown.tools?.total ?? 0) +
+			(breakdown.conversation?.total ?? 0) +
+			(breakdown.toolResults?.total ?? 0),
+	};
+}
+
+/** Value segments for each diagnostics row; plain text, colored by the renderer. */
+export function diagnosticRows(d: ContextDiagnostics): Array<[string, string[]]> {
+	const rows: Array<[string, string[]]> = [];
+	const tools = d.toolOutput.rows;
+	rows.push([
+		"Tool output",
+		tools.length
+			? [
+					...tools.slice(0, 3).map((r) => `${r.tool} ${formatTokenCount(r.tokens)} ×${r.calls}`),
+					...(tools.length > 3
+						? [
+								`+${tools.length - 3} more ${formatTokenCount(tools.slice(3).reduce((a, r) => a + r.tokens, 0))}`,
+							]
+						: []),
+				]
+			: ["none in context"],
+	]);
+	const sums = d.toolOutput.summaries;
+	rows.push([
+		"Summaries",
+		sums.outputs
+			? [
+					`${sums.outputs} output${sums.outputs === 1 ? "" : "s"}`,
+					`${formatTokenCount(sums.savedTokens)} kept out of context`,
+				]
+			: ["none in context"],
+	]);
+	const cache = d.usage.cache;
+	rows.push([
+		"Cache",
+		cache.rate === null
+			? ["no provider usage on this branch"]
+			: [
+					`${Math.round(cache.rate * 100)}% of ${formatTokenCount(cache.promptTokens)} prompt tokens read`,
+					`${cache.uncached} of ${cache.promptRequests} requests uncached`,
+				],
+	]);
+	const t = d.timing;
+	rows.push([
+		"First token",
+		t.medianFirstTokenMs === undefined
+			? [t.requests ? `${t.requests} requests, none timed` : "no requests since load"]
+			: [
+					`${formatSeconds(t.medianFirstTokenMs)} median`,
+					`last ${formatSeconds(t.lastFirstTokenMs!)}`,
+					`${t.timed} timed in the last ${MAX_SAMPLES} requests`,
+					...(t.aborted ? [`${t.aborted} aborted`] : []),
+					...(t.failed ? [`${t.failed} failed`] : []),
+				],
+	]);
+	if (t.medianTokensPerSecond !== undefined)
+		rows.push([
+			"Output",
+			[`${Math.round(t.medianTokensPerSecond)} tok/s median after first token`],
+		]);
+	const c = d.compaction;
+	rows.push([
+		"Compaction",
+		c
+			? [
+					c.strategy,
+					c.strategy === "adaptive" || c.checkpointsStarted
+						? `checkpoint ${c.checkpoint}`
+						: "no checkpoints",
+					`${c.hits} hit${c.hits === 1 ? "" : "s"}`,
+					`${c.misses} miss${c.misses === 1 ? "" : "es"}`,
+					...(c.discarded ? [`${c.discarded} discarded`] : []),
+					...(c.checkpointsFailed ? [`${c.checkpointsFailed} failed`] : []),
+				]
+			: ["telemetry unavailable"],
+	]);
+	const costs: string[] = [];
+	const conversation = d.usage.conversation;
+	if (conversation.cost > 0) costs.push(`${formatCost(conversation)} conversation`);
+	const aux = d.usage.recordedAuxiliary;
+	if (aux.requests)
+		costs.push(
+			`compaction/tree ${formatTokenCount(aux.input + aux.cacheRead + aux.cacheWrite)} in${aux.cost > 0 ? ` ${formatCost(aux)}` : ""}`,
+		);
+	const unused = c?.unusedCheckpointUsage;
+	if (unused?.requests)
+		costs.push(
+			`unused checkpoints ${formatTokenCount(unused.input + unused.cacheRead + unused.cacheWrite)} in${unused.cost > 0 ? ` ${formatCost(unused)}` : ""}`,
+		);
+	rows.push(["Usage", costs.length ? costs : ["no cost reported"]]);
+	return rows;
+}
+
 function padLabel(label: string, width: number): string {
 	if (label.length >= width) return label.slice(0, width);
 	return label + " ".repeat(width - label.length);
@@ -638,6 +790,7 @@ export class ContextViewComponent {
 		private readonly theme: Theme,
 		private readonly onClose: () => void,
 		private readonly tui?: TUI,
+		private readonly diagnostics?: ContextDiagnostics,
 	) {}
 
 	handleInput(data: string): void {
@@ -754,7 +907,45 @@ export class ContextViewComponent {
 			if (b.toolResults.remainderCount > 0)
 				rowLine(`+${b.toolResults.remainderCount} more`, b.toolResults.remainderTokens);
 		}
+		if (this.diagnostics) this.renderDiagnostics(this.diagnostics, w, push);
 		return lines;
+	}
+
+	private renderDiagnostics(d: ContextDiagnostics, w: number, push: (line: string) => void): void {
+		const th = this.theme;
+		push("");
+		push(th.bold("DIAGNOSTICS"));
+		const labelWidth = 13;
+		const sep = " · ";
+		for (const [label, segments] of diagnosticRows(d)) {
+			// Narrow: label on its own line, then one segment per indented line.
+			if (w < 40) {
+				push(th.fg("muted", label));
+				for (const segment of segments) push(`  ${th.fg("text", segment)}`);
+				continue;
+			}
+			const room = w - labelWidth;
+			let current = "";
+			let first = true;
+			const flush = () => {
+				const head = first ? th.fg("muted", padLabel(label, labelWidth)) : " ".repeat(labelWidth);
+				push(`${head}${th.fg("text", current)}`);
+				first = false;
+			};
+			for (const segment of segments) {
+				const candidate = current ? `${current}${sep}${segment}` : segment;
+				if (current && visibleWidth(candidate) > room) {
+					flush();
+					current = segment;
+				} else current = candidate;
+			}
+			flush();
+		}
+		for (const hint of diagnosticHints(d)) {
+			const text = `→ ${hint}`;
+			if (visibleWidth(text) <= w) push(th.fg("warning", text));
+			else for (const line of wrapTextWithAnsi(text, Math.max(1, w))) push(th.fg("warning", line));
+		}
 	}
 
 	render(width: number): string[] {
@@ -800,6 +991,21 @@ export class ContextViewComponent {
 }
 
 export default function contextExtension(pi: ExtensionAPI) {
+	// Request timing for this loaded session only: O(1) per event, never persisted.
+	const profiler = new RequestProfiler();
+	pi.on("session_start", () => profiler.reset());
+	pi.on("session_shutdown", () => profiler.reset());
+	pi.on("before_provider_request", () => {
+		profiler.onRequest();
+		return undefined;
+	});
+	pi.on("message_start", (event) => profiler.onMessageStart(event.message));
+	pi.on("message_update", (event) =>
+		profiler.onMessageUpdate(event.message, event.assistantMessageEvent),
+	);
+	pi.on("message_end", (event) => profiler.onMessageEnd(event.message));
+	pi.on("agent_end", () => profiler.onAgentEnd());
+
 	pi.registerCommand("context", {
 		description: "Inspect active model context usage",
 		handler: async (_args, ctx) => {
@@ -807,9 +1013,22 @@ export default function contextExtension(pi: ExtensionAPI) {
 				ctx.ui.notify("/context requires interactive mode", "error");
 				return;
 			}
-			const breakdown = collectBreakdown(pi, ctx);
+			let messages: AgentMessage[] = [];
+			try {
+				messages = getActiveContextMessages(ctx.sessionManager);
+			} catch {
+				messages = [];
+			}
+			const breakdown = collectBreakdown(pi, ctx, messages);
+			let diagnostics: ContextDiagnostics | undefined;
+			try {
+				diagnostics = collectDiagnostics(pi, ctx, messages, breakdown, profiler);
+			} catch {
+				diagnostics = undefined;
+			}
 			await ctx.ui.custom<void>(
-				(tui, theme, _kb, done) => new ContextViewComponent(breakdown, theme, () => done(), tui),
+				(tui, theme, _kb, done) =>
+					new ContextViewComponent(breakdown, theme, () => done(), tui, diagnostics),
 				fullscreenOverlayOptions(),
 			);
 		},

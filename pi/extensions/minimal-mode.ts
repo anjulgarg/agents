@@ -1,7 +1,7 @@
 /** Quiet main transcript with compact renderers available for detailed views. */
 
 import { requestedSummary, summaryParams } from "./lib/output-summary.ts";
-import { StringEnum } from "@earendil-works/pi-ai";
+import { stringEnum } from "./lib/string-enum.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	createBashTool,
@@ -94,7 +94,7 @@ export const GrepParams = Type.Object({
 		}),
 	),
 	outputMode: Type.Optional(
-		StringEnum(GREP_OUTPUT_MODES, {
+		stringEnum(GREP_OUTPUT_MODES, {
 			description:
 				"content returns matching lines (default), files_with_matches returns matching file paths, " +
 				"count returns per-file match totals. Prefer the summary modes for broad patterns",

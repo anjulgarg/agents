@@ -425,7 +425,7 @@ export function createMinimalToolPresentations(): MinimalToolPresentationBundle 
 
 				// Expanded mode: show full output
 				const textContent = result.content.find((c) => c.type === "text");
-				if (!textContent || textContent.type !== "text") {
+				if (textContent?.type !== "text" || textContent.text === undefined) {
 					return new Text("", CHAT_PADDING, 0);
 				}
 
@@ -630,7 +630,7 @@ export function createMinimalToolPresentations(): MinimalToolPresentationBundle 
 				}
 
 				const textContent = result.content.find((c) => c.type === "text");
-				if (!textContent || textContent.type !== "text") {
+				if (textContent?.type !== "text" || textContent.text === undefined) {
 					return new Text("", CHAT_PADDING, 0);
 				}
 				const color = context.isError ? "error" : "toolOutput";
@@ -662,7 +662,7 @@ export function createMinimalToolPresentations(): MinimalToolPresentationBundle 
 
 				// Expanded: show full results
 				const textContent = result.content.find((c) => c.type === "text");
-				if (!textContent || textContent.type !== "text") {
+				if (textContent?.type !== "text" || textContent.text === undefined) {
 					return new Text("", CHAT_PADDING, 0);
 				}
 
@@ -709,7 +709,7 @@ export function createMinimalToolPresentations(): MinimalToolPresentationBundle 
 
 				// Expanded: show full results
 				const textContent = result.content.find((c) => c.type === "text");
-				if (!textContent || textContent.type !== "text") {
+				if (textContent?.type !== "text" || textContent.text === undefined) {
 					return new Text("", CHAT_PADDING, 0);
 				}
 
@@ -739,7 +739,7 @@ export function createMinimalToolPresentations(): MinimalToolPresentationBundle 
 
 				// Expanded: show full listing
 				const textContent = result.content.find((c) => c.type === "text");
-				if (!textContent || textContent.type !== "text") {
+				if (textContent?.type !== "text" || textContent.text === undefined) {
 					return new Text("", CHAT_PADDING, 0);
 				}
 

@@ -59,8 +59,8 @@ function assert(name: string, condition: boolean, details?: string): void {
 	}
 	assert("rejects symlink URI escape", uriRejected);
 
-	const ok = resolveWorkspacePath("ok.ts", root);
-	assert("allows normal in-root file", ok.relativePath === "ok.ts" && ok.isRegularFile !== false);
+	const ok = resolveWorkspacePath("ok.ts", root, { requireRegularFile: true });
+	assert("allows normal in-root file", ok.relativePath === "ok.ts");
 
 	let authRejected = false;
 	try {

@@ -427,8 +427,8 @@ async function mergeOne(
 			item.model,
 			{ systemPrompt: MEMORY_SYSTEM_PROMPT, messages: [message], tools: [] },
 			{
-				reasoningEffort: item.thinking,
-				toolChoice: "none",
+				// The SDK treats an omitted reasoning level as off.
+				reasoning: item.thinking === "off" ? undefined : item.thinking,
 				maxTokens: MAX_MEMORY_TOKENS,
 				signal,
 			},

@@ -5,7 +5,7 @@
  * lifecycle, session snapshots, prompt reminders, and TUI presentation.
  */
 
-import { StringEnum } from "@earendil-works/pi-ai";
+import { stringEnum } from "./lib/string-enum.ts";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
 	Container,
@@ -83,7 +83,7 @@ const TODO_WIDGET_VISIBLE_ITEMS = 5;
 const EMPTY_TODO_CONTEXT_STATE = "[]";
 
 const TodoParams = Type.Object({
-	action: StringEnum([
+	action: stringEnum([
 		"list",
 		"add",
 		"edit",
@@ -103,7 +103,7 @@ const TodoParams = Type.Object({
 		Type.Array(
 			Type.Object({
 				id: Type.Integer({ minimum: 1, description: "Todo ID to update" }),
-				status: StringEnum(["open", "in_progress", "done"] as const),
+				status: stringEnum(["open", "in_progress", "done"] as const),
 			}),
 			{
 				minItems: 1,

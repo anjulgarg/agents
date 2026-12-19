@@ -50,7 +50,7 @@ const theme = {
 	bold: (text: string) => text,
 } as any;
 
-type Component = { render(width: number): string[] };
+type Component = { render(width: number): readonly string[] };
 
 function text(component: Component | undefined, width = 80): string {
 	return (component?.render(width) ?? []).join("\n");

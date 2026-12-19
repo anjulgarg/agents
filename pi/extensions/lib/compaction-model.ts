@@ -35,6 +35,12 @@ import {
 import { bindOutputSummaries, summaryTarget } from "./output-summary.ts";
 import { FAST_CREDIT_WARNING, priorityPayload } from "./codex-fast.ts";
 import {
+	addUsage,
+	COMPACTION_TELEMETRY_EVENT,
+	emptyUsage,
+	type CompactionTelemetry,
+} from "./context-diagnostics.ts";
+import {
 	describeUsage,
 	hybridInstructions,
 	hybridPreparation,
@@ -246,10 +252,42 @@ export function registerCompactionModel(
 	}
 	let checkpoint: Checkpoint | undefined;
 	let cycleAttempted = false;
-	const discardCheckpoint = (newCycle: boolean) => {
+	// Read-only, session-local counters for /context. Never persisted or sent anywhere.
+	const newTelemetry = () => ({
+		started: 0,
+		failed: 0,
+		hits: 0,
+		misses: 0,
+		discarded: 0,
+		unused: emptyUsage(),
+	});
+	let telemetry = newTelemetry();
+	/** A reused checkpoint offered to Pi, awaiting session_compact or its failure. */
+	let proposed: { usage: unknown } | undefined;
+	const retireUnused = (dropped: Checkpoint | undefined) => {
+		if (!dropped) return;
+		telemetry.discarded += 1;
+		addUsage(telemetry.unused, dropped.result?.usage);
+	};
+	const discardCheckpoint = (newCycle: boolean, record = true) => {
+		if (record) retireUnused(checkpoint);
 		checkpoint?.controller.abort();
 		checkpoint = undefined;
 		if (newCycle) cycleAttempted = false;
+	};
+	let stopTelemetry: (() => void) | undefined;
+	const answerTelemetry = (data: unknown) => {
+		const snapshot: CompactionTelemetry = {
+			strategy,
+			checkpoint: checkpoint ? (checkpoint.result ? "ready" : "generating") : "none",
+			checkpointsStarted: telemetry.started,
+			checkpointsFailed: telemetry.failed,
+			hits: telemetry.hits,
+			misses: telemetry.misses,
+			discarded: telemetry.discarded,
+			unusedCheckpointUsage: { ...telemetry.unused },
+		};
+		(data as { telemetry?: CompactionTelemetry }).telemetry = snapshot;
 	};
 
 	pi.on("session_start", (_, ctx) => {
@@ -258,7 +296,11 @@ export function registerCompactionModel(
 		bindSummaries(ctx);
 		strategy = "native";
 		pending = undefined;
-		discardCheckpoint(true);
+		discardCheckpoint(true, false);
+		telemetry = newTelemetry();
+		proposed = undefined;
+		stopTelemetry?.();
+		stopTelemetry = pi.events?.on(COMPACTION_TELEMETRY_EVENT, answerTelemetry);
 	});
 	pi.on("session_shutdown", () => {
 		generation += 1;
@@ -268,6 +310,8 @@ export function registerCompactionModel(
 		strategy = "native";
 		pending = undefined;
 		discardCheckpoint(true);
+		stopTelemetry?.();
+		stopTelemetry = undefined;
 	});
 	pi.on("session_tree", (_, ctx) => {
 		discardCheckpoint(true);
@@ -467,6 +511,7 @@ export function registerCompactionModel(
 		const outputRoom = Math.min(model.maxTokens || 32_000, 32_000);
 		if (!(plan.estimatedTokens <= model.contextWindow - outputRoom)) return;
 		cycleAttempted = true;
+		telemetry.started += 1;
 		const current: Checkpoint = {
 			generation,
 			prefixIds: plan.prefixIds,
@@ -478,6 +523,8 @@ export function registerCompactionModel(
 		};
 		checkpoint = current;
 		const started = performance.now();
+		// A late result belongs to the session that started it, never to a newer one.
+		const stats = telemetry;
 		void compact(
 			plan.preparation,
 			model,
@@ -489,8 +536,14 @@ export function registerCompactionModel(
 			createStream(ctx, preference, current.tiers),
 		).then(
 			(result) => {
-				if (checkpoint !== current || current.controller.signal.aborted) return;
+				if (checkpoint !== current || current.controller.signal.aborted) {
+					// Already counted as discarded; its spend is only observable now.
+					addUsage(stats.unused, result.usage);
+					return;
+				}
 				if (!result.summary.trim() || /^\s*<(read|modified)-files>/.test(result.summary)) {
+					stats.failed += 1;
+					addUsage(stats.unused, result.usage);
 					checkpoint = undefined;
 					return;
 				}
@@ -498,7 +551,9 @@ export function registerCompactionModel(
 				current.result = { summary: result.summary, details: result.details, usage: result.usage };
 			},
 			() => {
-				if (checkpoint === current) checkpoint = undefined;
+				if (checkpoint !== current) return;
+				stats.failed += 1;
+				checkpoint = undefined;
 			},
 		);
 	};
@@ -518,7 +573,7 @@ export function registerCompactionModel(
 		preference: ModelPreferenceState,
 	) => {
 		const current = checkpoint;
-		discardCheckpoint(false);
+		discardCheckpoint(false, false);
 		if (!current?.result || current.generation !== generation) return;
 		if (event.customInstructions?.trim()) return;
 		if (!sameSettings(current.settings, event.preparation.settings)) return;
@@ -574,9 +629,18 @@ export function registerCompactionModel(
 
 	pi.on("session_compact_failed", () => {
 		pending = undefined;
+		if (proposed) {
+			telemetry.misses += 1;
+			telemetry.discarded += 1;
+			addUsage(telemetry.unused, proposed.usage);
+		}
+		proposed = undefined;
 	});
 	pi.on("session_compact", (event, ctx) => {
 		discardCheckpoint(true);
+		const written = event.compactionEntry.details as { foremanCheckpoint?: boolean } | undefined;
+		if (proposed && event.fromExtension && written?.foremanCheckpoint) telemetry.hits += 1;
+		proposed = undefined;
 		const attempt = pending;
 		pending = undefined;
 		if (!attempt) return;
@@ -621,8 +685,15 @@ export function registerCompactionModel(
 		}
 		const preference = state.model;
 		if (strategy === "adaptive") {
+			const candidate = checkpoint;
 			const reused = reuseCheckpoint(event, ctx, preference);
-			if (reused) return reused;
+			if (reused) {
+				// Counted as a hit only when Pi writes the compaction.
+				proposed = { usage: reused.compaction.usage };
+				return reused;
+			}
+			telemetry.misses += 1;
+			retireUnused(candidate);
 		} else discardCheckpoint(false);
 		const hybrid = strategy !== "native";
 		const attempt: Attempt = { started: performance.now(), preference, strategy, tiers: [] };

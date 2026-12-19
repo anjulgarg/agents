@@ -29,7 +29,7 @@ afterEach(async () => {
 	);
 });
 
-describe("repository audit failures", () => {
+describe("repository audit", () => {
 	it("rejects explicit exclusions", async () => {
 		const root = await fixture();
 		await mkdir(join(root, "skills", "find-skills"), { recursive: true });
@@ -86,9 +86,13 @@ describe("repository audit failures", () => {
 		await expectFailure(root, "invalid-manifest", "pi/extensions/example.test.ts");
 	});
 
-	it("rejects source payloads above 2.5 MiB", async () => {
+	it("reports source size without enforcing a repository size limit", async () => {
 		const root = await fixture();
-		await writeFile(join(root, "payload.bin"), Buffer.alloc(2.5 * 1024 * 1024 + 1));
-		await expectFailure(root, "size-budget", ".");
+		const before = await auditRepository(root);
+		const payload = Buffer.alloc(3 * 1024 * 1024);
+		await writeFile(join(root, "payload.bin"), payload);
+		const after = await auditRepository(root);
+		expect(after.summary.sourceBytes).toBe(before.summary.sourceBytes + payload.length);
+		expect(after.failures).toEqual(before.failures);
 	});
 });

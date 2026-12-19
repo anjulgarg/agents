@@ -79,12 +79,12 @@ try {
 			emptyPrefix.length === 2 &&
 			emptyPrefix[0]?.value === "main" &&
 			emptyPrefix[0]?.label === "main" &&
-			emptyPrefix[0]?.description?.includes("current") &&
-			emptyPrefix[0]?.description?.includes(main) &&
+			emptyPrefix[0]?.description?.includes("current") === true &&
+			emptyPrefix[0]?.description?.includes(main) === true &&
 			Array.isArray(filtered) &&
 			filtered.length === 1 &&
 			filtered[0]?.value === "feature/footer" &&
-			filtered[0]?.description?.includes(feature),
+			filtered[0]?.description?.includes(feature) === true,
 		JSON.stringify({ emptyPrefix, filtered }),
 	);
 

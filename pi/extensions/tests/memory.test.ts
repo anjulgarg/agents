@@ -443,7 +443,7 @@ assert(
 	"successful background merges capture the exact model and thinking level",
 	mergeCalls.length === 2 &&
 		mergeCalls.every(
-			(call) => call.model === mergeContext.model && call.options.reasoningEffort === "high",
+			(call) => call.model === mergeContext.model && call.options.reasoning === "high",
 		),
 	JSON.stringify(mergeCalls),
 );

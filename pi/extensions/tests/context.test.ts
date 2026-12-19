@@ -21,8 +21,22 @@ import {
 	truncateContextLabel,
 	topNWithRemainder,
 } from "../context.ts";
-import contextExtension from "../context.ts";
+import contextExtension, { collectDiagnostics, diagnosticRows } from "../context.ts";
 import { visibleWidth } from "@earendil-works/pi-tui";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { registerCompactionModel } from "../lib/compaction-model.ts";
+import {
+	diagnosticHints,
+	parseSavings,
+	RequestProfiler,
+	summarizeBranchUsage,
+	summarizeTiming,
+	summarizeToolOutput,
+} from "../lib/context-diagnostics.ts";
+import { createModelPreferenceStore } from "../model-preference.ts";
 
 function assert(name: string, condition: boolean, details: string): void {
 	if (!condition) throw new Error(`FAIL: ${name}\n${details}`);
@@ -382,10 +396,12 @@ let customFactory: any;
 let customOptions: any;
 let closed = false;
 
+const contextHandlers = new Map<string, (event: any, ctx?: any) => unknown>();
 contextExtension({
 	registerCommand: (name: string, cmd: any) => {
 		if (name === "context") registered = cmd;
 	},
+	on: (name: string, handler: any) => contextHandlers.set(name, handler),
 	getAllTools: () => [],
 	getActiveTools: () => [],
 } as any);
@@ -469,7 +485,7 @@ assert(
 	"rendered full-screen view uses standard chrome and one padded footer row",
 	rendered.every((line) => visibleWidth(line) === 60) &&
 		rendered.at(-1)?.trim() === "" &&
-		rendered.at(-2)?.includes("Ctrl+C") &&
+		rendered.at(-2)?.includes("Ctrl+C") === true &&
 		rendered.at(-3)?.trim() !== "",
 	rendered.join("\n"),
 );
@@ -553,4 +569,537 @@ assert(
 	tinyRendered.map((line) => `${visibleWidth(line)}:${line}`).join("\n"),
 );
 
+function bus() {
+	const listeners = new Map<string, Set<(data: unknown) => void>>();
+	return {
+		on(name: string, fn: (data: unknown) => void) {
+			const set = listeners.get(name) ?? new Set();
+			set.add(fn);
+			listeners.set(name, set);
+			return () => set.delete(fn);
+		},
+		emit(name: string, data: unknown) {
+			for (const fn of listeners.get(name) ?? []) fn(data);
+		},
+	};
+}
+
+const usage = (input: number, cacheRead: number, output: number, cost = 0, billed = false) => ({
+	input,
+	output,
+	cacheRead,
+	cacheWrite: 0,
+	totalTokens: input + cacheRead + output,
+	cost: {
+		input: 0,
+		output: 0,
+		cacheRead: 0,
+		cacheWrite: 0,
+		total: cost,
+		totalFromProvider: billed,
+	},
+});
+const toolResult = (id: string, toolName: string, text: string, extra: object = {}) => ({
+	role: "toolResult",
+	toolCallId: id,
+	toolName,
+	content: [{ type: "text", text }],
+	isError: false,
+	timestamp: 1,
+	...extra,
+});
+
+async function diagnosticsTests(): Promise<void> {
+	// --- tool output by tool and summary savings ---
+	assert("parses summary savings labels", parseSavings("~12.3k → 300 tokens") === 12_000, "");
+	assert("rejects unknown savings labels", parseSavings("about half") === undefined, "");
+	const big = "x".repeat(16_000); // ≈4k tokens
+	const summarized = toolResult("s1", "bash", "short summary", {
+		details: { originalOutput: "y".repeat(40_000), summarySavings: "~10k → 4 tokens" },
+	});
+	const stats = summarizeToolOutput([
+		toolResult("a", "bash", big),
+		toolResult("b", "read", "r".repeat(400)),
+		toolResult("c", "read", "r".repeat(400)),
+		summarized,
+		toolResult("j", "job_result", "done", {
+			details: { summary: { savings: "~5k → 100 tokens" } },
+		}),
+		toolResult("e", "bash", "z".repeat(40_000), {
+			isError: true,
+			details: { originalOutput: "q".repeat(80_000) },
+		}),
+		{ role: "user", content: "not a tool", timestamp: 1 },
+	] as any);
+	assert(
+		"aggregates tool output by tool, largest first",
+		stats.rows[0].tool === "bash" &&
+			stats.rows[0].calls === 3 &&
+			stats.rows.find((r) => r.tool === "read")?.calls === 2 &&
+			stats.totalTokens === stats.rows.reduce((a, r) => a + r.tokens, 0),
+		JSON.stringify(stats),
+	);
+	assert(
+		"summary savings use originalOutput, else the savings label, and skip errors",
+		stats.summaries.outputs === 2 &&
+			stats.summaries.savedTokens ===
+				10_000 - Math.ceil(("short summary".length + 0) / 4) + 4_900 &&
+			stats.largeUnsummarized === 1,
+		JSON.stringify(stats.summaries),
+	);
+
+	// --- branch usage: input-weighted cache rate, uncached requests, recorded auxiliary ---
+	const branch = [
+		{ type: "message", message: { role: "assistant", usage: usage(1000, 0, 50, 0.01) } },
+		{ type: "message", message: { role: "user" } },
+		{ type: "message", message: { role: "assistant", usage: usage(100, 900, 20, 0.002) } },
+		{ type: "message", message: { role: "assistant", usage: usage(800, 0, 10, 0.008) } },
+		{ type: "message", message: { role: "assistant", usage: usage(0, 0, 0) } },
+		{ type: "compaction", usage: usage(500, 0, 100, 0.005, true) },
+		{ type: "branch_summary", usage: usage(200, 0, 40, 0.001, true) },
+	];
+	const branchUsage = summarizeBranchUsage(branch);
+	assert(
+		"cache rate is input-weighted; uncached counts every prompt request, first included",
+		branchUsage.cache.requests === 3 &&
+			branchUsage.cache.promptTokens === 2800 &&
+			Math.abs(branchUsage.cache.rate! - 900 / 2800) < 1e-9 &&
+			branchUsage.cache.promptRequests === 3 &&
+			branchUsage.cache.uncached === 2,
+		JSON.stringify(branchUsage.cache),
+	);
+	assert(
+		"conversation and recorded summary usage are separate, billed flag honest",
+		Math.abs(branchUsage.conversation.cost - 0.02) < 1e-9 &&
+			!branchUsage.conversation.billed &&
+			branchUsage.recordedAuxiliary.requests === 2 &&
+			branchUsage.recordedAuxiliary.billed,
+		JSON.stringify(branchUsage),
+	);
+	assert("no usage reports no rate", summarizeBranchUsage([]).cache.rate === null, "");
+
+	// --- request timing with honest boundaries ---
+	let now = 0;
+	const profiler = new RequestProfiler(() => now);
+	const assistant = (stopReason = "stop", output = 100, reasoning?: number) => ({
+		role: "assistant",
+		provider: "p",
+		model: "m",
+		stopReason,
+		usage: { ...usage(10, 0, output), ...(reasoning === undefined ? {} : { reasoning }) },
+	});
+	// Retry inside one message keeps the latest dispatch.
+	profiler.onRequest();
+	now = 100;
+	profiler.onRequest();
+	now = 300;
+	profiler.onMessageStart(assistant() as any);
+	profiler.onMessageUpdate(assistant() as any, { type: "start" });
+	now = 1100;
+	profiler.onMessageUpdate(assistant() as any, { type: "text_delta" });
+	now = 3100;
+	profiler.onMessageEnd(assistant("stop", 100) as any);
+	// Hidden reasoning is excluded from the streamed rate.
+	profiler.onRequest();
+	now = 3600;
+	profiler.onMessageStart(assistant() as any);
+	profiler.onMessageUpdate(assistant() as any, { type: "text_delta" });
+	now = 4600;
+	profiler.onMessageEnd(assistant("stop", 150, 100) as any);
+	// Aborted, never-streamed and unfinished requests are not timed.
+	profiler.onRequest();
+	profiler.onMessageStart(assistant() as any);
+	profiler.onMessageUpdate(assistant() as any, { type: "text_delta" });
+	profiler.onMessageEnd(assistant("aborted") as any);
+	profiler.onRequest();
+	profiler.onMessageStart(assistant() as any);
+	profiler.onMessageEnd(assistant("stop") as any);
+	profiler.onRequest();
+	profiler.onMessageStart(assistant() as any);
+	profiler.onAgentEnd();
+	profiler.onMessageEnd(assistant("stop") as any);
+	profiler.onMessageEnd({ role: "user" } as any);
+	const samples = profiler.samples;
+	assert(
+		"first token runs from latest dispatch to first delta; rate from streamed tokens",
+		samples.length === 4 &&
+			samples[0].firstTokenMs === 1000 &&
+			samples[0].tokensPerSecond === 50 &&
+			samples[1].firstTokenMs === 500 &&
+			samples[1].tokensPerSecond === 50 &&
+			samples[2].outcome === "aborted" &&
+			samples[2].firstTokenMs === undefined &&
+			samples[3].firstTokenMs === undefined,
+		JSON.stringify(samples),
+	);
+	const timing = summarizeTiming(samples);
+	assert(
+		"timing summary uses medians and counts aborted requests",
+		timing.timed === 2 &&
+			timing.medianFirstTokenMs === 750 &&
+			timing.lastFirstTokenMs === 500 &&
+			timing.medianTokensPerSecond === 50 &&
+			timing.aborted === 1,
+		JSON.stringify(timing),
+	);
+	for (let i = 0; i < 60; i++) {
+		profiler.onMessageStart(assistant() as any);
+		profiler.onMessageEnd(assistant() as any);
+	}
+	assert("profiler keeps a bounded window", profiler.samples.length === 50, "");
+	profiler.reset();
+	assert("profiler resets", profiler.samples.length === 0, "");
+
+	// --- rendering: preserved sections, wide and narrow layouts, scrolling ---
+	const diagnostics = {
+		toolOutput: stats,
+		usage: branchUsage,
+		timing,
+		percent: 85,
+		// Provider usage can differ from the raw estimate; the share uses the estimate.
+		usedTokens: 6000,
+		estimatedTokens: 20_000,
+		compaction: {
+			strategy: "adaptive",
+			checkpoint: "ready" as const,
+			checkpointsStarted: 2,
+			checkpointsFailed: 0,
+			hits: 1,
+			misses: 0,
+			discarded: 1,
+			unusedCheckpointUsage: {
+				requests: 1,
+				input: 3000,
+				output: 300,
+				cacheRead: 0,
+				cacheWrite: 0,
+				cost: 0.03,
+				billed: false,
+			},
+		},
+	};
+	const hints = diagnosticHints(diagnostics);
+	assert(
+		"hints are grounded and capped",
+		hints.length === 3 &&
+			hints[0].includes("85% full") &&
+			hints.some((h) => /^Tool output is 71% of context/.test(h)) &&
+			hints.some((h) => h.includes("Tool output summaries in /compaction-model")),
+		JSON.stringify(hints),
+	);
+	assert(
+		"tool output share never exceeds 100%",
+		diagnosticHints({ ...diagnostics, percent: null, estimatedTokens: 100 }).some((h) =>
+			h.startsWith("Tool output is 100% of context"),
+		),
+		"",
+	);
+	const rows = Object.fromEntries(diagnosticRows(diagnostics));
+	assert(
+		"rows report cache, timing, checkpoints and unused checkpoint spend",
+		rows.Cache[0].startsWith("32% of") &&
+			rows["First token"].join(" · ") ===
+				"0.8s median · last 0.5s · 2 timed in the last 50 requests · 1 aborted" &&
+			rows.Cache[1] === "2 of 3 requests uncached" &&
+			rows.Compaction.join(" · ") ===
+				"adaptive · checkpoint ready · 1 hit · 0 misses · 1 discarded" &&
+			rows.Usage.some((u) => u.startsWith("unused checkpoints ≈3k in ~$0.03")),
+		JSON.stringify(rows),
+	);
+	for (const width of [100, 60, 34]) {
+		const lines = new ContextViewComponent(
+			breakdown,
+			theme,
+			() => undefined,
+			undefined,
+			diagnostics,
+		).render(width);
+		assert(
+			`diagnostics fit width ${width} and keep existing sections`,
+			lines.every((line) => visibleWidth(line) === width) &&
+				lines.some((l) => l.includes("TOOL RESULTS")) &&
+				lines.some((l) => l.includes("DIAGNOSTICS")) &&
+				lines.some((l) => l.includes("Cache")),
+			lines.join("\n"),
+		);
+	}
+	const scrolled = new ContextViewComponent(
+		breakdown,
+		theme,
+		() => undefined,
+		{
+			terminal: { rows: 12 },
+			requestRender: () => undefined,
+		} as any,
+		diagnostics,
+	);
+	const top = scrolled.render(70);
+	scrolled.handleInput("\x1b[F"); // End
+	const bottom = scrolled.render(70);
+	assert(
+		"keyboard scrolling reaches the diagnostics",
+		!top.some((l) => l.includes("Usage")) && bottom.some((l) => l.includes("→")),
+		bottom.join("\n"),
+	);
+	assert(
+		"missing data is reported, not invented",
+		diagnosticRows({
+			toolOutput: summarizeToolOutput([]),
+			usage: summarizeBranchUsage([]),
+			timing: summarizeTiming([]),
+			percent: null,
+			usedTokens: null,
+			estimatedTokens: 0,
+		})
+			.map(([, v]) => v.join(" · "))
+			.join("|") ===
+			"none in context|none in context|no provider usage on this branch|no requests since load|telemetry unavailable|no cost reported",
+		"",
+	);
+
+	// --- extension wiring: events feed the profiler; /context opens with diagnostics ---
+	let clock = 0;
+	const realNow = performance.now;
+	performance.now = () => clock;
+	try {
+		const msg = assistant("stop", 80);
+		contextHandlers.get("session_start")!({});
+		assert(
+			"before_provider_request leaves the payload unchanged",
+			contextHandlers.get("before_provider_request")!({ payload: { a: 1 } }) === undefined,
+			"",
+		);
+		clock = 2000;
+		contextHandlers.get("message_start")!({ message: msg });
+		contextHandlers.get("message_update")!({
+			message: msg,
+			assistantMessageEvent: { type: "text_delta" },
+		});
+		clock = 3000;
+		contextHandlers.get("message_end")!({ message: msg });
+	} finally {
+		performance.now = realNow;
+	}
+	let opened: string[] = [];
+	const events = bus();
+	await registered!.handler("", {
+		mode: "tui",
+		ui: {
+			notify: () => undefined,
+			custom: async (factory: any) => {
+				const component = factory(
+					{ terminal: { rows: 80 }, requestRender: () => undefined },
+					theme,
+					undefined,
+					() => undefined,
+				);
+				opened = component.render(90);
+			},
+		},
+		model: { id: "m", contextWindow: 1000 },
+		getContextUsage: () => ({ tokens: 10, percent: 1, contextWindow: 1000 }),
+		getSystemPrompt: () => "sys",
+		getSystemPromptOptions: () => ({ cwd: "/tmp" }),
+		sessionManager: { buildContextEntries: () => [], getBranch: () => branch },
+	});
+	assert(
+		"/context shows timing from events and branch cache use",
+		opened.some((l) => l.includes("2.0s median")) && opened.some((l) => l.includes("32% of")),
+		opened.join("\n"),
+	);
+	contextHandlers.get("session_start")!({});
+	const reset = collectDiagnostics(
+		{ events } as any,
+		{ sessionManager: {} } as any,
+		[],
+		{ percent: null, usedTokens: null },
+		new RequestProfiler(),
+	);
+	assert(
+		"diagnostics tolerate missing branch access and absent compaction extension",
+		reset.compaction === undefined && reset.usage.cache.rate === null,
+		JSON.stringify(reset),
+	);
+
+	await compactionTelemetryTests();
+}
+
+async function compactionTelemetryTests(): Promise<void> {
+	const dir = mkdtempSync(join(tmpdir(), "pi-context-telemetry-"));
+	try {
+		const store = createModelPreferenceStore(join(dir, "compaction-model.json"));
+		store.write({
+			provider: "openai-codex",
+			id: "gpt-6.2-sol",
+			thinkingLevel: "low",
+			speed: "standard",
+		});
+		const model = {
+			provider: "openai-codex",
+			id: "gpt-6.2-sol",
+			name: "Sol",
+			reasoning: true,
+			contextWindow: 272_000,
+			maxTokens: 128_000,
+		};
+		const manager = SessionManager.inMemory("/tmp/foreman-telemetry");
+		manager.appendMessage({ role: "user", content: "work", timestamp: 1 } as any);
+		manager.appendMessage({
+			role: "assistant",
+			content: [{ type: "text", text: "ok" }],
+			api: "x",
+			provider: "x",
+			model: "x",
+			usage: usage(1, 0, 1),
+			stopReason: "stop",
+			timestamp: 1,
+		} as any);
+		const handlers = new Map<string, any>();
+		const events = bus();
+		let gate: Promise<void> | undefined;
+		const pi = {
+			events,
+			appendEntry: (type: string, data?: unknown) => manager.appendCustomEntry(type, data),
+			getThinkingLevel: () => "off",
+			getSettings: () => ({}),
+			registerCommand: (name: string, command: unknown) => handlers.set(name, command),
+			on: (name: string, handler: unknown) => handlers.set(name, handler),
+		};
+		registerCompactionModel(pi as any, store);
+		const ctx: any = {
+			model,
+			cwd: "/tmp",
+			scopedModels: [{ model }],
+			sessionManager: manager,
+			ui: { notify: () => undefined },
+			isIdle: () => true,
+			hasPendingMessages: () => false,
+			getContextUsage: () => ({ tokens: 250_000, contextWindow: 272_000, percent: 92 }),
+			modelRegistry: {
+				getAvailable: () => [model],
+				streamSimple: () => ({
+					result: async () => (
+						await gate,
+						{
+							stopReason: "stop",
+							content: [{ type: "text", text: "CHECKPOINT" }],
+							usage: usage(2000, 0, 200, 0.02),
+						}
+					),
+				}),
+			},
+		};
+		const read = () => {
+			const request: { telemetry?: any } = {};
+			collectDiagnostics(
+				{ events } as any,
+				{ sessionManager: manager } as any,
+				[],
+				{ percent: null, usedTokens: null },
+				new RequestProfiler(),
+			);
+			events.emit("foreman:compaction-telemetry", request);
+			return request.telemetry;
+		};
+		const settle = async () => {
+			handlers.get("agent_settled")({ aborted: false }, ctx);
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		};
+		assert("no telemetry before the session starts", read() === undefined, "");
+		handlers.get("session_start")({}, ctx);
+		await handlers.get("compaction-strategy").handler("adaptive", ctx);
+		assert("telemetry answers once started", read()?.checkpoint === "none", JSON.stringify(read()));
+		await settle();
+		assert(
+			"checkpoint lifecycle reports ready",
+			read().checkpoint === "ready" && read().checkpointsStarted === 1,
+			JSON.stringify(read()),
+		);
+		handlers.get("session_tree")({}, ctx);
+		let t = read();
+		assert(
+			"a discarded ready checkpoint counts as unused spend",
+			t.checkpoint === "none" &&
+				t.discarded === 1 &&
+				t.unusedCheckpointUsage.requests === 1 &&
+				t.unusedCheckpointUsage.input === 2000,
+			JSON.stringify(t),
+		);
+		await settle();
+		const compactEvent = () => ({
+			reason: "threshold",
+			signal: new AbortController().signal,
+			branchEntries: manager.getBranch(),
+			preparation: {
+				firstKeptEntryId: manager.getBranch().at(-1)!.id,
+				messagesToSummarize: [{ role: "user", content: "x", timestamp: 1 }],
+				turnPrefixMessages: [],
+				isSplitTurn: false,
+				tokensBefore: 1,
+				fileOps: { read: new Set(), written: new Set(), edited: new Set() },
+				settings: { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 },
+			},
+		});
+		const compactWritten = (compaction: any) =>
+			handlers.get("session_compact")(
+				{ compactionEntry: { details: compaction.details }, fromExtension: true },
+				ctx,
+			);
+		const hit = await handlers.get("session_before_compact")(compactEvent(), ctx);
+		assert("a proposed checkpoint is not yet a hit", read().hits === 0, JSON.stringify(read()));
+		compactWritten(hit.compaction);
+		const miss = await handlers.get("session_before_compact")(compactEvent(), ctx);
+		compactWritten(miss.compaction);
+		t = read();
+		assert(
+			"hits count on write, misses and unused spend once",
+			hit.compaction.details.foremanCheckpoint === true &&
+				miss.compaction.details.foremanCheckpoint === undefined &&
+				t.hits === 1 &&
+				t.misses === 1 &&
+				t.discarded === 1 &&
+				t.unusedCheckpointUsage.requests === 1,
+			JSON.stringify(t),
+		);
+		await settle();
+		const failed = await handlers.get("session_before_compact")(compactEvent(), ctx);
+		handlers.get("session_compact_failed")({}, ctx);
+		t = read();
+		assert(
+			"a proposal Pi failed to write is a miss with unused spend",
+			failed.compaction.details.foremanCheckpoint === true &&
+				t.hits === 1 &&
+				t.misses === 2 &&
+				t.discarded === 2 &&
+				t.unusedCheckpointUsage.requests === 2,
+			JSON.stringify(t),
+		);
+		// A late result from a retired session is never charged to the new one.
+		handlers.get("session_compact")({ compactionEntry: {}, fromExtension: false }, ctx);
+		let release!: () => void;
+		gate = new Promise<void>((resolve) => (release = resolve));
+		await settle();
+		assert("generating state is reported", read().checkpoint === "generating", "");
+		handlers.get("session_start")({}, ctx);
+		await handlers.get("compaction-strategy").handler("adaptive", ctx);
+		release();
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		t = read();
+		assert(
+			"late result stays with the retired session",
+			t.discarded === 0 && t.unusedCheckpointUsage.requests === 0 && t.checkpointsFailed === 0,
+			JSON.stringify(t),
+		);
+		gate = undefined;
+		handlers.get("session_shutdown")({}, ctx);
+		assert("shutdown stops answering", read() === undefined, "");
+		handlers.get("session_start")({}, ctx);
+		await handlers.get("compaction-strategy").handler("adaptive", ctx);
+		assert("a new session starts from zero", read().hits === 0 && read().discarded === 0, "");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+await diagnosticsTests();
 console.log("\nAll context tests passed.");

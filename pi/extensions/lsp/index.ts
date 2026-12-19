@@ -6,7 +6,7 @@
  */
 
 import * as fs from "node:fs";
-import { StringEnum } from "@earendil-works/pi-ai";
+import { stringEnum } from "../lib/string-enum.ts";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
@@ -67,7 +67,7 @@ const LSP_GUIDANCE = [
 ].join(" ");
 
 const LspParams = Type.Object({
-	action: StringEnum(ACTIONS, {
+	action: stringEnum(ACTIONS, {
 		description: "LSP action to perform",
 	}),
 	path: Type.Optional(
@@ -99,7 +99,7 @@ const LspParams = Type.Object({
 	),
 	new_name: Type.Optional(Type.String({ description: "New identifier for rename" })),
 	scope: Type.Optional(
-		StringEnum(["file", "workspace"] as const, {
+		stringEnum(["file", "workspace"] as const, {
 			description: "Diagnostics scope (workspace only when the server advertises it)",
 		}),
 	),

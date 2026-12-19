@@ -192,7 +192,7 @@ function makeTUI(rows = 20): any {
 }
 
 function extractLines(component: Component, width = 80): string[] {
-	return component.render(width);
+	return [...component.render(width)];
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────

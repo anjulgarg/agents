@@ -68,6 +68,8 @@ fs.writeFileSync(
 	].join("\n"),
 );
 
+fs.writeFileSync(path.join(root, "caller.ts"), "import { greet } from './a';\ngreet('reader');\n");
+
 const manager = new LspManager();
 try {
 	const session = await manager.getSession(root, path.join(root, "a.ts"));
@@ -76,7 +78,19 @@ try {
 	const file = path.join(root, "a.ts");
 	const uri = toFileUri(file);
 	await session.client.ensureSynced(file, uri);
-	await new Promise((r) => setTimeout(r, 1500));
+
+	// References must be the first query, before any other request warms up the project.
+	const refs = await session.client.references(uri, 1, 17);
+	assert(
+		"first lookup includes the call in an unopened file",
+		refs.some((ref) => ref.path === "caller.ts" && ref.line === 2),
+		JSON.stringify(refs),
+	);
+	assert(
+		"real references include local call site",
+		refs.some((ref) => ref.path === "a.ts" && ref.line === 4),
+		JSON.stringify(refs),
+	);
 
 	const defs = await session.client.definition(uri, 4, 23);
 	assert(
@@ -84,9 +98,6 @@ try {
 		defs.some((d) => d.line === 1),
 		JSON.stringify(defs),
 	);
-
-	const refs = await session.client.references(uri, 1, 17);
-	assert("real references include call site", refs.length >= 2, JSON.stringify(refs));
 
 	const hover = await session.client.hover(uri, 1, 17);
 	assert("real hover includes signature", /greet|string/i.test(hover), hover);

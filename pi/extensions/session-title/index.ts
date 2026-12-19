@@ -46,7 +46,8 @@ export default function (pi: ExtensionAPI) {
 	let namingAbort: AbortController | undefined;
 
 	pi.on("before_agent_start", (event, ctx) => {
-		if (pi.getSessionName() || namingInFlight) return;
+		// Only a user prompt can name the session; custom messages carry no prompt.
+		if (event.messageType !== "user" || pi.getSessionName() || namingInFlight) return;
 		const resolution = resolvePreferredUtilityModel(ctx);
 		const candidates = [resolution.preferred, resolution.fallback].filter(
 			(choice): choice is ModelPreferenceChoice => Boolean(choice),
