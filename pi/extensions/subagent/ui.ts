@@ -25,6 +25,7 @@ import {
 	type TUI,
 } from "@earendil-works/pi-tui";
 import {
+	fillLine,
 	getContentWidth,
 	renderFooter,
 	renderFullscreenScreen,
@@ -541,23 +542,32 @@ export class ActiveSubagents implements Component {
 			this.tasks.findIndex((task) => task.taskId === this.selected) - MAX_ACTIVE_ROWS + 1,
 		);
 		const now = Date.now();
+		const frame = THREAD_STATUS_FRAMES[Math.floor(now / 360) % THREAD_STATUS_FRAMES.length];
+		const hidden = this.tasks.length - start - MAX_ACTIVE_ROWS;
 		return this.tasks.slice(start, start + MAX_ACTIVE_ROWS).map((task, i) => {
 			const selected = task.taskId === this.selected;
-			const icon =
-				task.status === "running"
-					? THREAD_STATUS_FRAMES[Math.floor(now / 360) % THREAD_STATUS_FRAMES.length]
-					: task.status;
-			const prefix = `${selected ? "›" : " "} ${this.theme.fg("accent", icon)} `;
-			const hidden = this.tasks.length - start - MAX_ACTIVE_ROWS;
-			const overflow = i === MAX_ACTIVE_ROWS - 1 && hidden > 0 ? ` +${hidden}` : "";
-			const suffix = `  ${Math.max(0, Math.floor((now - task.startedAt) / 1000))}s${overflow}`;
-			const title = taskLabel(task.task);
-			const line = truncateToWidth(prefix + title, Math.max(1, width - visibleWidth(suffix)), "…");
-			return truncateToWidth(
-				this.theme.fg(selected ? "accent" : "muted", line) + this.theme.fg("dim", suffix),
-				width,
-				"",
-			);
+			const running = task.status === "running";
+			const icon = running ? frame : task.status === "queued" ? "○" : "◌";
+			const prefix =
+				this.theme.fg(selected || running ? "accent" : "dim", selected ? "›" : icon) + " ";
+			const elapsed = Math.max(0, Math.floor((now - task.startedAt) / 1000));
+			const duration =
+				elapsed < 60
+					? `${elapsed}s`
+					: `${Math.floor(elapsed / 60)}m ${String(elapsed % 60).padStart(2, "0")}s`;
+			const overflow = i === MAX_ACTIVE_ROWS - 1 && hidden > 0 ? `+${hidden}` : "";
+			const status = running ? "" : task.status;
+			const metadata = [overflow, status, duration].filter(Boolean).join("  ·  ");
+			const suffix = width >= visibleWidth(metadata) + 18 ? `  ${metadata}  ` : "";
+			const available = Math.max(0, width - visibleWidth(prefix) - visibleWidth(suffix));
+			const label = taskLabel(task.task.trim().split(/\r?\n/, 1)[0]);
+			const title = fillLine(label, available);
+			const row =
+				prefix +
+				(selected ? this.theme.bold(this.theme.fg("text", title)) : this.theme.fg("muted", title)) +
+				this.theme.fg(selected ? "accent" : "dim", suffix);
+			const line = truncateToWidth(row, width, "");
+			return selected ? this.theme.bg("selectedBg", line) : line;
 		});
 	}
 

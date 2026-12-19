@@ -96,7 +96,7 @@ The recovery classifier retries transient HTTP 429 and 5xx responses, upstream c
 
 ## Interactive conversations
 
-The list below the main editor shows up to five active or queued agents at a time. With an empty editor, press **Down** to select the first row, **Up/Down** to move, and **Enter** to open the selected conversation. **Esc** returns to the parent. A finished agent disappears from the list immediately without closing an open conversation. When all work finishes, the list disappears.
+The list below the Foreman status line shows up to five active or queued agents at a time. Each row shows the first line of the task and a right-aligned timer. Without the Foreman UI extension, the list appears directly below the editor. With an empty editor, press **Down** to select the first row, **Up/Down** to move, and **Enter** to open the selected conversation. **Esc** returns to the parent. A finished agent disappears from the list immediately without closing an open conversation. When all work finishes, the list disappears.
 
 Use **`/subagent`** to browse all active and completed conversations in this session. Select a row and press Enter to open it, or Tab to inspect its details. Opening a conversation does not start a worker.
 

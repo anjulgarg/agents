@@ -53,6 +53,7 @@ import {
 	type TaskState,
 } from "./supervisor.ts";
 import { ActiveSubagents, buildThreadGroups, SubagentThreadView, type ThreadState } from "./ui.ts";
+import { mountSubagentFooter, type MountSubagents } from "../lib/subagent-footer.ts";
 import { fullscreenOverlayOptions } from "../lib/tui/index.ts";
 
 const execFileAsync = promisify(execFile);
@@ -336,6 +337,7 @@ export class SubagentRuntime {
 	private readonly approvedManualRetries = new Set<string>();
 	private activityContext: ExtensionContext | undefined;
 	private activityWidget?: ActiveSubagents;
+	private removeActivity?: () => void;
 	private readonly threadStates = new Map<string, ThreadState>();
 	private readonly sessionStates = new Map<string, PersistentSessionView["state"]>();
 	private threadLifetime = new AbortController();
@@ -944,8 +946,7 @@ export class SubagentRuntime {
 		this.threadStates.clear();
 		this.persistentThreadHistory.clear();
 		this.sessionStates.clear();
-		if (this.activityWidget) this.activityContext?.ui.setWidget(ACTIVITY_SECTION, undefined);
-		this.activityWidget = undefined;
+		this.removeActivityWidget();
 		this.activityContext = undefined;
 	}
 
@@ -1221,31 +1222,31 @@ export class SubagentRuntime {
 		for (const listener of this.dashboardListeners) listener();
 	}
 
+	private removeActivityWidget(): void {
+		this.removeActivity?.();
+		this.removeActivity = undefined;
+		this.activityWidget = undefined;
+	}
+
 	private updateActivityWidget(): void {
 		const ctx = this.activityContext;
 		if (ctx?.mode !== "tui") return;
 		const tasks = [...this.supervisor.runs.values()].flatMap((run) =>
 			run.tasks.filter((task) => !isTerminalStatus(task.status)),
 		);
-		if (!tasks.length) {
-			if (this.activityWidget) ctx.ui.setWidget(ACTIVITY_SECTION, undefined);
-			this.activityWidget = undefined;
-		} else if (this.activityWidget) {
-			this.activityWidget.update(tasks);
-		} else {
-			ctx.ui.setWidget(
-				ACTIVITY_SECTION,
-				(tui, theme) => {
-					const widget = new ActiveSubagents(tui, theme, ctx.ui, tasks, (id) => {
-						void this.openThreadView(ctx, id).catch((error) =>
-							ctx.ui.notify(String(error), "error"),
-						);
-					});
-					this.activityWidget = widget;
-					return widget;
-				},
-				{ placement: "belowEditor" },
-			);
+		if (!tasks.length) return this.removeActivityWidget();
+		if (this.activityWidget) return this.activityWidget.update(tasks);
+
+		const mount: MountSubagents = (tui, theme) => {
+			this.activityWidget = new ActiveSubagents(tui, theme, ctx.ui, tasks, (id) => {
+				void this.openThreadView(ctx, id).catch((error) => ctx.ui.notify(String(error), "error"));
+			});
+			return this.activityWidget;
+		};
+		this.removeActivity = mountSubagentFooter(this.pi, mount);
+		if (!this.removeActivity) {
+			ctx.ui.setWidget(ACTIVITY_SECTION, mount, { placement: "belowEditor" });
+			this.removeActivity = () => ctx.ui.setWidget(ACTIVITY_SECTION, undefined);
 		}
 	}
 }

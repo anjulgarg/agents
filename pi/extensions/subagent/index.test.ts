@@ -249,6 +249,12 @@ class FakePi {
 			const list = this.eventListeners.get(name) ?? [];
 			list.push(listener);
 			this.eventListeners.set(name, list);
+			return () => {
+				this.eventListeners.set(
+					name,
+					list.filter((entry) => entry !== listener),
+				);
+			};
 		},
 	};
 
@@ -1379,6 +1385,7 @@ async function testManualKillBlocksDirectRetry(): Promise<void> {
 }
 
 async function testParentActivityWidget(): Promise<void> {
+	const { visibleWidth } = await import("@earendil-works/pi-tui");
 	const pi = new FakePi();
 	const children: FakeChild[] = [];
 	const supervisor = install(pi, children);
@@ -1397,7 +1404,11 @@ async function testParentActivityWidget(): Promise<void> {
 		requestRender() {},
 		getFocusedComponent: () => focus,
 	};
-	const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
+	const theme = {
+		bg: (_color: string, text: string) => text,
+		fg: (_color: string, text: string) => text,
+		bold: (text: string) => text,
+	};
 	const ctx = fakeCtx({
 		cwd: root,
 		mode: "tui",
@@ -1425,7 +1436,15 @@ async function testParentActivityWidget(): Promise<void> {
 		await callTool(
 			pi,
 			"subagent",
-			{ tasks: ["one", "two", "three", "four", "five"].map((task) => ({ task })) },
+			{
+				tasks: [
+					"one",
+					"two",
+					"three",
+					"four 🌱 界面 with a very long name\nprivate instructions",
+					"five",
+				].map((task) => ({ task })),
+			},
 			ctx,
 		);
 		await callTool(pi, "subagent", { task: "six" }, ctx);
@@ -1445,7 +1464,25 @@ async function testParentActivityWidget(): Promise<void> {
 		focus = {};
 		assert("other screens own down", !input(down), lines());
 		focus = editor;
-		for (let i = 0; i < 6; i++) input(down);
+		input(down);
+		const aligned = widget.render(80) as string[];
+		assert(
+			"selection, titles and right-aligned timers use fixed columns",
+			aligned[0].startsWith("› one") &&
+				/^[◐◓◑◒] two/.test(aligned[1]) &&
+				aligned.every((line) => /\ds  $/.test(line) && visibleWidth(line) === 80) &&
+				!lines().includes("private instructions"),
+			lines(),
+		);
+		for (const width of [1, 5, 17, 28, 44]) {
+			const narrow = widget.render(width) as string[];
+			assert(
+				`active rows fit ${width} columns`,
+				narrow.every((line) => visibleWidth(line) <= width && !line.includes("\n")),
+				narrow.join("\n"),
+			);
+		}
+		for (let i = 1; i < 6; i++) input(down);
 		assert(
 			"scroll to sixth active agent",
 			lines().includes("six") && !lines().includes("one"),
@@ -2310,7 +2347,10 @@ async function testInteractiveConversations(): Promise<void> {
 	const pi = new FakePi();
 	const children: FakeChild[] = [];
 	const supervisor = install(pi, children, { persistentStateRoot: root });
-	let widget: any, view: any;
+	let view: any;
+	const { createSubagentFooter } = await import("../lib/subagent-footer.ts");
+	const { createFooter } = await import("../foreman-theme.ts");
+	const slot = createSubagentFooter(pi as any);
 	const tui = { terminal: { rows: 30, columns: 100 }, requestRender() {} };
 	const theme = {
 		fg: (_color: string, text: string) => text,
@@ -2326,12 +2366,28 @@ async function testInteractiveConversations(): Promise<void> {
 			custom: async (factory: any) => {
 				view = factory(tui, theme, {}, () => {});
 			},
-			setWidget: (_key: string, factory: any) => {
-				widget?.dispose();
-				widget = factory?.(tui, theme);
+			setWidget: () => {
+				throw new Error("must not duplicate active rows above the footer");
 			},
 		},
 	};
+	slot.attach(tui as any, theme as any);
+	const footer = createFooter(
+		{ ...ctx, getContextUsage: () => undefined } as any,
+		{
+			onBranchChange: () => () => {},
+			getGitBranch: () => "main",
+			getExtensionStatuses: () => new Map(),
+		} as any,
+		() => false,
+		() => "medium",
+		() => false,
+		() => undefined,
+		() => {},
+		() => "auto",
+		slot.render,
+	);
+	const status = footer.render(32);
 	const screen = () => view.render(100).join("\n");
 	const type = (text: string) => {
 		for (const char of text) view.handleInput(char);
@@ -2344,6 +2400,15 @@ async function testInteractiveConversations(): Promise<void> {
 			"subagent",
 			{ tasks: [{ task: "persistent child" }, { task: "temporary child", mode: "ephemeral" }] },
 			ctx,
+		);
+		const rows = footer.render(32);
+		assert(
+			"active rows follow the entire wrapped status line",
+			status.length > 1 &&
+				rows.slice(0, -2).join() === status.join() &&
+				rows.at(-2)?.includes("persistent child") &&
+				rows.at(-1)?.includes("temporary child"),
+			rows.join("\n"),
 		);
 		const id = children[0].persistentSession?.sessionId;
 		assert(
@@ -2374,7 +2439,7 @@ async function testInteractiveConversations(): Promise<void> {
 		await tick();
 		assert(
 			"completed agent stays open without parent widget",
-			!widget && screen().includes("Enter resume"),
+			slot.render(80).length === 0 && screen().includes("Enter resume"),
 			screen(),
 		);
 		type("continue");
@@ -2400,7 +2465,7 @@ async function testInteractiveConversations(): Promise<void> {
 			children.length === 3 &&
 				children[2]?.persistentSession?.sessionId === id &&
 				children[2].prompts[0] === "continue" &&
-				widget?.render(80).length === 1 &&
+				slot.render(80).length === 1 &&
 				view.groups().flatMap((g: any) => g.items).length === 2,
 			screen(),
 		);
@@ -2409,7 +2474,7 @@ async function testInteractiveConversations(): Promise<void> {
 		await callTool(pi, "subagent_close", { sessionId: id }, ctx);
 		assert(
 			"closed child is read-only and gone from parent",
-			!widget && screen().includes("Session closed"),
+			slot.render(80).length === 0 && screen().includes("Session closed"),
 			screen(),
 		);
 	} finally {

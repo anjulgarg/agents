@@ -29,6 +29,7 @@ import {
 	resolveCodexCredentials,
 	type CodexQuota,
 } from "./lib/codex-usage.ts";
+import { createSubagentFooter } from "./lib/subagent-footer.ts";
 import { MODE_EVENT } from "./plan-mode/index.ts";
 
 /**
@@ -585,6 +586,7 @@ export function createFooter(
 	getCodexQuota: () => CodexQuota | undefined,
 	requestRender: () => void,
 	getMode: () => string,
+	activeRows?: (width: number) => readonly string[],
 ): Component & { dispose: () => void } {
 	const unsubscribe = footerData.onBranchChange(requestRender);
 	return {
@@ -628,7 +630,7 @@ export function createFooter(
 			);
 			segments.push(...formatExtensionStatuses(filteredStatuses));
 
-			return wrapFooterSegments(segments, width);
+			return [...wrapFooterSegments(segments, width), ...(activeRows?.(width) ?? [])];
 		},
 		invalidate() {},
 	};
@@ -644,10 +646,12 @@ export default function (pi: ExtensionAPI) {
 	let agentMode = "auto";
 	let footerCtx: ExtensionContext | undefined;
 
+	const subagents = createSubagentFooter(pi);
 	const installFooter = (ctx: ExtensionContext): void => {
 		if (ctx.mode !== "tui") return;
-		ctx.ui.setFooter((tui, _theme, footerData) =>
-			createFooter(
+		ctx.ui.setFooter((tui, theme, footerData) => {
+			subagents.attach(tui, theme);
+			return createFooter(
 				ctx,
 				footerData,
 				() => linkedWorktree,
@@ -656,8 +660,9 @@ export default function (pi: ExtensionAPI) {
 				() => codexQuota,
 				() => tui.requestRender(),
 				() => agentMode,
-			),
-		);
+				subagents.render,
+			);
+		});
 	};
 
 	// plan-mode publishes the active mode; render it far-left in the footer.
