@@ -303,7 +303,7 @@ assert(
 
 const handlers = new Map<string, (event: any, ctx: any) => unknown>();
 foremanTheme({
-	events: { on: () => {} },
+	events: { on: () => noop, emit: noop },
 	on: (event: string, handler: (event: any, ctx: any) => unknown) => {
 		handlers.set(event, handler);
 	},
@@ -428,8 +428,10 @@ for (const busy of [false, true]) {
 	);
 	const rendered = footer.render(140).join(" ");
 	assert(
-		"footer reserves Down for active subagents and otherwise offers job navigation",
-		rendered.includes(busy ? "2 jobs · /jobs" : "2 jobs · ↓ to manage"),
+		"footer renders active rows without the legacy job count or Down hint",
+		rendered.includes("Active subagent") === busy &&
+			!rendered.includes("2 jobs") &&
+			!rendered.includes("↓ to manage"),
 		rendered,
 	);
 	footer.dispose();

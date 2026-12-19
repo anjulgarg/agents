@@ -1411,10 +1411,12 @@ async function testParentActivityWidget(): Promise<void> {
 		isShowingAutocomplete: () => autocomplete,
 	});
 	let focus = editor;
+	let overlay = false;
 	const tui = {
 		terminal: { rows: 30, columns: 100 },
 		requestRender() {},
 		getFocusedComponent: () => focus,
+		hasOverlay: () => overlay,
 	};
 	const theme = {
 		bg: (_color: string, text: string) => text,
@@ -1437,7 +1439,6 @@ async function testParentActivityWidget(): Promise<void> {
 				component = factory(tui, theme, {}, () => {});
 			},
 			setWidget: (_key: string, content: any, options: any) => {
-				widget?.dispose();
 				placement = options?.placement;
 				widget = content?.(tui, theme);
 			},
@@ -1445,26 +1446,27 @@ async function testParentActivityWidget(): Promise<void> {
 	});
 	try {
 		await pi.emit("session_start", {}, ctx);
+		const names = ["Check one", "Check two", "Check three", "Check four 🌱 界面", "Check five"];
 		await callTool(
 			pi,
 			"subagent",
-			{
-				tasks: [
-					"one",
-					"two",
-					"three",
-					"four 🌱 界面 with a very long name\nprivate instructions",
-					"five",
-				].map((task) => ({ task })),
-			},
+			{ tasks: names.map(() => ({ task: "private instructions" })) },
 			ctx,
 		);
-		await callTool(pi, "subagent", { task: "six" }, ctx);
+		await callTool(pi, "subagent", { task: "private sixth instructions" }, ctx);
 		const down = "\x1b[B";
 		const lines = () => widget.render(80).join("\n");
 		assert(
+			"unnamed agents never display task instructions",
+			lines().includes("Subagent") && !lines().includes("private"),
+			lines(),
+		);
+		children.forEach((child, i) =>
+			child.emit({ type: "session_info_changed", name: names[i] ?? "Check six" }),
+		);
+		assert(
 			"active list below editor spans runs",
-			placement === "belowEditor" && widget.render(80).length === 5 && lines().includes("+1"),
+			placement === "belowEditor" && widget.render(80).length === 4 && lines().includes("+2"),
 			lines(),
 		);
 		draft = "text";
@@ -1476,21 +1478,32 @@ async function testParentActivityWidget(): Promise<void> {
 		focus = {};
 		assert("other screens own down", !input(down), lines());
 		focus = editor;
+		overlay = true;
+		assert("visible overlays own Down even without editor focus capture", !input(down), lines());
+		overlay = false;
+		input(down);
+		assert(
+			"Up past first and Escape deselect",
+			input("\x1b[A") && !input("\r") && input(down) && input("\x1b") && !input("\r"),
+			lines(),
+		);
 		input(down);
 		Object.assign(children[0].usage, { input: 17_800, output: 2_430, cacheRead: 900_000 });
 		children[1].usage.output = 375;
 		const aligned = widget.render(80) as string[];
 		assert(
 			"selection, titles and right-aligned timers use fixed columns",
-			aligned[0].startsWith("› one") &&
-				/^[◐◓◑◒] two/.test(aligned[1]) &&
+			aligned[0].startsWith("› Check one") &&
+				/^[◐◓◑◒] Check two/.test(aligned[1]) &&
 				aligned.every((line) => /\ds  $/.test(line) && visibleWidth(line) === 80) &&
 				!lines().includes("private instructions"),
 			lines(),
 		);
 		assert(
 			"each active child shows its own compact input/output pair beside elapsed time",
-			/ꜛ18k ꜜ2k  ·  \d+s/.test(aligned[0]) && aligned[1].includes("ꜛ0 ꜜ375"),
+			/ꜛ18k ꜜ2k  ·  \d+s/.test(aligned[0]) &&
+				aligned[1].includes("ꜛ0 ꜜ375") &&
+				aligned[1].includes("test/model"),
 			lines(),
 		);
 		const compact = widget.render(28)[0];
@@ -1510,14 +1523,14 @@ async function testParentActivityWidget(): Promise<void> {
 		for (let i = 1; i < 6; i++) input(down);
 		assert(
 			"scroll to sixth active agent",
-			lines().includes("six") && !lines().includes("one"),
+			lines().includes("Check six") && !lines().includes("Check one"),
 			lines(),
 		);
 		input("\x1b[A");
 		children[0].settle("done");
 		assert(
 			"finished rows disappear without moving selection",
-			!lines().includes("one") && /›.*five/.test(lines()),
+			!lines().includes("Check one") && /›.*Check five/.test(lines()),
 			lines(),
 		);
 		input("\r");
@@ -1525,7 +1538,7 @@ async function testParentActivityWidget(): Promise<void> {
 		assert(
 			"enter opens exact child",
 			component?.currentGroup(component.groups()).group.items[component.selection.selected].result
-				.task === "five",
+				.taskId === [...supervisor.runs.values()][0].tasks[4].taskId,
 			String(component?.selection.selected),
 		);
 		component?.dispose();
@@ -2376,9 +2389,9 @@ async function testInteractiveConversations(): Promise<void> {
 	const children: FakeChild[] = [];
 	const supervisor = install(pi, children, { persistentStateRoot: root });
 	let view: any;
-	const { createSubagentFooter } = await import("../lib/subagent-footer.ts");
+	const { getActivityList } = await import("../lib/active-activity.ts");
 	const { createFooter } = await import("../foreman-theme.ts");
-	const slot = createSubagentFooter(pi as any);
+	const slot = getActivityList(pi as any);
 	const tui = { terminal: { rows: 30, columns: 100 }, requestRender() {} };
 	const theme = {
 		fg: (_color: string, text: string) => text,
@@ -2433,13 +2446,15 @@ async function testInteractiveConversations(): Promise<void> {
 			{ tasks: [{ task: "persistent child" }, { task: "temporary child", mode: "ephemeral" }] },
 			ctx,
 		);
+		children[0].emit({ type: "session_info_changed", name: "Inspect checkout" });
+		children[1].emit({ type: "session_info_changed", name: "Check tests" });
 		const rows = footer.render(32);
 		assert(
 			"active rows follow the entire wrapped status line",
 			status.length > 1 &&
 				rows.slice(0, -2).join() === status.join() &&
-				rows.at(-2)?.includes("persistent child") === true &&
-				rows.at(-1)?.includes("temporary child") === true,
+				rows.at(-2)?.includes("Inspect checkout") === true &&
+				rows.at(-1)?.includes("Check tests") === true,
 			rows.join("\n"),
 		);
 		const id = children[0].persistentSession?.sessionId;

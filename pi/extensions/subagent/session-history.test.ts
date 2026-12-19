@@ -75,7 +75,9 @@ try {
 		manager.appendMessage(message);
 	}
 
+	manager.appendSessionInfo("inspect-auth");
 	const history = await loadPersistentThreadHistory({ sessionId, sessionDir });
+	check("retains the child session name on resume", history?.sessionName === "inspect-auth");
 	check(
 		"loads every message from the durable persistent child branch",
 		history?.messages.length === 5 &&

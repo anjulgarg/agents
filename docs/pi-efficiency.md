@@ -256,14 +256,16 @@ same tree. `Ctrl+O` reveals the full queries and results.
 
 ## Background jobs and bottom activity panel
 
-Running jobs share one footer count. Press `↓` in an empty Foreman editor to open the job list,
-or use `/jobs` when subagents own `↓`. Select with the arrows, press Enter for live output, or
-press `x` twice to stop the selected job. Esc returns to the list or closes it.
+Background jobs and subagents share a four-row, scrollable activity list below the Foreman status
+line. Job rows show the label, not the command, along with elapsed time and a `job` marker. From an
+empty editor, press `↓` to select a row, then Enter to open that job's live output directly. Terminal
+jobs leave the activity list automatically. Use `/jobs` for history and management: Enter opens
+output and `x` twice stops the selected job.
 
 Completion receipts track only jobs still running from that turn. Job outcomes share the live
 activity tree with foreground work. Completed commands yield to job labels, outcome marks and
 durations. Between turns the same tree temporarily uses the bottom panel. The response replaces
-the tree with one receipt, not a chat entry per job. Use `/jobs` for history and `Ctrl+O` for tools.
+the tree with one receipt, not a chat entry per job. Use `Ctrl+O` for tools.
 Starting a job or retrieving its output never counts as success. The UI needs no model call.
 
 A completion still wakes the agent to resume dependent work. Completions within a fixed 100 ms

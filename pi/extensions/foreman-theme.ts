@@ -29,8 +29,8 @@ import {
 	type CodexQuota,
 } from "./lib/codex-usage.ts";
 import { FAST_CREDIT_WARNING, priorityPayload, supportsCodexFast } from "./lib/codex-fast.ts";
-import { JOB_ACTIVITY_EVENT, JOB_STATUS_KEY, type JobActivity } from "./jobs/contracts.ts";
-import { createSubagentFooter } from "./lib/subagent-footer.ts";
+import { JOB_STATUS_KEY } from "./jobs/contracts.ts";
+import { getActivityList } from "./lib/active-activity.ts";
 import {
 	CHILD_ACCOUNT_STATUS,
 	CHILD_MODEL_STATUS,
@@ -355,7 +355,6 @@ class PiEditor extends CustomEditor {
 		private readonly appKeybindings: KeybindingsManager,
 		private readonly getSessionTitle: () => string | undefined,
 		private readonly getContextRailPercent: () => number | undefined,
-		private readonly manageJobs: () => boolean,
 	) {
 		super(tui, theme, appKeybindings, { paddingX: 0 });
 	}
@@ -373,13 +372,6 @@ class PiEditor extends CustomEditor {
 	}
 
 	handleInput(data: string): void {
-		if (
-			matchesKey(data, "down") &&
-			!this.getText() &&
-			!this.isShowingAutocomplete() &&
-			this.manageJobs()
-		)
-			return;
 		const editor = this as unknown as { autocompletePrefix?: string };
 		const acceptingCompactionArgument =
 			this.isShowingAutocomplete() && this.textBeforeCursor().startsWith("/compaction-model ");
@@ -458,13 +450,11 @@ export function createFooter(
 			const mode = getMode();
 			const rows = activeRows?.(width) ?? [];
 			const statuses = new Map(footerData.getExtensionStatuses());
-			const jobs = statuses.get(JOB_STATUS_KEY);
 			statuses.delete(JOB_STATUS_KEY);
 			statuses.delete("mcp");
 			statuses.delete("plan-mode");
 			const segments = [
 				mode === "plan" ? statusColor(214, "plan") : statusColor(78, "auto"),
-				...(jobs ? [rows.length ? jobs : jobs.replace("/jobs", "↓ to manage")] : []),
 				...foremanStatusSegments({
 					branch: footerData.getGitBranch() ?? undefined,
 					isLinkedWorktree: isLinkedWorktree(),
@@ -501,19 +491,11 @@ export default function (pi: ExtensionAPI) {
 			: undefined,
 	);
 
-	const subagents = createSubagentFooter(pi);
-	let openJobs: JobActivity["open"];
-	const stopJobs = pi.events.on(JOB_ACTIVITY_EVENT, (data) => {
-		openJobs = (data as JobActivity).open;
-	});
-	pi.on("session_shutdown", () => {
-		stopJobs?.();
-		openJobs = undefined;
-	});
+	const activity = getActivityList(pi);
 	const installFooter = (ctx: ExtensionContext): void => {
 		if (ctx.mode !== "tui") return;
 		ctx.ui.setFooter((tui, theme, footerData) => {
-			subagents.attach(tui, theme);
+			activity.attach(tui, theme);
 			return createFooter(
 				ctx,
 				footerData,
@@ -523,7 +505,7 @@ export default function (pi: ExtensionAPI) {
 				() => codexQuota,
 				() => tui.requestRender(),
 				() => agentMode,
-				subagents.render,
+				activity.render,
 			);
 		});
 	};
@@ -685,11 +667,6 @@ export default function (pi: ExtensionAPI) {
 					keybindings,
 					() => getMemoizedSessionName(() => pi.getSessionName()),
 					() => contextRailPercent(ctx),
-					() => {
-						if (!openJobs) return false;
-						openJobs();
-						return true;
-					},
 				),
 		);
 		void refreshCodexQuota(ctx);

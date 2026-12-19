@@ -133,7 +133,7 @@ const completionClock = new Intl.DateTimeFormat("en-US", {
 	hour12: true,
 });
 
-function completionLabel(durationMs: number, timestamp: string): string {
+export function completionLabel(durationMs: number, timestamp: string): string {
 	const finished = Date.parse(timestamp);
 	const elapsed = `${FLOWER} Worked for ${formatDuration(durationMs)}`;
 	if (!Number.isFinite(finished)) return elapsed;
@@ -182,7 +182,7 @@ export function formatSlice(
 	return formatLiveSlice(step, durationMs, receivedTokens, activity);
 }
 
-function createTokenCounters(): TokenCounters {
+export function createTokenCounters(): TokenCounters {
 	return {
 		sentTokens: 0,
 		currentSentEstimate: 0,
@@ -190,6 +190,55 @@ function createTokenCounters(): TokenCounters {
 		receivedTokens: 0,
 		currentReceivedEstimate: 0,
 	};
+}
+
+export function updateTokens(counters: TokenCounters, message: unknown, delta: unknown) {
+	// Usage is often zero until the final chunk. Count only new characters,
+	// never re-tokenize a growing write payload or add cumulative snapshots.
+	if (isRecord(delta) && typeof delta.delta === "string")
+		counters.streamedCharacters += delta.delta.length;
+	counters.currentReceivedEstimate =
+		messageOutputTokens(message) || Math.ceil(counters.streamedCharacters / 4);
+	counters.currentSentEstimate = promptTokens(message) || counters.currentSentEstimate;
+}
+
+export function finishTokens(counters: TokenCounters, message: unknown) {
+	const output = messageOutputTokens(message);
+	counters.receivedTokens +=
+		output ?? (counters.currentReceivedEstimate || estimateMessageTokens(message));
+	counters.sentTokens += promptTokens(message) || counters.currentSentEstimate;
+	counters.currentSentEstimate = 0;
+	counters.streamedCharacters = 0;
+	counters.currentReceivedEstimate = 0;
+}
+
+export function workingDetails(counters: TokenCounters, elapsed: number, effort: string) {
+	const received = formatTokenCount(tokenTotal(counters));
+	const sent = formatTokenCount(counters.sentTokens + counters.currentSentEstimate);
+	return `(${formatDuration(elapsed)} · ↓ ${received} tokens · ↑ ${sent} tokens · ${effort} effort)`;
+}
+
+export function renderActivityTree(
+	actions: LiveActions,
+	width: number,
+	theme: ExtensionContext["ui"]["theme"],
+	step?: string,
+) {
+	if (!actions.hasRows || width < 1) return [];
+	const elapsed = actions.elapsed;
+	const done = actions.allFinished;
+	const dot = theme.fg(done || Math.floor(elapsed / 500) % 2 ? "dim" : "accent", "●");
+	const frame = actions.frame(width, theme, step);
+	const title = frame.title.replace(/[.!?…]+$/, "");
+	const suffix =
+		done && actions.hasOutcomes ? "" : `${done ? "" : "…"} · ${formatDuration(elapsed)}`;
+	const heading = title + theme.fg("muted", suffix);
+	const indent = width >= 5 ? 3 : 0;
+	const lines = wrapTextWithAnsi(heading, width - indent).map((line, index) => {
+		const prefix = !indent ? "" : index === 0 ? ` ${dot} ` : "   ";
+		return prefix + line;
+	});
+	return [...lines, ...frame.rows];
 }
 
 function createActiveRun(startedAt: number): ActiveRun {
@@ -379,20 +428,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		// Pi's native working loader already requests frames every 100 ms.
 		// Use that redraw cycle instead of starting another animation timer.
 		if (activeJobs.size && actions.canYieldToJobs) return [];
-		const elapsed = actions.elapsed;
-		const done = actions.allFinished;
-		const dot = theme.fg(done || Math.floor(elapsed / 500) % 2 ? "dim" : "accent", "●");
-		const frame = actions.frame(width, theme, activeRun?.step);
-		const title = frame.title.replace(/[.!?…]+$/, "");
-		const suffix =
-			done && actions.hasOutcomes ? "" : `${done ? "" : "…"} · ${formatDuration(elapsed)}`;
-		const heading = title + theme.fg("muted", suffix);
-		const indent = width >= 5 ? 3 : 0;
-		const lines = wrapTextWithAnsi(heading, width - indent).map((line, index) => {
-			const prefix = !indent ? "" : index === 0 ? ` ${dot} ` : "   ";
-			return prefix + line;
-		});
-		return [...lines, ...frame.rows];
+		return renderActivityTree(actions, width, theme, activeRun?.step);
 	};
 
 	// Pi displays pending steering and follow-ups after transcript components,
@@ -423,13 +459,9 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 	const updateWorkingLine = (now = Date.now()): void => {
 		if (!activeRun || activeRun.uiPromptStartedAt !== undefined) return;
 		if (workingContext?.mode === "tui") {
-			const duration = formatDuration(activeDuration(activeRun, now));
-			const received = formatTokenCount(tokenTotal(activeRun));
-			const sent = formatTokenCount(activeRun.sentTokens + activeRun.currentSentEstimate);
-			const effort = pi.getThinkingLevel();
 			safeWorkingMessage(
 				workingContext,
-				`(${duration} · ↓ ${received} tokens · ↑ ${sent} tokens · ${effort} effort)`,
+				workingDetails(activeRun, activeDuration(activeRun, now), pi.getThinkingLevel()),
 			);
 			return;
 		}
@@ -710,13 +742,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 				};
 			}
 		}
-		// Usage is often zero until the final chunk. Count only new characters,
-		// never re-tokenize a growing write payload or add cumulative snapshots.
-		if (delta && "delta" in delta && typeof delta.delta === "string")
-			activeRun.streamedCharacters += delta.delta.length;
-		activeRun.currentReceivedEstimate =
-			messageOutputTokens(event.message) || Math.ceil(activeRun.streamedCharacters / 4);
-		activeRun.currentSentEstimate = promptTokens(event.message) || activeRun.currentSentEstimate;
+		updateTokens(activeRun, event.message, delta);
 		updateWorkingLine();
 	});
 
@@ -734,13 +760,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		}
 		if (!activeRun) return;
 		if (ctx) workingContext = ctx;
-		const output = messageOutputTokens(event.message);
-		activeRun.receivedTokens +=
-			output ?? (activeRun.currentReceivedEstimate || estimateMessageTokens(event.message));
-		activeRun.sentTokens += promptTokens(event.message) || activeRun.currentSentEstimate;
-		activeRun.currentSentEstimate = 0;
-		activeRun.streamedCharacters = 0;
-		activeRun.currentReceivedEstimate = 0;
+		finishTokens(activeRun, event.message);
 		// Pi inserts custom entries emitted during message_end immediately before
 		// the still-mounted streaming assistant component.
 		if (isTerminalAssistantMessage(event.message)) {

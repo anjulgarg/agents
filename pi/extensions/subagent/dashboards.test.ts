@@ -281,6 +281,7 @@ function testSubagentDashboard(): void {
 	const thread = makeThread(
 		[
 			subagentTask({
+				sessionName: "review-auth",
 				task: "Short task\nPrivate assignment instructions",
 				messages: [
 					{ role: "user", content: "Short task\nPrivate assignment instructions", timestamp: 0 },
@@ -293,7 +294,7 @@ function testSubagentDashboard(): void {
 	);
 	const threadLines = thread.render(120);
 	const titleIndex = threadLines.findIndex((line: string) =>
-		line.includes("Subagent 1/1 · Short task"),
+		line.includes("Subagent 1/1 · review-auth"),
 	);
 	const taskIndex = threadLines.findIndex((line: string) =>
 		line.includes("Private assignment instructions"),
@@ -559,17 +560,20 @@ function testSubagentDashboard(): void {
 	const announcedLines = announced.render(120);
 	const announcedOutput = announcedLines.join("\n");
 	const announcedWorking = announcedLines.findIndex((line: string) =>
-		line.includes(`${WORKING_FRAMES[0]} Inspecting project files...`),
+		line.includes(`${WORKING_FRAMES[0]} Working…`),
 	);
 	const locate = (text: string) => announcedLines.findIndex((line: string) => line.includes(text));
 	const edit = locate("Subagent 1/1");
 	check(
 		"thread: pins parent animation, elapsed time and compact action above editor",
 		announcedWorking > locate("Transcript row 59") &&
-			announcedWorking < locate("tooling.ts") &&
-			locate("tooling.ts") < edit &&
+			locate("● Reading tooling.ts") < announcedWorking &&
+			locate("⎿  /src/tooling.ts") > 0 &&
+			announcedWorking < edit &&
 			announcedLines[announcedWorking]?.startsWith(" ") &&
-			/ · 1[2-4]s/.test(announcedLines[announcedWorking] ?? ""),
+			/\(1[2-4]s · ↓ 0 tokens · ↑ 0 tokens · low effort\)/.test(
+				announcedLines[announcedWorking] ?? "",
+			),
 		announcedOutput,
 	);
 	check(
@@ -605,7 +609,7 @@ function testSubagentDashboard(): void {
 	const pageUp = announced.render(120).join("\n");
 	check(
 		"thread: PageUp moves only the transcript and keeps live status pinned",
-		!pageUp.includes("Transcript row 59") && pageUp.includes("Inspecting project files..."),
+		!pageUp.includes("Transcript row 59") && pageUp.includes("Working…"),
 	);
 	announced.handleMouse({ type: "wheel", wheelDelta: -100, y: 0 });
 	const atTop = announced.render(120).join("\n");
@@ -700,6 +704,7 @@ function testSubagentDashboard(): void {
 		invalidate() {},
 	} as any;
 	const groupingMessages: any[] = [
+		{ role: "user", content: "Check files", timestamp: 1 },
 		assistantMessage([
 			toolCallPart("g1", "read", { path: "/tmp/one.ts" }),
 			toolCallPart("g2", "announce_step", { step: "Inspecting files" }),
@@ -724,6 +729,7 @@ function testSubagentDashboard(): void {
 		toolResultMessage("g6", "grep", "NO MATCHES", true),
 		toolResultMessage("g7", "bash", "tests passed"),
 		toolResultMessage("g8", "write", "Wrote 3 lines"),
+		{ ...assistantMessage([{ type: "text", text: "Finished." }], 3001), stopReason: "stop" },
 	];
 	const groupingView = makeThread([subagentTask({ messages: groupingMessages })], { tui: tallTui });
 	const groupedCollapsed = groupingView
@@ -731,22 +737,13 @@ function testSubagentDashboard(): void {
 		.map((line: string) => stripAnsi(line).trim())
 		.join("\n");
 	check(
-		"thread: consecutive reads group across announce_step",
-		groupedCollapsed.includes("read\n├─ /tmp/one.ts\n├─ /tmp/two.ts\n└─ /tmp/three.ts"),
-		JSON.stringify(groupedCollapsed.slice(0, 400)),
+		"thread: quiet transcript retains prose and compact errors without tool receipts",
+		groupedCollapsed.includes("Visible prose separates tool waves.") &&
+			groupedCollapsed.includes("✻ Worked for 3s") &&
+			groupedCollapsed.includes("× grep /tmp · NO MATCHES") &&
+			!/one\.ts|two\.ts|npm test|out\.ts|announce_step|ONE_CONTENT|foo:1/.test(groupedCollapsed),
+		groupedCollapsed,
 	);
-	check(
-		"thread: visible prose breaks the streak",
-		groupedCollapsed.includes("Visible prose separates tool waves."),
-	);
-	check("thread: grep after prose stays separate", groupedCollapsed.includes("grep /foo/ in /tmp"));
-	check("thread: failed grep keeps an explicit row", groupedCollapsed.includes("× NO MATCHES"));
-	check("thread: bash remains individual", groupedCollapsed.includes("$ npm test"));
-	check(
-		"thread: write remains individual",
-		groupedCollapsed.includes("write /tmp/out.ts · 4 lines"),
-	);
-	check("thread: announce_step stays visually hidden", !groupedCollapsed.includes("announce_step"));
 	groupingView.handleInput("\x0f");
 	const groupedExpanded = groupingView
 		.render(120)
@@ -756,7 +753,9 @@ function testSubagentDashboard(): void {
 		"thread: ctrl+o reveals per-call read output",
 		groupedExpanded.includes("ONE_CONTENT") &&
 			groupedExpanded.includes("TWO_CONTENT") &&
-			groupedExpanded.includes("THREE_CONTENT"),
+			groupedExpanded.includes("THREE_CONTENT") &&
+			groupedExpanded.includes("npm test") &&
+			!groupedExpanded.includes("Step announced"),
 		JSON.stringify(groupedExpanded.slice(0, 400)),
 	);
 
@@ -768,35 +767,59 @@ function testSubagentDashboard(): void {
 	const secondRender = stabilityView.render(120).join("\n");
 	check("thread: repeated renders are identical", firstRender === secondRender);
 
-	// ---------- thread: in-place live message growth reseeds grouping ----------
-	let liveMessages: any[] = [
-		assistantMessage([toolCallPart("live-1", "read", { path: "/tmp/a.ts" })], 100),
-	];
-	const liveGrow = makeThread(
-		[subagentTask({ done: false, status: "running", messages: liveMessages })],
-		{ tui: tallTui },
-	);
-	const liveInitial = liveGrow
-		.render(120)
-		.map((line: string) => stripAnsi(line).trim())
-		.join("\n");
-	check("thread: initial live call renders individually", liveInitial.includes("read /tmp/a.ts"));
-	// Same message count, same last-message role/timestamp: only the in-place
-	// ordered content changes, so only a content-aware identity reseeds.
-	liveMessages[0].content = [
-		toolCallPart("live-1", "read", { path: "/tmp/a.ts" }),
-		toolCallPart("live-2", "read", { path: "/tmp/b.ts" }),
-	];
-	const liveGrown = liveGrow
-		.render(120)
-		.map((line: string) => stripAnsi(line).trim())
-		.join("\n");
+	// Replay the compact Pi RPC wire format. It has no cumulative assistant snapshots.
+	const stream = new ChildActivity();
+	stream.observe({ type: "agent_start" });
+	const start = () => stream.observe({ type: "message_start", message: assistantMessage([]) });
+	const delta = (type: string, fields = {}) =>
+		stream.observe({
+			type: "message_update",
+			usage: { input: 3500, cacheRead: 1500 },
+			assistantMessageEvent: { type, contentIndex: 0, ...fields },
+		});
+	start();
+	delta("toolcall_start", { id: "tc", toolName: "bash" });
+	delta("toolcall_delta", {
+		delta: JSON.stringify({ label: "Inspect workspace", command: "git status" }),
+	});
+	const preview = () => stream.renderActions(120, fakeTheme).join("\n");
 	check(
-		"thread: in-place live growth reseeds grouping before message_end",
-		liveGrown.includes("read\n├─ /tmp/a.ts\n└─ /tmp/b.ts"),
-		JSON.stringify(liveGrown.slice(0, 400)),
+		"thread: streamed preview uses the parent tree and hides unfinished words",
+		preview().includes("Inspect workspace") &&
+			preview().includes("$ git …") &&
+			stream.tokens.currentSentEstimate === 5000,
+		preview(),
 	);
-
+	const tool = toolCallPart("tc", "bash", { command: "git status", label: "Inspect workspace" });
+	delta("toolcall_end", { toolCall: tool });
+	stream.observe({ type: "message_end", message: assistantMessage([tool]) });
+	stream.observe({
+		type: "tool_execution_start",
+		toolCallId: "tc",
+		toolName: "bash",
+		args: tool.arguments,
+	});
+	stream.observe({
+		type: "tool_execution_end",
+		toolCallId: "tc",
+		toolName: "bash",
+		isError: false,
+	});
+	check(
+		"thread: preview and execution share one finished row",
+		preview().includes("✓ $ git status"),
+		preview(),
+	);
+	start();
+	delta("text_start");
+	delta("text_delta", { delta: "Answer" });
+	check(
+		"thread: streamed answer replaces activity",
+		preview() === "" &&
+			stream.partialAssistant?.content[0]?.type === "text" &&
+			stream.partialAssistant.content[0].text === "Answer",
+		preview(),
+	);
 	// ---------- thread: tracker isolation across selected agents ----------
 	const readAgent = subagentTask({
 		taskId: "agent-a",
@@ -817,11 +840,12 @@ function testSubagentDashboard(): void {
 		] as any,
 	});
 	const multiAgent = makeThread([readAgent, writeAgent], { tui: tallTui });
+	multiAgent.handleInput("\x0f");
 	const agentARender = multiAgent
 		.render(120)
 		.map((line: string) => stripAnsi(line).trim())
 		.join("\n");
-	check("thread: agent A groups its reads", agentARender.includes("read\n├─ /tmp/alpha.ts"));
+	check("thread: agent A expands its own reads", agentARender.includes("ALPHA"));
 	multiAgent.handleInput("\x1b[C");
 	const agentBRender = multiAgent
 		.render(120)
@@ -829,7 +853,7 @@ function testSubagentDashboard(): void {
 		.join("\n");
 	check(
 		"thread: agent B leaks no previous groups",
-		!agentBRender.includes("read\n├─") && agentBRender.includes("write /tmp/out.ts"),
+		!agentBRender.includes("ALPHA") && agentBRender.includes("out.ts"),
 		JSON.stringify(agentBRender.slice(0, 400)),
 	);
 	multiAgent.handleInput("\x1b[D");
@@ -837,10 +861,7 @@ function testSubagentDashboard(): void {
 		.render(120)
 		.map((line: string) => stripAnsi(line).trim())
 		.join("\n");
-	check(
-		"thread: returning to agent A restores grouping",
-		agentAAgain.includes("read\n├─ /tmp/alpha.ts"),
-	);
+	check("thread: returning to agent A restores grouping", agentAAgain.includes("ALPHA"));
 
 	// ---------- thread: unsupported tools keep generic fallback ----------
 	const unsupportedView = makeThread(
@@ -856,6 +877,7 @@ function testSubagentDashboard(): void {
 		],
 		{ tui: tallTui },
 	);
+	unsupportedView.handleInput("\x0f");
 	const fallbackOutput = unsupportedView.render(120).map(stripAnsi).join("\n");
 	check(
 		"thread: unsupported tool uses generic rendering",
@@ -888,9 +910,8 @@ function testSubagentDashboard(): void {
 		.map((line: string) => stripAnsi(line).trim())
 		.join("\n");
 	check(
-		"thread: durable history renders once",
-		(mergedOutput.match(/read \/tmp\/durable\.ts/g) ?? []).length === 1 &&
-			!mergedOutput.includes("DURABLE_OUTPUT"),
+		"thread: durable history uses the same quiet tool rendering",
+		!mergedOutput.includes("durable.ts") && !mergedOutput.includes("DURABLE_OUTPUT"),
 		JSON.stringify(mergedOutput.slice(0, 400)),
 	);
 	check(

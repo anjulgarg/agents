@@ -1,6 +1,9 @@
 import * as path from "node:path";
 
+import { createEventBus, CustomEditor } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
+import { getActivityList } from "../lib/active-activity.ts";
+import { getProcessAnimationDiagnostics } from "../lib/animation-coordinator.ts";
 
 import {
 	JOB_MANAGEMENT_TOOLS,
@@ -48,6 +51,7 @@ async function rejects(action: () => Promise<unknown>): Promise<string> {
 }
 
 const plainTheme = {
+	bg: (_name: string, text: string) => text,
 	fg: (_name: string, text: string) => text,
 	bold: (text: string) => text,
 } as any;
@@ -179,14 +183,18 @@ class FakeManager implements JobManagerApi {
 
 class FakePi {
 	published: Array<{ name: string; data: unknown }> = [];
-	events = { emit: (name: string, data: unknown) => this.published.push({ name, data }) };
+	events = createEventBus();
+
+	constructor(private activeTools: string[] = ["bash", "job"]) {
+		for (const name of [JOB_ACTIVITY_EVENT, JOB_FINISHED_EVENT]) {
+			this.events.on(name, (data) => this.published.push({ name, data }));
+		}
+	}
 	tools = new Map<string, any>();
 	handlers = new Map<string, (event: any, ctx: any) => any>();
 	renderers = new Map<string, any>();
 	entries: Array<{ customType: string; data: any }> = [];
 	messages: Array<{ message: any; options: any }> = [];
-
-	constructor(private activeTools: string[] = ["bash", "job"]) {}
 
 	registerTool(tool: any): void {
 		this.tools.set(tool.name, tool);
@@ -197,7 +205,16 @@ class FakePi {
 	}
 
 	on(event: string, handler: (event: any, ctx: any) => any): void {
-		this.handlers.set(event, handler);
+		const previous = this.handlers.get(event);
+		this.handlers.set(
+			event,
+			previous
+				? async (payload, ctx) => {
+						await previous(payload, ctx);
+						return handler(payload, ctx);
+					}
+				: handler,
+		);
 	}
 
 	appendEntry(customType: string, data: any): void {
@@ -1120,7 +1137,7 @@ function testManagementRowVisibility(): void {
 	);
 }
 
-async function testJobFooter(): Promise<void> {
+async function testActiveActivity(): Promise<void> {
 	const pi = new FakePi(["bash"]);
 	const manager = new FakeManager();
 	let persist!: (record: PersistedJobRecord) => void;
@@ -1131,41 +1148,104 @@ async function testJobFooter(): Promise<void> {
 		},
 		isDirectory: () => true,
 	});
-	let status: string | undefined;
-	let opened = 0;
+	const baseline = getProcessAnimationDiagnostics().subscriptionCount;
+	let input: ((data: string) => unknown) | undefined;
+	let widget: any, detail: any;
+	const editor = Object.assign(Object.create(CustomEditor.prototype), {
+		getText: () => "",
+		isShowingAutocomplete: () => false,
+	});
+	const tui = {
+		terminal: { rows: 30 },
+		requestRender() {},
+		getFocusedComponent: () => editor,
+		hasOverlay: () => !!detail,
+	};
 	const ui = {
-		setStatus: (_: string, value?: string) => (status = value),
-		custom: async () => {
-			opened++;
+		onTerminalInput: (handler: typeof input) => {
+			input = handler;
+			return () => {
+				input = undefined;
+			};
+		},
+		setWidget: (_key: string, factory: any) => {
+			widget = factory?.(tui, plainTheme);
+		},
+		custom: async (factory: any) => {
+			detail = factory(tui, plainTheme, {}, () => {
+				detail.dispose();
+				detail = undefined;
+			});
 		},
 	};
-	const ctx = {
-		mode: "tui",
-		cwd: "/repo",
-		ui,
-		sessionManager: { getBranch: () => [] },
-	} as any;
-	await pi.handlers.get("session_start")!({ type: "session_start", reason: "startup" }, ctx);
-	const jobTool = pi.tools.get("job")!;
-	for (let index = 1; index <= 5; index++) {
-		await jobTool.execute(
-			`call-${index}`,
-			{ command: `command-${index}`, label: index === 2 ? undefined : `Running checks ${index}` },
-			undefined,
-			undefined,
-			ctx,
-		);
-	}
-	const activity = pi.published.at(-1);
-	assert(
-		"jobs share one short footer count",
-		status === "5 jobs · /jobs" && activity?.name === JOB_ACTIVITY_EVENT,
-		JSON.stringify({ status, activity }),
+	const ctx = { mode: "tui", cwd: "/repo", ui, sessionManager: { getBranch: () => [] } } as any;
+	await pi.handlers.get("session_start")!({}, ctx);
+	const jobs = ["Check build", "private command"].map((label, i) =>
+		makeSnapshot({
+			jobId: `j${i}`,
+			label,
+			startedAt: Date.now() - (6 - i * 2) * 1000,
+			command: "private command",
+			outputTail: "private output",
+			status: i === 1 ? "queued" : "running",
+		}),
 	);
-	(activity!.data as any).open();
-	assert("footer opens the existing job manager", opened === 1, String(opened));
+	const lines = () => widget?.render(80).join("\n") ?? "";
+	for (const job of jobs) manager.setJob(job);
+	assert(
+		"jobs-only fallback shows label and elapsed time, not command or output",
+		/Check build.*job.*\ds/.test(lines()) && !lines().includes("private"),
+		lines(),
+	);
+	const activity = getActivityList(pi as any);
+	let opened = "";
+	const agents = ["Review diff", "Check docs", "Verify UI"].map((label, i) => ({
+		id: `j${i + 1}`,
+		label,
+		status: "running",
+		startedAt: jobs[0].startedAt + 1000 + i * 2000,
+		open: () => {
+			opened = label;
+		},
+	}));
+	activity.update("subagent", agents, ui as any);
+	assert(
+		"four interleaved rows with overflow",
+		/Check build.*\n.*Review diff.*\n.*Background command.*job.*queued.*\n.*Check docs.*\+1/.test(
+			lines(),
+		),
+		lines(),
+	);
+	const down = (n: number) => {
+		for (let i = 0; i < n; i++) input?.("\x1b[B");
+	};
+	down(5);
+	assert("Down scrolls to the last mixed row", /› Verify UI/.test(lines()), lines());
+	input?.("\r");
+	assert("Enter dispatches the selected agent", opened === "Verify UI", opened);
+	down(3);
+	manager.setJob({ ...jobs[0], status: "completed" });
+	assert(
+		"earlier removal keeps selection across kinds",
+		/› Background command/.test(lines()),
+		lines(),
+	);
+	input?.("\r");
+	assert(
+		"Enter opens the job detail directly",
+		!!detail?.render(80).join("\n").includes("private output"),
+		String(detail),
+	);
+	detail.handleInput("\x1b");
+	assert("Esc closes direct detail", !detail, String(detail));
+	activity.update("subagent", []);
+	assert(
+		"receipt activity events only carry IDs",
+		pi.published.some(({ data }) => JSON.stringify(data) === '{"ids":["j0","j1"]}'),
+		JSON.stringify(pi.published),
+	);
 	pi.published = [];
-	const snapshot = manager.status()[0]!;
+	const snapshot = jobs[0];
 	persist({ snapshot });
 	assert(
 		"running snapshots do not announce success",
@@ -1194,11 +1274,20 @@ async function testJobFooter(): Promise<void> {
 		});
 	}
 	assert(
-		"last completion clears the footer and navigation",
-		status === undefined && !(pi.published.at(-1)?.data as any).open,
+		"last completion clears rows, input, animation and receipt activity",
+		!widget &&
+			!input &&
+			getProcessAnimationDiagnostics().subscriptionCount === baseline &&
+			JSON.stringify(pi.published.at(-1)?.data) === '{"ids":[]}',
 		JSON.stringify(pi.published),
 	);
 	await pi.handlers.get("session_shutdown")!({ type: "session_shutdown", reason: "quit" }, ctx);
+	activity.update("subagent", agents, ui as any);
+	assert(
+		"empty shutdown cannot remount the list",
+		!activity.render(80).length && !input && !widget,
+		lines(),
+	);
 }
 
 async function testLifecycleAndPersistence(): Promise<void> {
@@ -1418,5 +1507,5 @@ testTranscriptLivenessAndStyling();
 testExpandedLiveDetailsStayStatic();
 testExpandedDetailsAndErrors();
 testManagementRowVisibility();
-await testJobFooter();
+await testActiveActivity();
 await testLifecycleAndPersistence();

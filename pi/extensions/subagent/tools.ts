@@ -1147,7 +1147,8 @@ export function registerSubagentTools(
 			runtime.resolveHandoffs(params.inputFrom, ctx),
 		);
 		// The next invocation replaces the live projection in an already-open conversation.
-		if (ctx.mode === "tui") await runtime.refreshThreadHistory(snapshot.child);
+		const sessionName =
+			ctx.mode === "tui" ? await runtime.refreshThreadHistory(snapshot.child) : undefined;
 		throwIfAborted(signal);
 		const temporaryPrompt = await writeSystemPrompt(0, snapshot.execution.systemPrompt);
 		let lease: ReturnType<SubagentRuntime["beginPersistentInvocation"]> | undefined;
@@ -1158,6 +1159,7 @@ export function registerSubagentTools(
 			const spawned = supervisor.spawn([
 				{
 					task: params.task,
+					sessionName,
 					prompt,
 					model: snapshot.execution.model,
 					thinking: snapshot.execution.thinking,

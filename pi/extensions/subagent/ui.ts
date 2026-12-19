@@ -1,9 +1,7 @@
 import { stripVTControlCharacters } from "node:util";
-import type { TaskState } from "./supervisor.ts";
 import type { Message } from "@earendil-works/pi-ai";
 import {
 	AssistantMessageComponent,
-	CustomEditor,
 	type KeybindingsManager,
 	type ExtensionContext,
 	ToolExecutionComponent,
@@ -11,7 +9,7 @@ import {
 	getMarkdownTheme,
 	getSelectListTheme,
 	type Theme,
-	type ToolDefinition,
+	type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
 import {
 	Editor,
@@ -22,7 +20,6 @@ import {
 	matchesKey,
 	Text,
 	truncateToWidth,
-	visibleWidth,
 	type Component,
 	type TUI,
 } from "@earendil-works/pi-tui";
@@ -35,19 +32,16 @@ import {
 	renderFullscreenScreen,
 	renderSplitPane,
 	ScrollViewportController,
-	seedSessionTopology,
 	SelectableViewportController,
 	TOOL_CHAT_PADDING,
 } from "../lib/tui/index.ts";
 import {
 	createMinimalToolPresentations,
-	MINIMAL_TOOL_NAMES,
+	quietToolRenderers,
 	type MinimalToolName,
-	type MinimalToolPresentations,
-	type ToolRenderContext,
 } from "../lib/minimal-tool-presentation.ts";
 import { subscribeProcessAnimation } from "../lib/animation-coordinator.ts";
-import { WORKING_FRAME_INTERVAL_MS } from "../announce-step.ts";
+import { completionLabel } from "../announce-step.ts";
 import { wrapFooterSegments, type GitContext } from "../lib/foreman-chrome.ts";
 import type { CodexQuota } from "../lib/codex-usage.ts";
 import type { ChildActivity } from "./child-activity.ts";
@@ -62,61 +56,8 @@ import {
 import { isTransientProviderFailure } from "../lib/provider-retry.ts";
 import type { SubagentDetails, SubagentResultView, UsageStats } from "./contracts.ts";
 
-const THREAD_STATUS_FRAMES = ["◐", "◓", "◑", "◒"] as const;
 const CHAT_PADDING = TOOL_CHAT_PADDING;
-/** Tools whose consecutive calls may soft-group, mirroring the parent minimal mode. */
-const GROUPED_TOOL_NAMES = ["read", "find", "grep", "ls", "edit"];
 const TITLE_SEPARATOR = " · ";
-
-/** Ordered content identity of one message, so in-place live growth reseeds topology. */
-function messageContentIdentity(content: unknown): string {
-	if (typeof content === "string") return `text:${content.length}`;
-	if (!Array.isArray(content)) return "none";
-	const parts = content.map((part) => {
-		if (!part || typeof part !== "object") return "?";
-		const record = part as Record<string, unknown>;
-		if (record.type === "toolCall") {
-			return `tool:${String(record.id ?? "")}:${String(record.name ?? "")}`;
-		}
-		return `part:${String(record.type ?? "")}`;
-	});
-	return `parts:${content.length}:${parts.join(",")}`;
-}
-
-/**
- * Wrap a shared minimal presentation as a render-only ToolDefinition so
- * ToolExecutionComponent renders the exact parent compact rows. Tools outside
- * MINIMAL_TOOL_NAMES return undefined and keep Pi's generic renderer.
- */
-function renderOnlyToolDefinition(
-	toolName: string,
-	presentations: MinimalToolPresentations,
-): ToolDefinition | undefined {
-	if (!MINIMAL_TOOL_NAMES.includes(toolName as MinimalToolName)) return undefined;
-	const presentation = presentations[toolName as MinimalToolName];
-	return {
-		name: toolName,
-		label: toolName,
-		renderShell: "self",
-		parameters: {},
-		execute: () => {
-			throw new Error("read-only subagent transcript");
-		},
-		renderCall: (args: unknown, theme: Theme, context: unknown) =>
-			presentation.renderCall(
-				(args ?? {}) as Record<string, unknown>,
-				theme,
-				context as ToolRenderContext,
-			),
-		renderResult: (result: unknown, options: unknown, theme: Theme, context: unknown) =>
-			presentation.renderResult(
-				result as Parameters<MinimalToolPresentations[MinimalToolName]["renderResult"]>[0],
-				options as Parameters<MinimalToolPresentations[MinimalToolName]["renderResult"]>[1],
-				theme,
-				context as ToolRenderContext,
-			),
-	} as unknown as ToolDefinition;
-}
 
 export class CompactSubagentLine implements Component {
 	constructor(private readonly text: string) {}
@@ -198,109 +139,14 @@ export function formatCompactUsage(usage: UsageStats): string {
 	return [parts.turns, parts.tokens, parts.cost].join(TITLE_SEPARATOR);
 }
 
-const MAX_ACTIVE_ROWS = 5;
+export function formatActiveTokens(usage: UsageStats): string {
+	const input = formatCompactTokenCount(finiteUsageValue(usage.input), "whole");
+	const output = formatCompactTokenCount(finiteUsageValue(usage.output), "whole");
+	return `ꜛ${input} ꜜ${output}`;
+}
 
 function taskLabel(task: string): string {
 	return stripVTControlCharacters(task).replace(/\s+/g, " ").trim();
-}
-
-/** Keep the parent editor installed so list navigation never replaces its draft or history. */
-export class ActiveSubagents implements Component {
-	private selected?: string;
-	private readonly unsubscribe: () => void;
-	private readonly stopAnimation: () => void;
-
-	constructor(
-		private tui: TUI,
-		private theme: Theme,
-		ui: ExtensionContext["ui"],
-		private tasks: TaskState[],
-		private open: (id: string) => void,
-	) {
-		this.unsubscribe = ui.onTerminalInput((data) => this.input(data));
-		this.stopAnimation = subscribeProcessAnimation(
-			() => this.tui.requestRender(),
-			WORKING_FRAME_INTERVAL_MS,
-		);
-	}
-
-	update(tasks: TaskState[]): void {
-		this.tasks = tasks;
-		if (!tasks.some((task) => task.taskId === this.selected)) this.selected = undefined;
-		this.tui.requestRender();
-	}
-
-	private input(data: string): { consume: true } | undefined {
-		if (isKeyRelease(data) || (!this.selected && !matchesKey(data, "down"))) return;
-		const editor = (
-			this.tui as TUI & { getFocusedComponent?(): Component | null }
-		).getFocusedComponent?.();
-		if (!(editor instanceof CustomEditor) || editor.isShowingAutocomplete() || editor.getText()) {
-			this.selected = undefined;
-			return;
-		}
-		const index = this.tasks.findIndex((task) => task.taskId === this.selected);
-		if (matchesKey(data, "down"))
-			this.selected = this.tasks[Math.min(index + 1, this.tasks.length - 1)]?.taskId;
-		else if (index < 0) return;
-		else if (matchesKey(data, "up")) this.selected = this.tasks[index - 1]?.taskId;
-		else {
-			this.selected = undefined;
-			this.tui.requestRender();
-			if (matchesKey(data, "enter")) this.open(this.tasks[index].taskId);
-			else if (!matchesKey(data, "escape")) return;
-		}
-		this.tui.requestRender();
-		return { consume: true };
-	}
-
-	render(width: number): string[] {
-		const start = Math.max(
-			0,
-			this.tasks.findIndex((task) => task.taskId === this.selected) - MAX_ACTIVE_ROWS + 1,
-		);
-		const now = Date.now();
-		const frame = THREAD_STATUS_FRAMES[Math.floor(now / 360) % THREAD_STATUS_FRAMES.length];
-		const hidden = this.tasks.length - start - MAX_ACTIVE_ROWS;
-		return this.tasks.slice(start, start + MAX_ACTIVE_ROWS).map((task, i) => {
-			const selected = task.taskId === this.selected;
-			const running = task.status === "running";
-			const icon = running ? frame : task.status === "queued" ? "○" : "◌";
-			const prefix =
-				this.theme.fg(selected || running ? "accent" : "dim", selected ? "›" : icon) + " ";
-			const elapsed = Math.max(0, Math.floor((now - task.startedAt) / 1000));
-			const duration =
-				elapsed < 60
-					? `${elapsed}s`
-					: `${Math.floor(elapsed / 60)}m ${String(elapsed % 60).padStart(2, "0")}s`;
-			const overflow = i === MAX_ACTIVE_ROWS - 1 && hidden > 0 ? `+${hidden}` : "";
-			const status = running ? "" : task.status;
-			const usage = task.child?.usage ?? task.usage;
-			const input = formatCompactTokenCount(finiteUsageValue(usage.input), "whole");
-			const output = formatCompactTokenCount(finiteUsageValue(usage.output), "whole");
-			const tokens = task.status === "queued" ? "" : `ꜛ${input} ꜜ${output}`;
-			// Preserve the title and elapsed time before adding the pair of token counts.
-			const metadata = [tokens, ""]
-				.map((counts) => [overflow, status, counts, duration].filter(Boolean).join("  ·  "))
-				.find((text, index) => visibleWidth(text) + (index === 0 ? 24 : 18) <= width);
-			const suffix = metadata ? `  ${metadata}  ` : "";
-			const available = Math.max(0, width - visibleWidth(prefix) - visibleWidth(suffix));
-			const label = taskLabel(task.task.trim().split(/\r?\n/, 1)[0]);
-			const title = fillLine(label, available);
-			const row =
-				prefix +
-				(selected ? this.theme.bold(this.theme.fg("text", title)) : this.theme.fg("muted", title)) +
-				this.theme.fg(selected ? "accent" : "dim", suffix);
-			const line = truncateToWidth(row, width, "");
-			return selected ? this.theme.bg("selectedBg", line) : line;
-		});
-	}
-
-	invalidate(): void {}
-	dispose(): void {
-		this.unsubscribe();
-		this.stopAnimation();
-	}
 }
 
 interface DashboardItem {
@@ -367,7 +213,7 @@ export class SubagentDashboard implements Component {
 			const icon = !item.result.done ? "◌" : item.result.error ? "✗" : "✓";
 			const prefix = index === this.selection.selected ? "› " : "  ";
 			const statusColor = !item.result.done ? "warning" : item.result.error ? "error" : "success";
-			const title = `${prefix}${this.theme.fg(statusColor, icon)} #${index + 1} ${taskLabel(item.result.task)}`;
+			const title = `${prefix}${this.theme.fg(statusColor, icon)} #${index + 1} ${taskLabel(item.result.sessionName || "Subagent")}`;
 			lines.push(truncateToWidth(title, width, "…"));
 			lines.push(
 				truncateToWidth(
@@ -674,7 +520,6 @@ export class SubagentThreadView implements Component {
 	private controls = false;
 	private selectedThread?: string;
 	private readonly presentation = createMinimalToolPresentations();
-	private seededSequenceKey = "";
 	private expanded: boolean;
 	private details = false;
 	private killArmed?: "task" | "all";
@@ -722,7 +567,7 @@ export class SubagentThreadView implements Component {
 			if (!this.visibleRunning) return;
 			this.spinnerFrame++;
 			this.tui.requestRender();
-		}, WORKING_FRAME_INTERVAL_MS);
+		});
 	}
 
 	private groups(): SubagentThreadGroup[] {
@@ -801,26 +646,8 @@ export class SubagentThreadView implements Component {
 		}
 	}
 
-	private sequenceIdentity(item: SubagentThreadItem, messages: readonly Message[]): string {
-		const last = messages.at(-1);
-		let lastIdentity = "none";
-		if (last && typeof last === "object") {
-			const record = last as unknown as Record<string, unknown>;
-			lastIdentity = JSON.stringify({
-				role: record.role,
-				ts: record.timestamp,
-				id: record.toolCallId ?? record.id,
-				// A live partial assistant message grows in place: without its
-				// ordered content identity a newly streamed tool call would not
-				// reseed grouping before message_end.
-				content: messageContentIdentity(record.content),
-			});
-		}
-		return `${item.runId}:${item.result.taskId}:${messages.length}:${lastIdentity}`;
-	}
-
 	private contentLines(item: SubagentThreadItem, messages: Message[], width: number): string[] {
-		const sequenceKey = this.sequenceIdentity(item, messages);
+		const sequenceKey = item.result.taskId;
 		const fallback = messages.length ? undefined : item.result.output;
 		// Kitty placements are deletable by Pi when an overlay scrolls or closes. iTerm2
 		// images cannot be reliably cleared from a pinned overlay; keep its text fallback.
@@ -840,42 +667,65 @@ export class SubagentThreadView implements Component {
 		this.cachedTranscript = undefined;
 		const pad = this.interaction.outputPad ?? CHAT_PADDING;
 		const markdownTheme = getMarkdownTheme();
-		if (this.seededSequenceKey !== sequenceKey) {
-			this.seededSequenceKey = sequenceKey;
-			this.presentation.tracker.reset();
-			this.presentation.reset();
-			seedSessionTopology(messages, this.presentation.tracker, GROUPED_TOOL_NAMES, {
-				nonBreakingToolNames: ["announce_step"],
-			});
-		}
+		this.presentation.reset();
 		const components: Component[] = [];
 		const pendingTools = new Map<string, ToolExecutionComponent>();
 		if (messages[0]?.role !== "user")
 			components.push(new UserMessageComponent(item.result.task, markdownTheme, pad));
 
+		let startedAt = item.startedAt;
+		let hadTools = false;
 		for (const message of messages) {
 			if (message.role === "user") {
+				startedAt = message.timestamp;
+				hadTools = false;
 				components.push(new UserMessageComponent(messageText(message), markdownTheme, pad));
 				continue;
 			}
 			if (message.role === "assistant") {
+				if (
+					hadTools &&
+					!this.expanded &&
+					(message.stopReason === "stop" || message.stopReason === "length") &&
+					message.timestamp >= startedAt
+				) {
+					components.push(
+						new Text(
+							this.theme.fg(
+								"muted",
+								completionLabel(
+									message.timestamp - startedAt,
+									new Date(message.timestamp).toISOString(),
+								),
+							),
+							pad,
+							0,
+						),
+					);
+					hadTools = false;
+				}
 				components.push(
 					new AssistantMessageComponent(
 						message,
 						this.interaction.hideThinking ?? false,
 						markdownTheme,
-						"Thinking...",
+						"",
 						pad,
 					),
 				);
 				for (const part of message.content) {
 					if (part.type !== "toolCall" || part.name === "announce_step") continue;
+					hadTools = true;
 					const tool = new ToolExecutionComponent(
 						part.name,
 						part.id,
 						part.arguments,
 						{ showImages, imageWidthCells: this.interaction.imageWidthCells, outputPad: pad },
-						renderOnlyToolDefinition(part.name, this.presentation.presentations),
+						quietToolRenderers(
+							part.name,
+							this.presentation.presentations[part.name as MinimalToolName] as
+								ToolRenderers | undefined,
+						),
 						this.tui,
 						item.result.cwd,
 					);
@@ -900,7 +750,7 @@ export class SubagentThreadView implements Component {
 
 		if (fallback) components.push(new Markdown(fallback, pad, 0, markdownTheme));
 		const lines = components.flatMap((component) => component.render(width));
-		if (!pendingTools.size) {
+		if (!this.expanded || !pendingTools.size) {
 			// Quiet animation and scrolling reuse the transcript, including Pi's Kitty IDs.
 			// Pending tools render each frame for shimmer. Live RPC updates replace the message.
 			// Notifications and errors stay independent of transcript changes.
@@ -978,7 +828,7 @@ export class SubagentThreadView implements Component {
 		const activity = this.interaction.activity?.(item);
 		this.visibleRunning = !result.done;
 		const position = `Subagent ${siblings.indexOf(item) + 1}/${siblings.length}`;
-		const title = `${position} · ${oneLine(result.task.split(/\r?\n/, 1)[0] ?? "") || "Untitled task"}`;
+		const title = result.sessionName ? `${position} · ${taskLabel(result.sessionName)}` : position;
 		const knownPercent = result.contextUsage?.percent;
 		const disabled = this.disabledReason(item);
 		const feedback =
@@ -1059,14 +909,15 @@ export class SubagentThreadView implements Component {
 		const footer = take(status.slice(0, 1));
 		help.push(...take(hints.slice(1)));
 		footer.push(...take(status.slice(1)));
-		const actions = take(work.slice(1));
+		const actions = this.expanded ? [] : work.slice(1);
 		const above = take(childWidgetLines(result, "aboveEditor", innerWidth));
 		const below = take(childWidgetLines(result, "belowEditor", innerWidth));
 		const spacing = take([""]);
-		const before = inset([...spacing, ...working, ...actions, ...above, ...emergency, ...help]);
+		const before = inset([...spacing, ...working, ...above, ...emergency, ...help]);
 		const after = inset([...below, ...footer]);
 		const content = this.contentLines(item, messages, Math.max(1, width)).concat(
 			this.notificationLines(item, Math.max(1, width)),
+			actions,
 		);
 		const transcriptHeight = Math.max(0, room - before.length - after.length);
 		state.scroll.update(content.length, transcriptHeight);
@@ -1160,8 +1011,8 @@ export class SubagentThreadView implements Component {
 			)
 				scroll.end(true);
 			else if (key("app.tools.expand", "ctrl+o")) {
-				this.details = !this.details;
-				this.expanded = this.details;
+				this.expanded = !this.expanded;
+				this.details = this.expanded;
 			} else if (
 				(this.controls || !state.editor.getText()) &&
 				(matchesKey(data, "left") || matchesKey(data, "right"))

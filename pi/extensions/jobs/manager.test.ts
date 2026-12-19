@@ -1135,6 +1135,14 @@ async function testStatusListIsCapped(): Promise<void> {
 		for (let i = 0; i < total; i++) {
 			ids.push(manager.start(spec({ label: `j${i}` })).jobId);
 		}
+		const active = manager.activeJobs();
+		assert(
+			"active projection is uncapped and does not include commands or output",
+			active.length === total &&
+				active[0]?.jobId === ids[0] &&
+				!Object.keys(active[0]!).some((key) => /command|output/i.test(key)),
+			JSON.stringify(active[0]),
+		);
 		for (const fake of fleet.all) fake.exit(0);
 		const listed = manager.status();
 		const oldest = manager.status(ids[0]!)[0]!;
@@ -1207,7 +1215,11 @@ async function testSummaryWake(): Promise<void> {
 			"summarizing releases process slot but holds wake",
 			fleet.all.length === 2 &&
 				wakes.length === 0 &&
-				manager.status(first.jobId)[0]?.summarizing === true,
+				manager.status(first.jobId)[0]?.summarizing === true &&
+				manager
+					.activeJobs()
+					.map(({ jobId }) => jobId)
+					.join() === second.jobId,
 			String(wakes.length),
 		);
 		manager.setWakeSuppressed(true);

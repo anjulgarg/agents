@@ -96,7 +96,13 @@ The recovery classifier retries transient HTTP 429 and 5xx responses, upstream c
 
 ## Interactive conversations
 
-The list below the Foreman status line shows up to five active or queued agents at a time. Each row shows the first line of the task and a right-aligned timer. Beside the timer, `ꜛ18k ꜜ2k` shows rounded input and output token counts for the current invocation, excluding cache reads and writes. Counts update after each assistant turn and hide together on narrow screens. Without the Foreman UI extension, the list appears directly below the editor. With an empty editor, press **Down** to select the first row, **Up/Down** to move, and **Enter** to open the selected conversation. **Esc** returns to the parent. A finished agent disappears from the list immediately without closing an open conversation. When all work finishes, the list disappears.
+The list below the Foreman status line shows up to four activity rows at a time, interleaving active
+and queued subagents with background jobs by start time, oldest first. Agent rows show the session
+name, elapsed time, and, when space permits, the model and input/output tokens for this invocation
+(`ꜛ18k ꜜ2k`, excluding cache reads and writes). Without the Foreman UI extension, the list appears
+below the editor. From an empty editor, press **Down** to select, **Up/Down** to scroll, and **Enter**
+to open the selected conversation or job output. **Up** past the first row or **Esc** deselects.
+Finished work disappears from the list without closing any open detail view.
 
 Use **`/subagent`** to browse all active and completed conversations in this session. Select a row and press Enter to open it, or Tab to inspect its details. Opening a conversation does not start a worker.
 
@@ -104,9 +110,11 @@ Type in the child editor and press Enter to steer a running child or resume an i
 
 ### Conversation and status
 
-The fullscreen view is a Pi conversation, not a dashboard. The assignment starts the transcript, and the editor's top rule shows `Subagent 2/3 · short task name`. The lower rule fills with the child's actual context usage. The colored footer below the editor wraps the child's branch and working directory, model and thinking effort, context (for example, `168k/258k (65%)`), latest cache hit rate, cost, speed and extension statuses when available. Context comes from the child's `get_session_stats` RPC snapshot, never cumulative billed traffic. After compaction, unknown occupancy shows the known limit without filling the gauge. A child shows the parent's cached Codex quota only if its provider response confirms the same account. The child view makes no quota or credential lookup. **Ctrl+O** shows ephemeral or persistent mode, cumulative turns and token totals, and expands tool output.
+The fullscreen view is a Pi conversation, not a dashboard. The assignment starts the transcript, and the editor's top rule shows `Subagent 2/3 · review-checkout`. The lower rule fills with the child's actual context usage. The colored footer below the editor wraps the child's branch and working directory, model and thinking effort, context (for example, `168k/258k (65%)`), latest cache hit rate, cost, speed and extension statuses when available. Context comes from the child's `get_session_stats` RPC snapshot, never cumulative billed traffic. After compaction, unknown occupancy shows the known limit without filling the gauge. A child shows the parent's cached Codex quota only if its provider response confirms the same account. The child view makes no quota or credential lookup. **Ctrl+O** shows ephemeral or persistent mode, cumulative turns and token totals, and expands tool output.
 
-The current step, elapsed timer and compact live tool actions stay above the editor. Extension widgets stay above or below it as requested, extension statuses go in the footer, and notifications and errors remain visible. The transcript uses the parent's compact tool presentation: consecutive compatible calls group, `announce_step` stays out of the transcript, failures retain their own rows, and unsupported tools use Pi's generic rendering. The view honors the parent's thinking and initial tool expansion preferences. The inline-image setting applies to fully visible Kitty placements. Other terminals use Pi's text fallback because the overlay cannot safely clear their inline images.
+New child sessions use the session-title extension to name their goal in the background. It sends up to 1,000 characters of the assignment, excluding the appended dependency handoff, to the preferred utility model (otherwise the child model). An existing name is reused. Until a title arrives, the active list uses a neutral label, never the instructions.
+
+The thread shares the parent’s temporary activity tree, orange working animation, token counts, and quiet tool rendering. The tree sits at the end of the conversation while the working line stays above the editor. Tool details remain available with **Ctrl+O**; `announce_step` stays hidden. Extension widgets, notifications and error messages remain visible. The view honors the parent's thinking and initial tool expansion preferences. The inline-image setting applies to fully visible Kitty placements. Other terminals use Pi's text fallback because the overlay cannot safely clear their inline images.
 
 ### Controls
 

@@ -145,8 +145,7 @@ function describe({ toolName, args }: ToolExecutionStartEvent): Action | undefin
 	}
 }
 
-// The subagent dashboard retains its compact operation column. In the main
-// conversation the heading carries the verb and children show the actual work.
+// The heading carries the verb and children show the actual work.
 function inlineChild(action: Action, single: boolean): string {
 	let detail = action.path || action.label || action.kind;
 	if (action.kind === "web") {
@@ -181,30 +180,6 @@ function childLines(text: string, width: number, prefix: string, continuation: s
 	return lines;
 }
 
-function renderAction(action: Action, theme: Theme, width: number): string {
-	const running = action.failed === undefined;
-	const state = running
-		? theme.fg("accent", "◉")
-		: action.failed
-			? theme.fg("error", "✗")
-			: theme.fg("success", "✓");
-	const kind = truncateToWidth(action.kind, 8);
-	const prefix = `${state} ${theme.fg("dim", kind)}${" ".repeat(9 - visibleWidth(kind))}`;
-	const label = running ? action.label : theme.fg("muted", action.label);
-	let suffix = "";
-	if (action.failed === false) {
-		if (action.stats)
-			suffix =
-				theme.fg("success", `+${action.stats.additions}`) +
-				" " +
-				theme.fg("error", `−${action.stats.removals}`);
-		else if (action.lines !== undefined)
-			suffix = theme.fg("muted", `${action.lines} line${action.lines === 1 ? "" : "s"}`);
-	}
-	const gap = Math.min(width, 56) - visibleWidth(prefix + label + suffix);
-	return prefix + label + (suffix && gap >= 2 ? " ".repeat(gap) + suffix : "");
-}
-
 type OrderedAction = Action & { order: number; painted?: boolean; onPaint?: () => void };
 
 /** Foreground operations are matched by call ID, not completion order. */
@@ -224,15 +199,10 @@ export class LiveActions {
 	private startedAt?: number;
 	private finishedAt?: number;
 
-	// Only the inline view has a clock. It excludes time spent in Pi prompts.
-	constructor(private readonly clock?: () => number) {}
-
-	private get inline(): boolean {
-		return this.clock !== undefined;
-	}
+	constructor(private readonly clock: () => number = Date.now) {}
 
 	get elapsed(): number {
-		if (this.startedAt === undefined || !this.clock) return 0;
+		if (this.startedAt === undefined) return 0;
 		return Math.max(0, (this.finishedAt ?? this.clock()) - this.startedAt);
 	}
 
@@ -383,12 +353,12 @@ export class LiveActions {
 			this.counts = { read: 0, search: 0 };
 		}
 		const previous = this.pending.get(event.toolCallId);
-		if (this.clock && !previous) {
+		if (!previous) {
 			this.startedAt ??= this.clock();
 			this.finishedAt = undefined;
 			this.operations.set(action.kind, (this.operations.get(action.kind) ?? 0) + 1);
 		}
-		if (this.inline && action.kind === "bash") {
+		if (action.kind === "bash") {
 			// Deltas and execution share the same slot. Only a new ID counts.
 			if (!previous) {
 				this.batch ??= { total: 0, running: 0, failed: 0 };
@@ -419,7 +389,7 @@ export class LiveActions {
 		const action = this.pending.get(event.toolCallId);
 		this.pending.delete(event.toolCallId);
 		if (!action) return false;
-		if (this.pending.size === 0) this.finishedAt = this.clock?.();
+		if (this.pending.size === 0) this.finishedAt = this.clock();
 		action.failed = event.isError;
 		if (event.isError) {
 			this.failed++;
@@ -485,7 +455,7 @@ export class LiveActions {
 		return (
 			!!this.displayed &&
 			this.displayed.order !== action.order &&
-			this.clock!() < this.displayed.until
+			this.clock() < this.displayed.until
 		);
 	}
 
@@ -503,13 +473,7 @@ export class LiveActions {
 			!this.batch.failed
 		)
 			return { title, rows: [] };
-		if (
-			!this.jobCount &&
-			this.clock &&
-			this.batch &&
-			this.operations.size === 1 &&
-			this.operations.has("bash")
-		) {
+		if (!this.jobCount && this.batch && this.operations.size === 1 && this.operations.has("bash")) {
 			const current =
 				Array.from(this.pending.values()).at(-1) ??
 				this.finished.findLast((row) => row.batch === this.batch);
@@ -544,17 +508,15 @@ export class LiveActions {
 			...finished.slice(Math.max(0, finished.length - room)),
 			...running.slice(overflow),
 		];
-		if (this.inline) actions.sort((a, b) => a.order - b.order);
+		actions.sort((a, b) => a.order - b.order);
 		const rows = actions.map((action) => {
 			if (heldCommand && action.batch && action.batch === this.batch) return `$ ${heldCommand}`;
-			const line = this.inline
-				? inlineChild(
-						action,
-						action === this.focusedSearch ||
-							(this.operations.size === 1 && this.operations.get("web") === 1),
-					)
-				: renderAction(action, theme, width - 6);
-			if (this.inline && action.failed === undefined) {
+			const line = inlineChild(
+				action,
+				action === this.focusedSearch ||
+					(this.operations.size === 1 && this.operations.get("web") === 1),
+			);
+			if (action.failed === undefined) {
 				action.painted = true;
 				action.onPaint?.();
 				action.onPaint = undefined;
@@ -563,12 +525,11 @@ export class LiveActions {
 		});
 		if (overflow) {
 			const more = `+ ${overflow} more running`;
-			rows.unshift(this.inline ? more : theme.fg("muted", more));
+			rows.unshift(more);
 		}
 		return rows.flatMap((line, index) => {
 			const last = index === rows.length - 1;
 			const branch = last ? "└─ " : "├─ ";
-			if (!this.inline) return [theme.fg("dim", `   ${branch}`) + line];
 			const prefix = rows.length === 1 ? "  ⎿  " : `  ${branch}`;
 			return childLines(line, width, prefix, last ? "     " : "  │  ").map((part) =>
 				theme.fg("muted", part),

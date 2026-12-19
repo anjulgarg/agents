@@ -134,6 +134,7 @@ export interface WorktreeInfo {
 export interface SubagentResultView {
 	index: number;
 	taskId: string;
+	sessionName?: string;
 	task: string;
 	/** Absent in legacy records; omitted mode is the ephemeral default. */
 	mode?: SubagentMode;

@@ -3,7 +3,6 @@ import { Text } from "@earendil-works/pi-tui";
 
 import {
 	JOB_ACTIVITY_EVENT,
-	JOB_STATUS_KEY,
 	type JobActivity,
 	JOB_FINISHED_EVENT,
 	JOB_MANAGEMENT_TOOLS,
@@ -13,10 +12,11 @@ import {
 	type JobWakeDelivery,
 	type PersistedJobRecord,
 } from "./contracts.ts";
-import { JobManager } from "./manager.ts";
+import { JobManager, jobActivityEntry } from "./manager.ts";
 import { createJobProcess } from "./process.ts";
 import { registerJobTools, type JobToolOptions } from "./tools.ts";
 import { openJobs, registerJobCommand } from "./command.ts";
+import { getActivityList } from "../lib/active-activity.ts";
 
 export {
 	JOB_MANAGEMENT_TOOLS,
@@ -94,11 +94,11 @@ export function registerJobsExtension(
 			pi.appendEntry(JOB_STATE_ENTRY_TYPE, record);
 			// Restore and shutdown also persist terminal records. Publish only live
 			// transitions, and never broadcast a command or captured output.
-			const { jobId, label, status, durationMs } = record.snapshot;
+			const { jobId, status, durationMs } = record.snapshot;
 			if (context && !record.snapshot.summarizing && isTerminalJobStatus(status))
 				pi.events.emit(JOB_FINISHED_EVENT, {
 					jobId,
-					label,
+					label: jobActivityEntry(record.snapshot).label,
 					status,
 					durationMs,
 					summarySavings: record.snapshot.summary?.savings,
@@ -106,34 +106,40 @@ export function registerJobsExtension(
 		},
 	};
 	const manager = options.createManager?.(managerOptions) ?? new JobManager(managerOptions);
+	const activity = getActivityList(pi);
 	let activeIds: string[] = [];
 	const syncJobs = (): void => {
 		const ctx = context;
 		if (!ctx) return;
-		const ids = manager
-			.status()
-			.filter((job) => !isTerminalJobStatus(job.status))
-			.map((job) => job.jobId);
+		const jobs =
+			manager.activeJobs?.() ??
+			manager
+				.status()
+				.filter((job) => !isTerminalJobStatus(job.status))
+				.map(jobActivityEntry);
+		activity.update(
+			"job",
+			jobs.map(({ jobId, label, status, startedAt }) => ({
+				id: jobId,
+				label,
+				status,
+				startedAt,
+				open: () => {
+					void openJobs(ctx, manager, jobId).catch(() =>
+						ctx.ui.notify("Could not open job details", "error"),
+					);
+				},
+			})),
+			ctx.ui,
+		);
+		const ids = jobs.map((job) => job.jobId);
 		if (ids.length === activeIds.length && ids.every((id, i) => id === activeIds[i])) return;
 		activeIds = ids;
-		ctx.ui.setStatus(
-			JOB_STATUS_KEY,
-			ids.length ? `${ids.length} job${ids.length === 1 ? "" : "s"} · /jobs` : undefined,
-		);
-		pi.events.emit(JOB_ACTIVITY_EVENT, {
-			ids,
-			open: ids.length
-				? () => {
-						void openJobs(ctx, manager).catch(() => ctx.ui.notify("Could not open /jobs", "error"));
-					}
-				: undefined,
-		} satisfies JobActivity);
+		pi.events.emit(JOB_ACTIVITY_EVENT, { ids } satisfies JobActivity);
 	};
 	const clearJobs = () => {
-		if (activeIds.length) {
-			context?.ui.setStatus(JOB_STATUS_KEY, undefined);
-			pi.events.emit(JOB_ACTIVITY_EVENT, { ids: [] } satisfies JobActivity);
-		}
+		activity.update("job", []);
+		if (activeIds.length) pi.events.emit(JOB_ACTIVITY_EVENT, { ids: [] } satisfies JobActivity);
 		context = undefined;
 		activeIds = [];
 	};

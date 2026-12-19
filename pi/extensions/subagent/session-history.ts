@@ -15,6 +15,7 @@ interface UsageLike {
 }
 
 export interface PersistentThreadHistory {
+	sessionName?: string;
 	messages: Message[];
 	/** Usage carried by compaction or branch-summary entries rather than messages. */
 	nonMessageUsage: UsageStats;
@@ -63,7 +64,7 @@ export async function loadPersistentThreadHistory(
 	const exact = sessions.find((session) => session.id === child.sessionId);
 	if (!exact) return undefined;
 	const manager = SessionManager.open(exact.path, child.sessionDir);
-	return historyFromEntries(manager.getBranch());
+	return { ...historyFromEntries(manager.getBranch()), sessionName: manager.getSessionName() };
 }
 
 function messageIdentity(message: Message, fallback: string): string {

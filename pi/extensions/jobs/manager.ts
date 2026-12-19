@@ -15,6 +15,7 @@ import { subscribeProcessAnimation } from "../lib/animation-coordinator.ts";
 import { SHIMMER_TIMING } from "../lib/pi-tui-soft-group/timing.ts";
 import {
 	isTerminalJobStatus,
+	type JobActivityEntry,
 	type JobManagerApi,
 	type JobManagerOptions,
 	type JobProcessFactory,
@@ -129,6 +130,17 @@ export function sanitizeJobText(text: string): string {
 function clip(text: string, maxChars: number): string {
 	const flat = sanitizeJobText(text).replace(/\s+/g, " ").trim();
 	return flat.length > maxChars ? `${flat.slice(0, maxChars - 3)}...` : flat;
+}
+
+function safeJobLabel(job: Pick<JobSnapshot, "label" | "command">): string {
+	return !job.label || job.label === clip(job.command, LABEL_MAX)
+		? "Background command"
+		: job.label;
+}
+
+export function jobActivityEntry(job: JobActivityEntry & { command: string }): JobActivityEntry {
+	const { jobId, status, startedAt } = job;
+	return { jobId, status, startedAt, label: safeJobLabel(job) };
 }
 
 /** Keep the last `maxBytes` UTF-8 bytes without splitting a character. */
@@ -270,8 +282,7 @@ function resultSummary(snapshot: JobSnapshot): string {
 }
 
 function wakeLine(snapshot: JobSnapshot): string {
-	const label =
-		snapshot.label === clip(snapshot.command, LABEL_MAX) ? "Background command" : snapshot.label;
+	const label = safeJobLabel(snapshot);
 	const state = clip(
 		`Job ${snapshot.jobId} [${label}] ${wakeState(snapshot)} after ${formatDuration(snapshot.durationMs)}`,
 		WAKE_LINE_MAX,
@@ -363,6 +374,12 @@ export class JobManager implements JobManagerApi {
 			return recent.map((job) => this.snapshot(job));
 		}
 		return [this.snapshot(this.requireJob(jobId))];
+	}
+
+	activeJobs(): JobActivityEntry[] {
+		return [...this.jobs.values()]
+			.filter((job) => !isTerminalJobStatus(job.status))
+			.map(jobActivityEntry);
 	}
 
 	result(jobId: string): JobResult {
@@ -792,6 +809,7 @@ export class JobManager implements JobManagerApi {
 		) {
 			job.summarizing = true;
 			this.persistJob(job);
+			this.notifyListeners();
 			const input = {
 				output: job.output.full(),
 				exitCode: job.exitCode,

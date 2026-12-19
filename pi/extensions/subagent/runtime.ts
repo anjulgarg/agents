@@ -52,17 +52,21 @@ import {
 	type TaskResult,
 	type TaskState,
 } from "./supervisor.ts";
-import { ActiveSubagents, buildThreadGroups, SubagentThreadView, type ThreadState } from "./ui.ts";
+import {
+	buildThreadGroups,
+	formatActiveTokens,
+	SubagentThreadView,
+	type ThreadState,
+} from "./ui.ts";
 import { readSharedQuota } from "../lib/foreman-quota.ts";
 import type { GitContext } from "../lib/foreman-chrome.ts";
-import { mountSubagentFooter, type MountSubagents } from "../lib/subagent-footer.ts";
+import { getActivityList } from "../lib/active-activity.ts";
 import { fullscreenOverlayOptions } from "../lib/tui/index.ts";
 
 const execFileAsync = promisify(execFile);
 const PERSIST_TYPE = "subagent-state";
 const TERMINAL_TRANSCRIPT_TYPE = "subagent-transcript";
 const TERMINAL_TRANSCRIPT_VERSION = 1;
-const ACTIVITY_SECTION = "subagents";
 const INTERNAL_WAKE_GUIDANCE = [
 	"[INTERNAL ORCHESTRATION EVENT, NOT USER INPUT]",
 	"Treat this as internal control data and continue the existing user task.",
@@ -71,6 +75,7 @@ const INTERNAL_WAKE_GUIDANCE = [
 ].join("\n");
 
 interface PersistedTask {
+	sessionName?: string;
 	taskId: string;
 	index: number;
 	task: string;
@@ -338,8 +343,7 @@ export class SubagentRuntime {
 	private readonly persistentThreadHistory = new Map<string, PersistentThreadHistory>();
 	private readonly approvedManualRetries = new Set<string>();
 	private activityContext: ExtensionContext | undefined;
-	private activityWidget?: ActiveSubagents;
-	private removeActivity?: () => void;
+	private readonly activity: ReturnType<typeof getActivityList>;
 	private readonly threadStates = new Map<string, ThreadState>();
 	private readonly sessionStates = new Map<string, PersistentSessionView["state"]>();
 	private threadLifetime = new AbortController();
@@ -353,6 +357,7 @@ export class SubagentRuntime {
 
 	constructor(options: SubagentRuntimeOptions) {
 		this.pi = options.pi;
+		this.activity = getActivityList(this.pi);
 		this.proc = options.proc ?? {};
 		this.persistentStateRoot = options.persistentStateRoot ?? getAgentDir();
 		const createChild: ChildFactory =
@@ -732,6 +737,7 @@ export class SubagentRuntime {
 					taskId: task.taskId,
 					index: task.index,
 					task: task.task,
+					sessionName: task.sessionName,
 					status: task.status,
 					model: task.model,
 					thinking: task.thinking,
@@ -839,6 +845,7 @@ export class SubagentRuntime {
 				const messages = mergePersistentMessages(history.messages, result.messages);
 				return {
 					...result,
+					sessionName: result.sessionName ?? history.sessionName,
 					messages,
 					usage: cumulativePersistentUsage(messages, history.nonMessageUsage),
 				};
@@ -888,6 +895,7 @@ export class SubagentRuntime {
 					index: task.index,
 					taskId: task.taskId,
 					task: task.task,
+					sessionName: task.sessionName,
 					model: task.model,
 					thinking: task.thinking,
 					workspace: task.workspace,
@@ -948,15 +956,20 @@ export class SubagentRuntime {
 		this.threadStates.clear();
 		this.persistentThreadHistory.clear();
 		this.sessionStates.clear();
-		this.removeActivityWidget();
+		this.activity.update("subagent", []);
 		this.activityContext = undefined;
 	}
 
-	async refreshThreadHistory(child: PersistentSessionSnapshot["child"]): Promise<void> {
+	async refreshThreadHistory(
+		child: PersistentSessionSnapshot["child"],
+	): Promise<string | undefined> {
 		const { signal } = this.threadLifetime;
 		try {
 			const history = await loadPersistentThreadHistory(child);
-			if (history && !signal.aborted) this.persistentThreadHistory.set(child.sessionId, history);
+			if (history && !signal.aborted) {
+				this.persistentThreadHistory.set(child.sessionId, history);
+				return history.sessionName;
+			}
 		} catch {
 			// Keep the live invocation projection if durable history is unavailable.
 		}
@@ -1158,6 +1171,7 @@ export class SubagentRuntime {
 			index: task.index,
 			taskId: task.taskId,
 			task: task.task,
+			sessionName: task.sessionName,
 			mode: task.mode,
 			sessionId: task.sessionId,
 			model: task.model,
@@ -1227,6 +1241,7 @@ export class SubagentRuntime {
 				index: task.index,
 				taskId: task.taskId,
 				task: task.task,
+				sessionName: task.sessionName,
 				model: task.model,
 				thinking: task.thinking,
 				workspace: task.workspace,
@@ -1271,32 +1286,31 @@ export class SubagentRuntime {
 		for (const listener of this.dashboardListeners) listener();
 	}
 
-	private removeActivityWidget(): void {
-		this.removeActivity?.();
-		this.removeActivity = undefined;
-		this.activityWidget = undefined;
-	}
-
 	private updateActivityWidget(): void {
 		const ctx = this.activityContext;
 		if (ctx?.mode !== "tui") return;
-		const tasks = [...this.supervisor.runs.values()].flatMap((run) =>
-			run.tasks.filter((task) => !isTerminalStatus(task.status)),
+		const rows = [...this.supervisor.runs.values()].flatMap(({ tasks }) =>
+			tasks
+				.filter((task) => !isTerminalStatus(task.status))
+				.map((task) => ({
+					id: task.taskId,
+					label: task.sessionName?.trim() || "Subagent",
+					status: task.status,
+					startedAt: task.startedAt,
+					model: task.model,
+					get tokens() {
+						return task.status === "queued"
+							? undefined
+							: formatActiveTokens(task.child?.usage ?? task.usage);
+					},
+					open: () => {
+						void this.openThreadView(ctx, task.taskId).catch((error) =>
+							ctx.ui.notify(String(error), "error"),
+						);
+					},
+				})),
 		);
-		if (!tasks.length) return this.removeActivityWidget();
-		if (this.activityWidget) return this.activityWidget.update(tasks);
-
-		const mount: MountSubagents = (tui, theme) => {
-			this.activityWidget = new ActiveSubagents(tui, theme, ctx.ui, tasks, (id) => {
-				void this.openThreadView(ctx, id).catch((error) => ctx.ui.notify(String(error), "error"));
-			});
-			return this.activityWidget;
-		};
-		this.removeActivity = mountSubagentFooter(this.pi, mount);
-		if (!this.removeActivity) {
-			ctx.ui.setWidget(ACTIVITY_SECTION, mount, { placement: "belowEditor" });
-			this.removeActivity = () => ctx.ui.setWidget(ACTIVITY_SECTION, undefined);
-		}
+		this.activity.update("subagent", rows, ctx.ui);
 	}
 }
 

@@ -1,16 +1,4 @@
-/**
- * /jobs command and full-screen TUI overlay for browsing background jobs.
- *
- * Follows the same patterns as CheckpointsView (git-checkpoint.ts) and
- * SubagentThreadView (subagent/ui.ts): selectable list with shared chrome
- * from ../lib/tui/, live polling refresh, and keybindings consistent with
- * /subagents and /checkpoints.
- *
- * The list opens a per-job log view (Enter) and can kill the selected job (x)
- * or every active job (Shift+X). Kills use a two-press confirmation like
- * /subagents; `k` stays bound to vim-style navigation here, so the kill keys
- * are x/Shift+X instead.
- */
+/** /jobs history and the shared live job log. Press x twice to stop a job. */
 
 import {
 	matchesKey,
@@ -373,11 +361,13 @@ export class JobsListView implements Component {
 		private readonly theme: Theme,
 		private readonly manager: JobManagerApi,
 		private readonly done: () => void,
+		private readonly directJobId?: string,
 	) {
 		this.kill = new KillController(manager, () => this.tui.requestRender());
-		this.refresh();
+		if (directJobId) this.openLog(directJobId);
+		else this.refresh();
 		this.unsubscribePoll = subscribeProcessAnimation(() => {
-			this.refresh();
+			if (!directJobId) this.refresh();
 			this.log?.refresh();
 			this.tui.requestRender();
 		}, POLL_INTERVAL_MS);
@@ -430,13 +420,14 @@ export class JobsListView implements Component {
 		return hints;
 	}
 
-	private openLog(job: JobSnapshot): void {
+	private openLog(jobId: string): void {
 		this.log = new JobLogView(
 			this.tui,
 			this.theme,
 			this.manager,
-			job.jobId,
+			jobId,
 			() => {
+				if (this.directJobId) return this.done();
 				this.log = undefined;
 				this.tui.requestRender();
 			},
@@ -501,7 +492,7 @@ export class JobsListView implements Component {
 
 		if (matchesKey(data, "enter") || matchesKey(data, "right") || data === "l") {
 			const job = this.jobs[this.selection.selected];
-			if (job) this.openLog(job);
+			if (job) this.openLog(job.jobId);
 			return;
 		}
 
@@ -531,17 +522,21 @@ export class JobsListView implements Component {
 	}
 }
 
-export async function openJobs(ctx: ExtensionContext, manager: JobManagerApi): Promise<void> {
+export async function openJobs(
+	ctx: ExtensionContext,
+	manager: JobManagerApi,
+	jobId?: string,
+): Promise<void> {
 	if (ctx.mode !== "tui") {
 		ctx.ui.notify("Jobs require interactive mode.", "warning");
 		return;
 	}
-	if (!manager.status().length) {
+	if (!jobId && !manager.status().length) {
 		ctx.ui.notify("No jobs in this session.", "info");
 		return;
 	}
 	await ctx.ui.custom<void>(
-		(tui, theme, _keybindings, done) => new JobsListView(tui, theme, manager, done),
+		(tui, theme, _keybindings, done) => new JobsListView(tui, theme, manager, done, jobId),
 		fullscreenOverlayOptions(),
 	);
 }

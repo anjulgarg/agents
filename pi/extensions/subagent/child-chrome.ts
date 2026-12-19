@@ -1,8 +1,13 @@
 import type { Message } from "@earendil-works/pi-ai";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { CURSOR_MARKER, Editor, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, Editor, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { stripVTControlCharacters } from "node:util";
-import { WORKING_FRAMES } from "../announce-step.ts";
+import {
+	WORKING_FRAMES,
+	WORKING_PHASE,
+	workingDetails,
+	createTokenCounters,
+} from "../announce-step.ts";
 import {
 	applyForemanEditorChrome,
 	foremanStatusSegments,
@@ -89,11 +94,6 @@ export function childStatus(
 	);
 }
 
-function formatElapsed(ms: number): string {
-	const seconds = Math.max(0, Math.floor(ms / 1000));
-	return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-}
-
 export function childActivityLines(
 	result: SubagentResultView,
 	width: number,
@@ -111,18 +111,18 @@ export function childActivityLines(
 				: result.status === "starting"
 					? "Starting"
 					: undefined;
-	const step =
-		phase ??
-		activity?.step ??
-		(!activity?.startedAt && result.uiState?.statuses.working
-			? oneLine(result.uiState.statuses.working).replace(/[.!?…]+$/, "")
-			: "Working");
+	const label = phase ?? `${WORKING_PHASE}…`;
 	const animation = theme.fg("accent", WORKING_FRAMES[frame % WORKING_FRAMES.length]!);
-	const suffix = theme.fg(
-		"muted",
-		` · ${formatElapsed(Date.now() - (activity?.startedAt ?? startedAt))}`,
+	const details = workingDetails(
+		activity?.tokens ?? createTokenCounters(),
+		Date.now() - (activity?.startedAt ?? startedAt),
+		activity?.model?.thinking ?? result.thinking,
 	);
-	const line = `${animation} ${truncateToWidth(theme.fg("muted", `${step}...`), Math.max(1, width - visibleWidth(animation + suffix) - 1), "…")}${suffix}`;
+	const line = truncateToWidth(
+		`${animation} ${theme.fg("accent", label)} ${theme.fg("muted", details)}`,
+		width,
+		"…",
+	);
 	return [line, ...(phase ? [] : (activity?.renderActions(width, theme) ?? []))];
 }
 

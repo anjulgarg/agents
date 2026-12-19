@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
+import type { Message } from "@earendil-works/pi-ai";
 import { ChildActivity } from "./child-activity.ts";
 
 import type {
@@ -547,17 +547,11 @@ export class RpcChild {
 			return;
 		}
 		this.activity.observe(event);
-		if (event.type === "message_update") {
-			const message = event.message as AssistantMessage | undefined;
-			if (message?.role === "assistant") this.activity.partialAssistant = message;
-			return;
-		}
 		if (event.type !== "message_end") return;
 		const message = event.message as Message | undefined;
 		if (!message) return;
 		this.messages.push(message);
 		if (message.role !== "assistant") return;
-		this.activity.partialAssistant = undefined;
 		this.usage.turns++;
 		this.usage.input += message.usage?.input ?? 0;
 		this.usage.output += message.usage?.output ?? 0;

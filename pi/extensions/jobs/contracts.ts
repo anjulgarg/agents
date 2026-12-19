@@ -7,8 +7,9 @@ export const JOB_ACTIVITY_EVENT = "foreman:job-activity";
 export const JOB_STATUS_KEY = "foreman-jobs";
 export interface JobActivity {
 	ids: string[];
-	open?: () => void;
 }
+
+export type JobActivityEntry = Pick<JobSnapshot, "jobId" | "label" | "status" | "startedAt">;
 
 export const JOB_MANAGEMENT_TOOLS = ["job_status", "job_result", "job_cancel"] as const;
 
@@ -102,6 +103,8 @@ export type JobManagerOptions = {
 export interface JobManagerApi {
 	start(spec: JobSpec): JobSnapshot;
 	status(jobId?: string): JobSnapshot[];
+	/** Uncapped live projection, independent of the bounded history returned by status(). */
+	activeJobs?(): JobActivityEntry[];
 	result(jobId: string): JobResult;
 	cancel(jobId: string, reason: string): Promise<JobSnapshot>;
 	restore(records: PersistedJobRecord[]): boolean;

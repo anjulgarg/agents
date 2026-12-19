@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import { randomUUID } from "node:crypto";
 
 import type { Message } from "@earendil-works/pi-ai";
@@ -48,6 +49,7 @@ export const MANUAL_KILL_ERROR =
 	"Manually killed by the user. Do not retry or redelegate this task until the user explicitly approves a retry.";
 
 export interface TaskSpawnSpec {
+	sessionName?: string;
 	/** Stable assignment shown in dashboards and persisted state. */
 	task: string;
 	/** Full child prompt, including direct dependency handoffs. Defaults to task. */
@@ -72,6 +74,7 @@ export interface TaskSpawnSpec {
 export interface TaskState {
 	index: number;
 	taskId: string;
+	sessionName?: string;
 	task: string;
 	model: string;
 	thinking: ThinkingLevel;
@@ -517,6 +520,7 @@ export class Supervisor {
 				index,
 				taskId: `${runId}:${index}`,
 				task: spec.task,
+				sessionName: spec.sessionName,
 				model: spec.model,
 				thinking: spec.thinking,
 				workspace: spec.workspace,
@@ -1231,6 +1235,14 @@ export class Supervisor {
 		if (!task || isTerminalStatus(task.status) || task.finalizing) return;
 		const now = this.now();
 		task.lastEventAt = now;
+		if (event.type === "session_info_changed")
+			task.sessionName =
+				typeof event.name === "string"
+					? stripVTControlCharacters(event.name)
+							.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
+							.trim()
+							.slice(0, 80) || undefined
+					: undefined;
 		if (
 			event.type === "tool_execution_start" ||
 			event.type === "tool_execution_end" ||
