@@ -1,3 +1,8 @@
+import {
+	initTheme,
+	ToolExecutionComponent,
+	type ToolRendererResolver,
+} from "@earendil-works/pi-coding-agent";
 import announceStep, {
 	ACTIVITY_ENTRY_TYPE,
 	WORKING_FRAME_ADVANCE,
@@ -15,6 +20,7 @@ function assert(name: string, condition: boolean, details: string): void {
 type Handler = (event: any, context: any) => unknown;
 
 interface Harness {
+	resolveTool: ToolRendererResolver;
 	handlers: Map<string, Handler>;
 	renderers: Map<string, (entry: any, options: any, theme: any) => any>;
 	appended: Array<{ type: string; data: any }>;
@@ -48,7 +54,11 @@ function createHarness(): Harness {
 	const appended: Array<{ type: string; data: any }> = [];
 	const tools: any[] = [];
 	const state = { activeToolReads: 0 };
+	let resolveTool!: ToolRendererResolver;
 	const pi = {
+		registerToolRenderer: (resolver: ToolRendererResolver) => {
+			resolveTool = resolver;
+		},
 		registerEntryRenderer: (
 			type: string,
 			renderer: (entry: any, options: any, theme: any) => any,
@@ -66,6 +76,7 @@ function createHarness(): Harness {
 	};
 	announceStep(pi as any);
 	return {
+		resolveTool,
 		handlers,
 		renderers,
 		appended,
@@ -724,7 +735,32 @@ for (const mode of ["rpc", "print", "json"] as const) {
 		JSON.stringify(headless.tools),
 	);
 }
+initTheme();
 const progress = createHarness();
+const replay = new ToolExecutionComponent(
+	"announce_step",
+	"old-step",
+	{ step: "Checking tests" },
+	{},
+	progress.resolveTool("announce_step", () => undefined),
+	{ requestRender() {} } as any,
+	process.cwd(),
+);
+replay.updateResult({ content: [{ type: "text", text: "ok" }], isError: false });
+for (const expanded of [false, true]) {
+	replay.setExpanded(expanded);
+	assert(
+		`progress replay before session start leaves no rows (expanded=${expanded})`,
+		replay.render(80).length === 0,
+		JSON.stringify(replay.render(80)),
+	);
+}
+const other = { renderShell: "self" as const };
+assert(
+	"other tools retain their renderer",
+	progress.resolveTool("read", () => other) === other,
+	"unexpected renderer",
+);
 const live = createContext("tui");
 const fire = (event: string, payload: unknown = {}) => progress.emit(event, payload, live.context);
 fire("session_start");

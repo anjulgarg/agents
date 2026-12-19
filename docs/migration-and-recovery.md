@@ -121,8 +121,8 @@ With thinking hidden (`Ctrl+T`), the placeholder disappears too.
 `announce-step` shows a spinner and elapsed time. In interactive Pi, the model can replace
 `Working...` with a short label such as `Tracing login failures...`. The `announce_step` tool asks
 for 2–5 words alongside real work at major phase changes, not a separate turn. Each update costs
-one tool call and a short `ok` result. Labels disappear when work settles; the calls remain in the
-session history. No additional model is used.
+one tool call and a short `ok` result. Labels disappear when work settles. Pi keeps the calls in the
+session data but hides them from the transcript, even on replay with `Ctrl+O`. No additional model is used.
 
 Only successful `edit` and `write`
 calls leave a summary, counting each path once. Shell commands are not tracked as file edits.

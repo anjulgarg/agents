@@ -30,6 +30,11 @@ export type ActivityStatus = "completed" | "failed" | "aborted";
 const LEGACY_ANNOUNCEMENT_ENTRY_TYPE = "announce-step-duration";
 const LEGACY_ANNOUNCEMENT_UPDATE_ENTRY_TYPE = "announce-step-duration-update";
 const STEP_TOOL = "announce_step";
+const hiddenStep = {
+	renderShell: "self" as const,
+	renderCall: () => new Container(),
+	renderResult: () => new Container(),
+};
 const ACTIVITY_STATUS_KEY = "working";
 const CHAT_PADDING = 1;
 const ACTIVITY_TIMER_INTERVAL_MS = 1000;
@@ -306,6 +311,8 @@ function reconcileLegacyEntries(ctx: ExtensionContext): void {
 export default function announceStepExtension(pi: ExtensionAPI): void {
 	let activeRun: ActiveRun | undefined;
 	let stepRegistered = false;
+	// History can render before session_start registers the interactive tool.
+	pi.registerToolRenderer((name, next) => (name === STEP_TOOL ? hiddenStep : next()));
 	let sliceTimer: ReturnType<typeof setInterval> | undefined;
 	let unsubscribeWorkingAnimation: (() => void) | undefined;
 	let workingFrame = 0;
@@ -358,9 +365,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 				}
 				return { content: [{ type: "text", text: "ok" }], details: undefined };
 			},
-			renderShell: "self",
-			renderCall: () => new Container(),
-			renderResult: () => new Container(),
+			...hiddenStep,
 		});
 		stepRegistered = true;
 	};
