@@ -1536,6 +1536,31 @@ fire("agent_settled");
 }
 
 {
+	const actions = new LiveActions(() => 0);
+	const args = {
+		action: "references",
+		path: "pi/extensions/tests/compaction-model.test.ts",
+		line: 13,
+		column: 4,
+	};
+	actions.preview("ref", "lsp", args);
+	const frame = () => actions.frame(96, theme as any);
+	assert(
+		"LSP streams the action and source position",
+		frame().rows.join("").includes(`references ${args.path}:13:4`),
+		JSON.stringify(frame()),
+	);
+	actions.start({ type: "tool_execution_start", toolName: "lsp", toolCallId: "ref", args });
+	actions.finishJob({ jobId: "j", label: "Verify package", status: "failed", durationMs: 300 });
+	assert(
+		"LSP and jobs share one tree without double counting previews",
+		frame().title.includes("1 LSP call") &&
+			frame().rows.length === 2 &&
+			frame().rows.join("").includes("Verify package"),
+		JSON.stringify(frame()),
+	);
+}
+{
 	const web = new LiveActions(() => 0);
 	const args = {
 		label: "Comparing summarization studies",

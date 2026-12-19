@@ -335,6 +335,7 @@ export function quietToolRenderers(
 					!context.isError ||
 					name === "bash" ||
 					name === "job" ||
+					name === "lsp" ||
 					name === "codex_web_search" ||
 					name === "ollama_web_search")
 			) {

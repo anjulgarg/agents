@@ -1,12 +1,7 @@
 import { clampThinkingLevel, type Api, type Model } from "@earendil-works/pi-ai";
-import {
-	getAgentDir,
-	type ExtensionAPI,
-	type ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
-import { join } from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createHash } from "node:crypto";
 import { Type } from "typebox";
-import { createModelPreferenceStore, type ModelPreferenceStore } from "../model-preference.ts";
 import { withCancellation } from "./direct-completion.ts";
 
 export const summaryParams = {
@@ -43,90 +38,32 @@ interface Approval {
 	signal: AbortSignal;
 }
 
-export function registerOutputModel(
-	pi: ExtensionAPI,
-	store: ModelPreferenceStore = createModelPreferenceStore(
-		join(getAgentDir(), "state", "compaction-model.json"),
-	),
-) {
-	let approval: Approval | undefined;
-	let controller: AbortController | undefined;
-	let unsubscribe: (() => void) | undefined;
-	function reset() {
-		controller?.abort();
-		controller = undefined;
-		approval = undefined;
-		unsubscribe?.();
-		unsubscribe = undefined;
-	}
-	function configured(ctx: ExtensionContext) {
-		try {
-			const state = store.read();
-			if (state.status !== "configured" || !state.model) return;
-			const models = ctx.scopedModels.length
-				? ctx.scopedModels.map(({ model }) => model)
-				: ctx.modelRegistry.getAvailable();
-			return models.find(
-				(m) =>
-					m.api !== "pi-virtual" && m.id === state.model?.id && m.provider === state.model.provider,
-			);
-		} catch {
-			return;
-		}
-	}
-	pi.on("session_start", reset);
-	pi.on("session_tree", reset);
-	pi.on("session_shutdown", reset);
-	pi.registerCommand("output-model", {
-		description:
-			"Allow tool summaries via the configured compaction model for this session (on|off)",
-		async handler(args, ctx) {
-			const mode = args.trim();
-			if (mode === "off") {
-				reset();
-				return ctx.ui.notify("Tool summaries off.", "info");
-			}
-			if (!mode)
-				return ctx.ui.notify(
-					`Tool summaries ${approval?.resolve() ? "on" : "off"}. Usage: /output-model on|off`,
-					"info",
-				);
-			if (mode !== "on") return ctx.ui.notify("Usage: /output-model on|off", "warning");
-			const target = configured(ctx);
-			if (!target) return ctx.ui.notify("Set an available /compaction-model first.", "warning");
-			const name = `${target.provider}/${target.id}`;
-			if (
-				!ctx.hasUI ||
-				!(await ctx.ui.confirm(
-					"Enable tool summaries?",
-					`Send requested Bash and job output, potentially including secrets, to ${name} for this session?`,
-				))
-			)
-				return;
-			reset();
-			controller = new AbortController();
-			approval = {
-				signal: controller.signal,
-				resolve: () => {
-					const model = configured(ctx);
-					if (
-						model &&
-						model.provider === target.provider &&
-						model.id === target.id &&
-						model.baseUrl === target.baseUrl
-					)
-						return model;
-					reset();
-					return undefined;
-				},
-			};
-			// Extension instances need not share module state. No tool data goes on the bus.
-			unsubscribe = pi.events.on(APPROVAL, (data) => {
-				(data as { approval?: Approval }).approval = approval;
-			});
-			ctx.ui.notify(`Tool summaries on: ${name}.`, "info");
-		},
+// Bind consent to the destination without storing a potentially sensitive URL.
+export function summaryTarget(model: Model<Api>): string {
+	return createHash("sha256")
+		.update(JSON.stringify([model.provider, model.id, model.baseUrl]))
+		.digest("hex");
+}
+
+/** The session bus shares permission across extension instances, never the captured output. */
+export function bindOutputSummaries(pi: ExtensionAPI, approved: () => Model<Api> | undefined) {
+	const controller = new AbortController();
+	const unsubscribe = pi.events?.on(APPROVAL, (data) => {
+		const model = approved();
+		if (!model) return;
+		const target = summaryTarget(model);
+		(data as { approval?: Approval }).approval = {
+			signal: controller.signal,
+			resolve: () => {
+				const current = approved();
+				return current && summaryTarget(current) === target ? current : undefined;
+			},
+		};
 	});
+	return () => {
+		controller.abort();
+		unsubscribe?.();
+	};
 }
 
 export function requestedSummary(

@@ -13,7 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { formatSummaryOutput, resolveRipgrepPath, runGrepSummary } from "../lib/grep-summary.ts";
-import { registerOutputModel, requestedSummary } from "../lib/output-summary.ts";
+import { registerCompactionModel } from "../lib/compaction-model.ts";
+import { requestedSummary } from "../lib/output-summary.ts";
 import minimalMode, { compactCommandLines, MinimalCommand } from "../minimal-mode.ts";
 
 initTheme();
@@ -132,6 +133,7 @@ assert("hidden thinking leaves no placeholder", label === "", String(label));
 for (const name of [
 	...registered.map((tool) => tool.name),
 	"tool_search",
+	"lsp",
 	"job",
 	"codex_web_search",
 	"ollama_web_search",
@@ -186,7 +188,7 @@ for (const name of [
 	row.setExpanded(false);
 	assert(`${name} collapses again`, row.render(80).length === 0, JSON.stringify(row.render(80)));
 	row.updateResult({ ...result, isError: true });
-	if (name === "bash" || name === "job" || name.endsWith("_web_search")) {
+	if (name === "bash" || name === "job" || name === "lsp" || name.endsWith("_web_search")) {
 		assert(
 			`${name} failure leaves no rows`,
 			row.render(80).length === 0,
@@ -656,13 +658,15 @@ assert(
 // Exercise the real Bash handler with a capture-only registry. No provider or settings access.
 {
 	let command: any;
-	let configured = false;
+	let saved: any = null;
+	const handlers = new Map<string, any>();
 	const pi = {
 		events,
-		registerCommand: (_name: string, c: any) => {
-			command = c;
+		registerCommand: (name: string, c: any) => {
+			if (name === "compaction-model") command = c;
+			if (name === "output-model") throw Error("obsolete command");
 		},
-		on: () => {},
+		on: (name: string, h: any) => handlers.set(name, h),
 	} as any;
 	const model = {
 		provider: "fake",
@@ -671,13 +675,13 @@ assert(
 		contextWindow: 64000,
 		reasoning: false,
 	};
-	registerOutputModel(pi, {
-		read: () =>
-			configured
-				? { status: "configured", model: { ...model, thinkingLevel: "off" } }
-				: { status: "missing" },
-		write: () => {
-			throw Error("no writes");
+	const other = { ...model, id: "new" };
+	let consent = true;
+	let prompts = 0;
+	registerCompactionModel(pi, {
+		read: () => ({ status: "configured", model: saved }),
+		write: (state) => {
+			saved = state;
 		},
 	});
 	const calls: any[] = [];
@@ -686,9 +690,17 @@ assert(
 		hasUI: true,
 		cwd: process.cwd(),
 		scopedModels: [],
-		ui: { notify: () => {}, confirm: async () => true },
+		ui: {
+			notify: () => {},
+			select: async (_: string, rows: string[]) =>
+				rows.find((r) => r.startsWith("Tool output summaries:")),
+			confirm: async () => {
+				prompts++;
+				return consent;
+			},
+		},
 		modelRegistry: {
-			getAvailable: () => [model],
+			getAvailable: () => [model, other],
 			streamSimple: (target: any, request: any, options: any) => {
 				calls.push({ target, request, options });
 				if (failure) throw new Error("offline");
@@ -709,11 +721,21 @@ assert(
 	const execute = (input: any) =>
 		bashTool.execute!("summary-test", input, undefined, undefined, ctx);
 	const requested = { ...params, summarize: true };
-	await command.handler("on", ctx);
+	handlers.get("session_start")({}, ctx);
 	const unconfigured = await execute(requested);
-	configured = true;
+	await command.handler("fake/extract off", ctx);
 	const disabled = await execute(requested);
-	await command.handler("on", ctx);
+	await command.handler("", ctx);
+	handlers.get("session_shutdown")();
+	handlers.get("session_start")({}, ctx);
+	consent = false;
+	await command.handler("fake/new off", ctx);
+	assert(
+		"consent survives reload but cannot silently follow another model",
+		prompts === 2 && saved.id === "extract" && !!saved.toolSummaryTarget,
+		JSON.stringify(saved),
+	);
+	consent = true;
 	const exact = await execute(params);
 	await execute({ ...requested, command: "echo tiny" });
 	assert(
@@ -790,15 +812,15 @@ assert(
 		AbortSignal.timeout = timeout;
 	}
 	const pending = requestedSummary(pi, ctx, "job", requested)!;
-	await command.handler("off", ctx);
+	await command.handler("", ctx);
 	await pending(input);
-	await command.handler("on", ctx);
+	await command.handler("", ctx);
 	const stale = requestedSummary(pi, ctx, "job", requested)!;
-	configured = false;
+	saved = null;
 	await stale(input);
 	assert(
 		"consent revocation and model removal apply to already running jobs",
-		calls.length === 2,
+		calls.length === 2 && prompts === 3,
 		String(calls.length),
 	);
 }

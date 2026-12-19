@@ -32,6 +32,7 @@ import {
 	sameSettings,
 	type CompactionSettings,
 } from "./adaptive-compaction.ts";
+import { bindOutputSummaries, summaryTarget } from "./output-summary.ts";
 import { FAST_CREDIT_WARNING, priorityPayload } from "./codex-fast.ts";
 import {
 	describeUsage,
@@ -84,6 +85,58 @@ function resolve(models: Model<Api>[], state: ModelPreferenceState) {
 	if (!model || !getSupportedThinkingLevels(model).includes(state.thinkingLevel)) return;
 	if (state.speed === "fast" && model.provider !== "openai-codex") return;
 	return model;
+}
+
+async function editPreference(
+	ctx: ExtensionContext,
+	current: ModelPreferenceState | null,
+): Promise<ModelPreferenceState | null | undefined> {
+	const models = catalog(ctx);
+	const target = current && resolve(models, current);
+	const enabled = !!target && current?.toolSummaryTarget === summaryTarget(target);
+	const modelRow = `Model: ${current ? modelKey(current) : "Native"}`;
+	const thinkingRow = `Thinking: ${current?.thinkingLevel}`;
+	const speedRow = `Speed: ${current?.speed ?? "standard"}`;
+	const summaryRow = `Tool output summaries: ${enabled ? "On" : "Off"}`;
+	const rows = [modelRow];
+	if (target) rows.push(thinkingRow);
+	if (target?.provider === "openai-codex") rows.push(speedRow);
+	if (target || current?.toolSummaryTarget) rows.push(summaryRow);
+	if (current) rows.push("Clear model");
+	const choice = await ctx.ui.select("Compaction settings", rows);
+	if (!choice) return;
+	if (choice === "Clear model") return null;
+	if (choice === summaryRow && current)
+		return {
+			...current,
+			toolSummaryTarget: enabled || !target ? undefined : summaryTarget(target),
+		};
+	let model = target;
+	if (choice === modelRow) {
+		const ref = await ctx.ui.select("Compaction model", models.map(modelKey).sort());
+		model = models.find((m) => modelKey(m) === ref);
+	}
+	if (!model) return;
+	const level =
+		choice === speedRow
+			? current?.thinkingLevel
+			: await ctx.ui.select("Thinking", getSupportedThinkingLevels(model));
+	const thinkingLevel = getSupportedThinkingLevels(model).find((l) => l === level);
+	if (!thinkingLevel) return;
+	const speed =
+		choice === thinkingRow
+			? (current?.speed ?? "standard")
+			: model.provider === "openai-codex"
+				? await ctx.ui.select("Speed", ["standard", "fast"])
+				: "standard";
+	if (speed !== "standard" && speed !== "fast") return;
+	return {
+		provider: model.provider,
+		id: model.id,
+		thinkingLevel,
+		speed,
+		toolSummaryTarget: current?.toolSummaryTarget ? summaryTarget(model) : undefined,
+	};
 }
 
 function completions(
@@ -157,6 +210,21 @@ export function registerCompactionModel(
 	),
 ): void {
 	let session: ExtensionContext | undefined;
+	let stopSummaries: (() => void) | undefined;
+	function bindSummaries(ctx: ExtensionContext) {
+		stopSummaries?.();
+		stopSummaries = bindOutputSummaries(pi, () => {
+			try {
+				const state = store.read();
+				if (state.status !== "configured" || !state.model?.toolSummaryTarget) return;
+				const model = resolve(catalog(ctx), state.model);
+				return model && summaryTarget(model) === state.model.toolSummaryTarget ? model : undefined;
+			} catch {
+				return;
+			}
+		});
+	}
+
 	// Hybrid and adaptive are opt-in per running session. A new generation drops deferred
 	// notices, pending state and any checkpoint.
 	let strategy: Strategy = "native";
@@ -187,6 +255,7 @@ export function registerCompactionModel(
 	pi.on("session_start", (_, ctx) => {
 		generation += 1;
 		session = ctx;
+		bindSummaries(ctx);
 		strategy = "native";
 		pending = undefined;
 		discardCheckpoint(true);
@@ -194,11 +263,16 @@ export function registerCompactionModel(
 	pi.on("session_shutdown", () => {
 		generation += 1;
 		session = undefined;
+		stopSummaries?.();
+		stopSummaries = undefined;
 		strategy = "native";
 		pending = undefined;
 		discardCheckpoint(true);
 	});
-	pi.on("session_tree", () => discardCheckpoint(true));
+	pi.on("session_tree", (_, ctx) => {
+		discardCheckpoint(true);
+		bindSummaries(ctx);
+	});
 	pi.on("model_select", (event) => {
 		if (modelKey(event.model) !== modelKey(event.previousModel)) discardCheckpoint(true);
 	});
@@ -256,7 +330,7 @@ export function registerCompactionModel(
 		return masked ? { messages: masked.messages } : undefined;
 	});
 	pi.registerCommand("compaction-model", {
-		description: "Show or set the global compaction model, thinking level and speed",
+		description: "Configure the compaction model, thinking, speed and tool output summaries",
 		getArgumentCompletions: (prefix) => {
 			if (!session) return null;
 			const state = store.read();
@@ -275,18 +349,22 @@ export function registerCompactionModel(
 				);
 				return;
 			}
-			if (!args.trim()) {
-				const current = state.status === "configured" && state.model;
-				ctx.ui.notify(
-					current
-						? `Compaction model: ${describe(current)}${resolve(catalog(ctx), current) ? "" : " (unavailable, using native compaction)"}`
-						: "Compaction: native (active conversation model).",
-					"info",
-				);
-				return;
-			}
+			const previous = state.status === "configured" ? state.model : null;
 			let next: ModelPreferenceState | null = null;
-			if (args.trim() !== "clear") {
+			if (!args.trim()) {
+				if (!ctx.hasUI) {
+					ctx.ui.notify(
+						previous
+							? `Compaction model: ${describe(previous)}${resolve(catalog(ctx), previous) ? "" : " (unavailable, using native compaction)"}`
+							: "Compaction: native (active conversation model).",
+						"info",
+					);
+					return;
+				}
+				const selected = await editPreference(ctx, previous);
+				if (selected === undefined) return;
+				next = selected;
+			} else if (args.trim() !== "clear") {
 				const [ref, level, speed = "standard", extra] = args.trim().split(/\s+/);
 				const parsed = parseModelPreferenceCommand(`${ref} ${level}`);
 				if (
@@ -300,28 +378,41 @@ export function registerCompactionModel(
 					return;
 				}
 				next = { ...parsed, thinkingLevel: parsed.thinkingLevel, speed };
-				if (!resolve(catalog(ctx), next)) {
+				const target = resolve(catalog(ctx), next);
+				if (!target) {
 					ctx.ui.notify(
 						"Model outside scope or unsupported thinking level or speed. Choose from autocomplete.",
 						"error",
 					);
 					return;
 				}
+				if (previous?.toolSummaryTarget) next.toolSummaryTarget = summaryTarget(target);
 			}
-			const previous = state.status === "configured" ? state.model : null;
+			if (next?.toolSummaryTarget && next.toolSummaryTarget !== previous?.toolSummaryTarget) {
+				if (
+					!ctx.hasUI ||
+					!(await ctx.ui.confirm(
+						"Enable tool output summaries?",
+						`Send requested Bash and job output, potentially including secrets, to ${modelKey(next)} across sessions?`,
+					))
+				)
+					return;
+			}
+
 			try {
 				store.write(next);
 			} catch {
 				ctx.ui.notify("Could not save the compaction preference.", "error");
 				return;
 			}
+			if (previous?.toolSummaryTarget !== next?.toolSummaryTarget) bindSummaries(ctx);
 			// Saving the same preference again keeps any checkpoint and starts no new work.
 			if (!(previous && next && samePreference(previous, next)) && (previous || next))
 				discardCheckpoint(true);
 			const fast = next?.speed === "fast";
 			ctx.ui.notify(
 				next
-					? `Global compaction model: ${describe(next)}.${fast ? ` ${FAST_CREDIT_WARNING}` : ""}`
+					? `Global compaction model: ${describe(next)}. Tool output summaries: ${next.toolSummaryTarget ? "On" : "Off"}.${fast ? ` ${FAST_CREDIT_WARNING}` : ""}`
 					: "Compaction model cleared globally. Using native compaction.",
 				fast ? "warning" : "info",
 			);

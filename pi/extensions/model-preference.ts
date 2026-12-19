@@ -29,6 +29,8 @@ export interface ModelPreferenceState {
 	id: string;
 	thinkingLevel: ModelThinkingLevel;
 	speed?: "standard" | "fast";
+	/** Explicit tool-output consent, tied to a specific compaction destination. */
+	toolSummaryTarget?: string;
 }
 
 export interface ParsedModelPreferenceCommand {

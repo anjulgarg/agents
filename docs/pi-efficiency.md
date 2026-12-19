@@ -49,10 +49,11 @@ separate provider requests and are outside the parent invariant.
 
 ## Optional tool summaries
 
-Set `/compaction-model`, then run `/output-model on` and confirm the destination. This is off
-by default. `/output-model` shows the current state; `/output-model off` revokes permission and
-cancels pending summary requests. Re-enable after reload or changing branches. No configured,
-available compaction model means no summary, never a fallback to the conversation model.
+Open `/compaction-model`, choose a model, then select **Tool output summaries** and confirm
+its destination. This global preference defaults to off and survives restarts. Changing the
+destination requires fresh confirmation. Toggle it off in the same menu or clear the model to
+revoke permission and cancel pending summary requests in this session. If the model is missing
+or unavailable, no summary request is made. The conversation model is never a fallback.
 
 On Bash and `job`, the parent can request `summarize: true` when large, repetitive output is
 expected and a lossy summary is enough. `summaryFocus` optionally names facts to preserve;
@@ -160,6 +161,9 @@ This comparison did not measure background checkpoints or how often they are reu
 and adaptive are opt-in; native remains the default.
 
 ## Activity
+
+LSP calls share the activity tree with shell commands and jobs. Their action and source position
+appear inline; Ctrl+O reveals the full call and result.
 
 The live action tree renders in the conversation, in the first quiet tool row for that message.
 Pi shows pending `Steering:` and `Follow-up:` messages below it, above the separate animated

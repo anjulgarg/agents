@@ -16,6 +16,7 @@ export const MINIMAL_TOOL_NAMES = ["read", "bash", "write", "edit", "find", "gre
 export const QUIET_TOOL_NAMES = new Set<string>([
 	...MINIMAL_TOOL_NAMES,
 	"tool_search",
+	"lsp",
 	"job",
 	"codex_web_search",
 	"ollama_web_search",
@@ -111,6 +112,16 @@ function describe({ toolName, args }: ToolExecutionStartEvent): Action | undefin
 				label: cleanLabel(args?.label),
 				queryCount: normalizeSearchQueries(args ?? {}).length,
 			};
+		case "lsp": {
+			const action = cleanLabel(args?.action).replaceAll("_", " ");
+			const position = args?.line ? `:${args.line}${args.column ? `:${args.column}` : ""}` : "";
+			const target = [path + position, cleanLabel(args?.query)].filter(Boolean).join(" · ");
+			return {
+				kind: "lsp",
+				label: action || "LSP",
+				path: [action, target].filter(Boolean).join(" "),
+			};
+		}
 		case "bash":
 			return { kind: "bash", label: label || "Shell command" };
 		// Progress, orchestration and job management already have their own UI.
@@ -273,6 +284,9 @@ export class LiveActions {
 				case "read":
 					parts.push(`${done ? "read" : "reading"} ${files}`);
 					break;
+				case "lsp":
+					parts.push(`${done ? "ran" : "running"} ${n} LSP call${plural}`);
+					break;
 				case "web":
 					if (row) {
 						const intent =
@@ -342,6 +356,9 @@ export class LiveActions {
 				toolCallId,
 				toolName,
 				args: {
+					action: args?.action,
+					line: args?.line,
+					column: args?.column,
 					path: args?.path,
 					pattern: args?.pattern,
 					query: args?.query,
