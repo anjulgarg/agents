@@ -47,6 +47,28 @@ may invalidate or rebuild cache when schemas are added. Native MCP prompt metada
 are Pi-owned and outside this guarantee. Subagent child initial prompts and isolated utility completions use
 separate provider requests and are outside the parent invariant.
 
+## Optional tool summaries
+
+Set `/compaction-model`, then run `/output-model on` and confirm the destination. This is off
+by default. `/output-model` shows the current state; `/output-model off` revokes permission and
+cancels pending summary requests. Re-enable after reload or changing branches. No configured,
+available compaction model means no summary, never a fallback to the conversation model.
+
+On Bash and `job`, the parent can request `summarize: true` when large, repetitive output is
+expected and a lossy summary is enough. `summaryFocus` optionally names facts to preserve;
+otherwise `label` supplies the focus. Omit `summarize` for exact evidence or sensitive output.
+The approved provider **receives the captured output without secret screening**, plus purpose,
+focus and execution metadata, not the conversation, tool definitions or a separate command field.
+
+Below roughly 3,000 tokens (four characters per token) the original path is unchanged. Larger
+requests use a separate tool-free extraction prompt, minimal supported reasoning and standard
+speed. Errors, incomplete replies and a 10-second timeout fall back to the ordinary Bash result or short job
+wake without rerunning the command. Exit status comes from the process, not the summary.
+Ctrl+O shows the summary and original bounded capture. Jobs retain up to 50 KiB live; after a
+restart only the persisted 2 KiB tail is available. `job_result` still returns captured evidence.
+A summary may omit facts or include mistakes. An extra model call can reduce parent context but
+adds latency and may cost more, especially when the normal job wake alone would have sufficed.
+
 ## Compaction
 
 Pi owns when to compact and which messages to keep. `/compaction-model` shows the global preference.

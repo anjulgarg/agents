@@ -466,7 +466,7 @@ export function createMinimalToolPresentations(): MinimalToolPresentationBundle 
 			renderResult(result, { expanded, isPartial }, theme, context) {
 				const activity = syncToolActivity(withCallState(context));
 				const textContent = result.content.find((c) => c.type === "text");
-				const raw = textContent?.type === "text" ? textContent.text : "";
+				const raw = textContent?.type === "text" ? (textContent.text ?? "") : "";
 				if (!expanded) {
 					if (isPartial) return emptyCollapsedToolRender();
 					const container = new Box(CHAT_PADDING, 0);
@@ -488,12 +488,14 @@ export function createMinimalToolPresentations(): MinimalToolPresentationBundle 
 					return container;
 				}
 
-				const output = raw
+				const original = (result.details as { originalOutput?: string } | undefined)
+					?.originalOutput;
+				const output = (original ? `${raw}\n\nOriginal output\n${original}` : raw)
 					.trim()
 					.split("\n")
 					.map((line) => theme.fg("toolOutput", line))
 					.join("\n");
-				const truncated = looksLikeTruncatedBashOutput(raw);
+				const truncated = looksLikeTruncatedBashOutput(original ?? raw);
 				const truncationNotice = truncated ? `\n${theme.fg("dim", "... output truncated")}` : "";
 				const timing = formatToolDuration(bashDurationMs(result.details, activity));
 				const timingNotice = timing ? `\n${theme.fg("muted", `Took ${timing}`)}` : "";

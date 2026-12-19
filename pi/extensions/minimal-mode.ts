@@ -1,5 +1,6 @@
 /** Quiet main transcript with compact renderers available for detailed views. */
 
+import { requestedSummary, summaryParams } from "./lib/output-summary.ts";
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
@@ -239,18 +240,42 @@ export default function (pi: ExtensionAPI) {
 					maxLength: 48,
 				}),
 			),
+			...summaryParams,
 			...getBuiltInTools(process.cwd()).bash.parameters.properties,
 		}),
 
 		async execute(toolCallId, params, signal, onUpdate, ctx) {
 			const tools = getBuiltInTools(ctx.cwd);
 			const startedAt = performance.now();
-			try {
-				const { label: _label, ...input } = params;
-				return await tools.bash.execute(toolCallId, input, signal, onUpdate);
-			} finally {
+			const { label: _label, summarize: _summarize, summaryFocus: _focus, ...input } = params;
+			const summarize = requestedSummary(pi, ctx, "bash", params, signal);
+			const result = await tools.bash.execute(toolCallId, input, signal, onUpdate).finally(() => {
 				bashDurations.set(toolCallId, Math.max(0, performance.now() - startedAt));
-			}
+			});
+			const original = result.content[0];
+			const metadata = result.structuredContent as { exit_code?: number } | undefined;
+			const durationMs = bashDurations.get(toolCallId)!;
+			if (!summarize || original?.type !== "text" || typeof metadata?.exit_code !== "number")
+				return result;
+			const truncated = Boolean(result.details?.truncation?.truncated);
+			const summary = await summarize({
+				output: original.text,
+				exitCode: metadata.exit_code,
+				durationMs,
+				truncated,
+			});
+			if (!summary) return result;
+			const header = `Exit: ${metadata.exit_code} · ${Math.round(durationMs)}ms · Summary (${summary.savings}${truncated ? ", truncated input" : ""})`;
+			return {
+				...result,
+				structuredContent: undefined,
+				content: [{ type: "text" as const, text: `${header}\n${summary.text}` }],
+				details: {
+					...result.details,
+					originalOutput: original.text,
+					summarySavings: summary.savings,
+				},
+			};
 		},
 
 		renderCall: (args, theme, context) =>

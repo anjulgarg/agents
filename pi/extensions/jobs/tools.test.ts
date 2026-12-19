@@ -1014,6 +1014,28 @@ function testExpandedDetailsAndErrors(): void {
 		expanded,
 	);
 
+	const original = manager.status("job-1")[0]!;
+	manager.setJob({ ...original, summary: { text: "Module not found", savings: "~4k → 3 tokens" } });
+	manager.resultValue = {
+		snapshot: original,
+		output: `earlier evidence\n${outputTail}`,
+		truncated: false,
+	};
+	const both = renderRow(
+		tool("job"),
+		manager,
+		details,
+		renderContext({ toolCallId: "row-summary", expanded: true }),
+	).lines.join("\n");
+	assert(
+		"Ctrl+O shows job summary and full live capture, not just the status tail",
+		both.includes("Module not found") &&
+			both.includes("Original output") &&
+			both.includes("earlier evidence"),
+		both,
+	);
+	manager.setJob(original);
+	manager.resultValue = undefined;
 	const styledDetails = tool("job")
 		.renderResult(
 			{ content: [{ type: "text", text: "started" }], details },

@@ -1,3 +1,4 @@
+import { requestedSummary, summaryParams } from "../lib/output-summary.ts";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -261,6 +262,9 @@ export function renderJobDetails(job: JobSnapshot, theme: Theme): Component {
 		job.cancelReason ? muted(`  cancel reason ${oneLine(job.cancelReason)}`) : undefined,
 		job.error ? theme.fg("error", `  error ${oneLine(job.error)}`) : undefined,
 		"",
+		job.summary
+			? muted(`Summary (${job.summary.savings})\n${job.summary.text}\n\nOriginal output`)
+			: undefined,
 		job.outputTail
 			? job.outputTail
 					.split("\n")
@@ -331,6 +335,7 @@ export function formatJobResultReport(result: JobResult): string {
 }
 
 const JobParams = Type.Object({
+	...summaryParams,
 	command: Type.String({
 		description: "Shell command to run asynchronously in the background",
 	}),
@@ -394,7 +399,7 @@ export function registerJobTools(
 	const unsubscribe = manager.subscribe?.(() => {
 		for (const [jobId, callbacks] of receiptInvalidators) {
 			const job = lookup(jobId);
-			if (!job || !isTerminalJobStatus(job.status)) continue;
+			if (!job || job.summarizing || !isTerminalJobStatus(job.status)) continue;
 			receiptInvalidators.delete(jobId);
 			for (const invalidate of callbacks) {
 				try {
@@ -429,6 +434,7 @@ export function registerJobTools(
 			const timeoutMs = resolveJobTimeoutMs(params.timeout);
 
 			const job = manager.start({
+				summarize: requestedSummary(pi, ctx, "job", params),
 				command,
 				cwd,
 				label: label && label !== oneLine(command) ? label : "Background command",
@@ -481,8 +487,19 @@ export function registerJobTools(
 					outputTail: "",
 					truncated: false,
 				} satisfies JobSnapshot);
-			if (!isTerminalJobStatus(job.status)) watchFinalReceipt(job.jobId, context.invalidate);
-			if (context.expanded) return renderJobDetails(job, theme);
+			if (job.summarizing || !isTerminalJobStatus(job.status))
+				watchFinalReceipt(job.jobId, context.invalidate);
+			if (context.expanded) {
+				if (job.summary) {
+					const capture = manager.result(job.jobId);
+					return renderJobDetails(
+						{ ...job, outputTail: capture.output, truncated: capture.truncated },
+						theme,
+					);
+				}
+				return renderJobDetails(job, theme);
+			}
+			if (job.summarizing) return emptyCollapsedToolRender();
 			if (!isTerminalJobStatus(job.status)) return emptyCollapsedToolRender();
 			receiptInvalidators.delete(job.jobId);
 			return new JobReceiptLine(theme, jobReceiptSegments(job));

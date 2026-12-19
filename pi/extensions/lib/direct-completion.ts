@@ -24,7 +24,10 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
 	if (signal?.aborted) throw cancellationError(signal);
 }
 
-function withCancellation<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+export function withCancellation<T>(
+	promise: Promise<T>,
+	signal: AbortSignal | undefined,
+): Promise<T> {
 	if (!signal) return promise;
 	if (signal.aborted) return Promise.reject(cancellationError(signal));
 	return new Promise<T>((resolve, reject) => {

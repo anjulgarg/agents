@@ -1174,8 +1174,81 @@ async function testNaNOptionsAreHardened(): Promise<void> {
 	}
 }
 
+async function testSummaryWake(): Promise<void> {
+	const { manager, fleet, wakes, persisted } = harness({ maxActiveJobs: 1 });
+	try {
+		const { promise, resolve } = Promise.withResolvers<void>();
+		let calls = 0;
+		const first = manager.start(
+			spec({
+				summarize: async (input) => {
+					calls++;
+					assert(
+						"summarizer receives captured evidence and real exit code",
+						input.output.startsWith("RAW-") && input.exitCode === 8,
+						String(input.exitCode),
+					);
+					await promise;
+					return { text: "diagnostic T42", savings: "~4k → 4 tokens" };
+				},
+			}),
+		);
+		const second = manager.start(
+			spec({
+				summarize: async () => {
+					throw Error("offline");
+				},
+			}),
+		);
+		fleet.last().stdout("RAW-" + "x".repeat(15000));
+		fleet.last().exit(8);
+		await flush();
+		assert(
+			"summarizing releases process slot but holds wake",
+			fleet.all.length === 2 &&
+				wakes.length === 0 &&
+				manager.status(first.jobId)[0]?.summarizing === true,
+			String(wakes.length),
+		);
+		manager.setWakeSuppressed(true);
+		resolve();
+		fleet.last().stdout("never forward raw");
+		fleet.last().exit(0);
+		await flush();
+		assert(
+			"summary respects compaction suppression",
+			wakes.length === 0 && manager.result(first.jobId).output.startsWith("RAW-"),
+			String(wakes.length),
+		);
+		manager.setWakeSuppressed(false);
+		await flush();
+		const text = wakes[0]?.content ?? "";
+		assert(
+			"one wake includes summary and fallback without raw output",
+			calls === 1 &&
+				wakes.length === 1 &&
+				text.includes(first.jobId) &&
+				text.includes(second.jobId) &&
+				text.includes("diagnostic T42") &&
+				!text.includes("RAW-") &&
+				!text.includes("never forward raw"),
+			text,
+		);
+		const record = persisted.findLast((r) => r.snapshot.jobId === first.jobId)!;
+		await manager.dispose();
+		manager.restore([record]);
+		assert(
+			"restored job retains summary without replay",
+			manager.status(first.jobId)[0]?.summary?.text === "diagnostic T42" && calls === 1,
+			String(calls),
+		);
+	} finally {
+		await manager.dispose();
+	}
+}
 async function main(): Promise<void> {
 	const tests = [
+		testSummaryWake,
 		testStartIsNonBlocking,
 		testZeroExitCompletes,
 		testNonZeroExitFails,

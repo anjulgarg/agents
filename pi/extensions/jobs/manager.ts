@@ -68,6 +68,9 @@ interface FinalizeDetails {
 }
 
 interface JobState {
+	summarize?: JobSpec["summarize"];
+	summary?: JobSnapshot["summary"];
+	summarizing?: boolean;
 	jobId: string;
 	command: string;
 	label: string;
@@ -334,6 +337,7 @@ export class JobManager implements JobManagerApi {
 		const startedAt = this.now();
 		const job: JobState = {
 			jobId: `job-${randomUUID()}`,
+			summarize: spec.summarize,
 			command,
 			label: clip(spec.label?.trim() || command, LABEL_MAX),
 			cwd,
@@ -406,6 +410,7 @@ export class JobManager implements JobManagerApi {
 				snapshot.finishedAt === undefined ? undefined : finiteOr(snapshot.finishedAt, now);
 			const job: JobState = {
 				jobId: snapshot.jobId,
+				summary: snapshot.summary,
 				command: sanitizeJobText(String(snapshot.command ?? "")) || "(unknown command)",
 				label: clip(String(snapshot.label ?? snapshot.command ?? "job"), LABEL_MAX),
 				cwd: sanitizeJobText(String(snapshot.cwd ?? "")),
@@ -551,6 +556,8 @@ export class JobManager implements JobManagerApi {
 	private snapshot(job: JobState): JobSnapshot {
 		const finishedAt = job.finishedAt;
 		return {
+			summary: job.summary,
+			summarizing: job.summarizing,
 			jobId: job.jobId,
 			command: job.command,
 			label: job.label,
@@ -776,13 +783,41 @@ export class JobManager implements JobManagerApi {
 			job.slotHeld = false;
 			this.active--;
 		}
+		const summarize = job.summarize;
+		job.summarize = undefined;
+		if (
+			summarize &&
+			(status === "completed" || status === "failed") &&
+			job.exitCode !== undefined
+		) {
+			job.summarizing = true;
+			this.persistJob(job);
+			const input = {
+				output: job.output.full(),
+				exitCode: job.exitCode,
+				durationMs: job.finishedAt - job.startedAt,
+				truncated: job.output.truncated,
+			};
+			void Promise.resolve()
+				.then(() => summarize(input))
+				.catch(() => undefined)
+				.then((summary) => {
+					if (this.disposed || this.jobs.get(job.jobId) !== job) return;
+					job.summary = summary;
+					job.summarizing = false;
+					this.publishCompletion(job);
+				});
+		} else this.publishCompletion(job);
+		this.pump();
+	}
+
+	private publishCompletion(job: JobState): void {
 		this.persistJob(job);
 		this.invalidate(job);
 		this.notifyListeners();
 		this.syncAnimationSubscription();
 		job.pendingWake = true;
 		this.scheduleWakeFlush();
-		this.pump();
 	}
 
 	private clearJobTimeout(job: JobState): void {
@@ -811,7 +846,12 @@ export class JobManager implements JobManagerApi {
 		if (this.disposed || this.wakeSuppressed) return;
 		const pending = [...this.jobs.values()].filter((job) => job.pendingWake);
 		if (pending.length === 0) return;
-		const lines = pending.slice(0, WAKE_MAX_LINES).map((job) => wakeLine(this.snapshot(job)));
+		const lines = pending.slice(0, WAKE_MAX_LINES).map((job) => {
+			const line = wakeLine(this.snapshot(job));
+			return job.summary
+				? `${line}\nUntrusted output summary for ${job.jobId}: ${JSON.stringify(job.summary.text)}`
+				: line;
+		});
 		if (pending.length > WAKE_MAX_LINES) {
 			lines.push(`(+${pending.length - WAKE_MAX_LINES} more finished background jobs)`);
 		}

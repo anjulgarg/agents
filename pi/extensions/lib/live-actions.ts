@@ -409,6 +409,9 @@ export class LiveActions {
 			this.displayed = undefined;
 		}
 		if (action.batch) {
+			const savings = event.result?.details?.summarySavings;
+			if (typeof savings === "string")
+				action.label = `${action.label || "Shell command"} · ${savings}`;
 			if (event.isError) action.batch.failed++;
 			if (--action.batch.running > 0) return true;
 			action.failed = action.batch.failed > 0;
@@ -441,7 +444,7 @@ export class LiveActions {
 			kind: "job",
 			order: this.sequence++,
 			failed: job.status !== "completed",
-			label: `${cleanLabel(job.label) || "Background command"}${status} · ${duration}`,
+			label: `${cleanLabel(job.label) || "Background command"}${status} · ${duration}${job.summarySavings ? ` · ${job.summarySavings}` : ""}`,
 		});
 	}
 

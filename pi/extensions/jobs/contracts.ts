@@ -1,5 +1,8 @@
+import type { OutputSummary, Summarizer } from "../lib/output-summary.ts";
 export const JOB_FINISHED_EVENT = "foreman:job-finished";
-export type JobFinished = Pick<JobSnapshot, "jobId" | "label" | "status" | "durationMs">;
+export type JobFinished = Pick<JobSnapshot, "jobId" | "label" | "status" | "durationMs"> & {
+	summarySavings?: string;
+};
 export const JOB_ACTIVITY_EVENT = "foreman:job-activity";
 export const JOB_STATUS_KEY = "foreman-jobs";
 export interface JobActivity {
@@ -30,6 +33,7 @@ export function isTerminalJobStatus(status: JobStatus): boolean {
 }
 
 export type JobSpec = {
+	summarize?: Summarizer;
 	command: string;
 	cwd: string;
 	label?: string;
@@ -37,6 +41,8 @@ export type JobSpec = {
 };
 
 export type JobSnapshot = {
+	summary?: OutputSummary;
+	summarizing?: boolean;
 	jobId: string;
 	command: string;
 	label: string;

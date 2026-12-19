@@ -95,8 +95,14 @@ export function registerJobsExtension(
 			// Restore and shutdown also persist terminal records. Publish only live
 			// transitions, and never broadcast a command or captured output.
 			const { jobId, label, status, durationMs } = record.snapshot;
-			if (context && isTerminalJobStatus(status))
-				pi.events.emit(JOB_FINISHED_EVENT, { jobId, label, status, durationMs });
+			if (context && !record.snapshot.summarizing && isTerminalJobStatus(status))
+				pi.events.emit(JOB_FINISHED_EVENT, {
+					jobId,
+					label,
+					status,
+					durationMs,
+					summarySavings: record.snapshot.summary?.savings,
+				});
 		},
 	};
 	const manager = options.createManager?.(managerOptions) ?? new JobManager(managerOptions);

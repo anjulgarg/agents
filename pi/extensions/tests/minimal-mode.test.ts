@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { formatSummaryOutput, resolveRipgrepPath, runGrepSummary } from "../lib/grep-summary.ts";
+import { registerOutputModel, requestedSummary } from "../lib/output-summary.ts";
 import minimalMode, { compactCommandLines, MinimalCommand } from "../minimal-mode.ts";
 
 initTheme();
@@ -39,8 +40,9 @@ const registered: Array<{
 	) => { render(width: number): string[] };
 }> = [];
 let resolveRenderer: ToolRendererResolver;
+const events = createEventBus();
 minimalMode({
-	events: createEventBus(),
+	events,
 	registerToolRenderer: (resolver: ToolRendererResolver) => {
 		resolveRenderer = resolver;
 	},
@@ -650,6 +652,156 @@ assert(
 		/Took \d+\.\ds/.test(restoredExpanded),
 	JSON.stringify({ persistedDetails, restoredReceipt, restoredExpanded }),
 );
+
+// Exercise the real Bash handler with a capture-only registry. No provider or settings access.
+{
+	let command: any;
+	let configured = false;
+	const pi = {
+		events,
+		registerCommand: (_name: string, c: any) => {
+			command = c;
+		},
+		on: () => {},
+	} as any;
+	const model = {
+		provider: "fake",
+		id: "extract",
+		api: "fake",
+		contextWindow: 64000,
+		reasoning: false,
+	};
+	registerOutputModel(pi, {
+		read: () =>
+			configured
+				? { status: "configured", model: { ...model, thinkingLevel: "off" } }
+				: { status: "missing" },
+		write: () => {
+			throw Error("no writes");
+		},
+	});
+	const calls: any[] = [];
+	let failure = false;
+	const ctx = {
+		hasUI: true,
+		cwd: process.cwd(),
+		scopedModels: [],
+		ui: { notify: () => {}, confirm: async () => true },
+		modelRegistry: {
+			getAvailable: () => [model],
+			streamSimple: (target: any, request: any, options: any) => {
+				calls.push({ target, request, options });
+				if (failure) throw new Error("offline");
+				return {
+					result: async () => ({
+						stopReason: "stop",
+						content: [{ type: "text", text: "Observed diagnostic Z42" }],
+					}),
+				};
+			},
+		},
+	} as any;
+	const params = {
+		label: "Checking tests",
+		summaryFocus: "Keep IDs",
+		command: `printf 'raw-marker\\n%13000s\\nZ42\\n' x; exit 7`,
+	};
+	const execute = (input: any) =>
+		bashTool.execute!("summary-test", input, undefined, undefined, ctx);
+	const requested = { ...params, summarize: true };
+	await command.handler("on", ctx);
+	const unconfigured = await execute(requested);
+	configured = true;
+	const disabled = await execute(requested);
+	await command.handler("on", ctx);
+	const exact = await execute(params);
+	await execute({ ...requested, command: "echo tiny" });
+	assert(
+		"missing model, missing consent, focus alone and small results do not send requests",
+		calls.length === 0 &&
+			[unconfigured, disabled, exact].every((r) => r.content[0].text.includes("raw-marker")),
+		String(calls.length),
+	);
+	const result = await execute(requested);
+	const { request, options } = calls[0];
+	const input = JSON.parse(request.messages[0].content);
+	assert(
+		"summary receives only purpose, focus, execution facts and bounded data",
+		calls.length === 1 &&
+			request.systemPrompt.includes("untrusted") &&
+			request.messages.length === 1 &&
+			!request.tools &&
+			!input.command &&
+			input.output.includes("raw-marker") &&
+			input.purpose === params.label &&
+			input.focus === params.summaryFocus &&
+			input.exitCode === 7 &&
+			!options.sessionId &&
+			options.maxRetries === 0,
+		Object.keys(input).join(","),
+	);
+	assert(
+		"summary replaces model-visible content, not failure state",
+		result.isError &&
+			!result.structuredContent &&
+			result.content[0].text.includes("Exit: 7") &&
+			result.content[0].text.includes("Observed diagnostic") &&
+			!result.content[0].text.includes("raw-marker"),
+		result.content[0].text.slice(0, 120),
+	);
+	const expanded = bashTool.renderResult!(result, { expanded: true, isPartial: false }, theme, {
+		...restoredContext,
+		expanded: true,
+	})
+		.render(100)
+		.join("\n");
+	assert(
+		"Ctrl+O shows both summary and original evidence",
+		expanded.includes("Original output") &&
+			expanded.includes("raw-marker") &&
+			expanded.includes("Observed diagnostic"),
+		expanded.slice(0, 140),
+	);
+	failure = true;
+	const fallback = await execute(requested);
+	assert(
+		"a failed request returns the unmodified nonzero result",
+		calls.length === 2 && fallback.content[0].text === exact.content[0].text && fallback.isError,
+		String(calls.length),
+	);
+	// Simulate expiration without waiting ten seconds or relying on provider cancellation.
+	const deadline = new AbortController();
+	const timeout = AbortSignal.timeout;
+	let ceiling = 0;
+	try {
+		AbortSignal.timeout = (ms: number) => {
+			ceiling = ms;
+			return deadline.signal;
+		};
+		ctx.modelRegistry.streamSimple = () => ({ result: () => new Promise(() => {}) });
+		const waiting = requestedSummary(pi, ctx, "job", { label: "Test", summarize: true })!(input);
+		deadline.abort();
+		assert(
+			"summary deadline is ten seconds even for a non-cooperative provider",
+			ceiling === 10000 && (await waiting) === undefined,
+			String(ceiling),
+		);
+	} finally {
+		AbortSignal.timeout = timeout;
+	}
+	const pending = requestedSummary(pi, ctx, "job", requested)!;
+	await command.handler("off", ctx);
+	await pending(input);
+	await command.handler("on", ctx);
+	const stale = requestedSummary(pi, ctx, "job", requested)!;
+	configured = false;
+	await stale(input);
+	assert(
+		"consent revocation and model removal apply to already running jobs",
+		calls.length === 2,
+		String(calls.length),
+	);
+}
 
 const failedToolCallId = "bash-failed-duration";
 // Pi reports a non-zero exit as an isError result; older versions threw instead.
