@@ -1,20 +1,23 @@
-import { clampThinkingLevel, type Api, type Model } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, type Api, type Model, type Usage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
 import { Type } from "typebox";
 import { withCancellation } from "./direct-completion.ts";
 
+export const LARGE_OUTPUT_TOKENS = 1_500;
+
 export const summaryParams = {
 	summarize: Type.Optional(
 		Type.Boolean({
 			description:
-				"Use summarize: true when you expect large, repetitive logs or diagnostics, a lossy summary is enough, and sharing the output with the compaction model is safe. Omit for sensitive output, code, diffs, or exact evidence.",
+				"Prefer summarize: true for long repetitive test, build or lint logs when a summary is enough and sharing with the approved model is safe. Omit for code, diffs, sensitive output, exact evidence or when a short job completion notice suffices.",
 		}),
 	),
 	summaryFocus: Type.Optional(
 		Type.String({
 			maxLength: 256,
-			description: "Optional facts to preserve when summarizing. Defaults to label.",
+			description:
+				"Facts to preserve, e.g. test counts, failing cases, paths and line numbers. Defaults to label.",
 		}),
 	),
 };
@@ -33,7 +36,9 @@ export interface SummaryInput {
 	truncated: boolean;
 }
 export type Summarizer = (input: SummaryInput) => Promise<OutputSummary | undefined>;
+type RecordSummary = (used: boolean, usage?: Usage) => void;
 interface Approval {
+	record: RecordSummary;
 	resolve: () => Model<Api> | undefined;
 	signal: AbortSignal;
 }
@@ -46,13 +51,18 @@ export function summaryTarget(model: Model<Api>): string {
 }
 
 /** The session bus shares permission across extension instances, never the captured output. */
-export function bindOutputSummaries(pi: ExtensionAPI, approved: () => Model<Api> | undefined) {
+export function bindOutputSummaries(
+	pi: ExtensionAPI,
+	approved: () => Model<Api> | undefined,
+	record: RecordSummary,
+) {
 	const controller = new AbortController();
 	const unsubscribe = pi.events?.on(APPROVAL, (data) => {
 		const model = approved();
 		if (!model) return;
 		const target = summaryTarget(model);
 		(data as { approval?: Approval }).approval = {
+			record,
 			signal: controller.signal,
 			resolve: () => {
 				const current = approved();
@@ -87,6 +97,7 @@ export function requestedSummary(
 			model,
 			{ tool, purpose: params.label, focus: params.summaryFocus?.trim() || params.label, ...input },
 			signal ? AbortSignal.any([signal, approval.signal]) : approval.signal,
+			approval.record,
 		);
 	};
 }
@@ -96,9 +107,12 @@ export async function summarizeOutput(
 	model: Model<Api>,
 	input: SummaryInput & { tool: string; purpose?: string; focus?: string },
 	signal: AbortSignal,
+	record?: RecordSummary,
 ): Promise<OutputSummary | undefined> {
 	const tokens = Math.ceil(input.output.length / 4);
-	if (signal.aborted || tokens < 3000 || tokens + 1600 > model.contextWindow) return;
+	if (signal.aborted || tokens < LARGE_OUTPUT_TOKENS || tokens + 1600 > model.contextWindow) return;
+	let usage: Usage | undefined;
+	let used = false;
 	try {
 		const deadline = AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]);
 		const effort = clampThinkingLevel(model, "minimal");
@@ -121,6 +135,7 @@ export async function summarizeOutput(
 				.result(),
 			deadline,
 		);
+		usage = response.usage;
 		if (
 			deadline.aborted ||
 			response.stopReason !== "stop" ||
@@ -138,11 +153,14 @@ export async function summarizeOutput(
 			/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text)
 		)
 			return;
+		used = true;
 		return {
 			text,
 			savings: `~${+(tokens / 1000).toFixed(1)}k → ${Math.ceil(text.length / 4)} tokens`,
 		};
 	} catch {
 		return;
+	} finally {
+		record?.(used, usage);
 	}
 }

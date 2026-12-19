@@ -622,6 +622,7 @@ async function diagnosticsTests(): Promise<void> {
 		details: { originalOutput: "y".repeat(40_000), summarySavings: "~10k → 4 tokens" },
 	});
 	const stats = summarizeToolOutput([
+		{ role: "assistant", content: [{ type: "toolCall", name: "bash", id: "a", arguments: {} }] },
 		toolResult("a", "bash", big),
 		toolResult("b", "read", "r".repeat(400)),
 		toolResult("c", "read", "r".repeat(400)),
@@ -648,8 +649,27 @@ async function diagnosticsTests(): Promise<void> {
 		stats.summaries.outputs === 2 &&
 			stats.summaries.savedTokens ===
 				10_000 - Math.ceil(("short summary".length + 0) / 4) + 4_900 &&
-			stats.largeUnsummarized === 1,
+			stats.largeBash.total === 2 &&
+			stats.largeBash.summarized === 1 &&
+			stats.largeBash.skipped === 1,
 		JSON.stringify(stats.summaries),
+	);
+
+	const requested = summarizeToolOutput([
+		{
+			role: "assistant",
+			content: [{ type: "toolCall", name: "bash", id: "exact", arguments: { summarize: true } }],
+		},
+		toolResult("exact", "bash", "x".repeat(6_000)),
+		toolResult("small", "bash", "x".repeat(5_996)),
+		toolResult("unknown", "bash", big),
+	] as any);
+	assert(
+		"unknown calls aren't classified as skipped or failed",
+		requested.largeBash.total === 2 &&
+			requested.largeBash.requestedWithoutSummary === 1 &&
+			requested.largeBash.skipped === 0,
+		JSON.stringify(requested),
 	);
 
 	// --- branch usage: input-weighted cache rate, uncached requests, recorded auxiliary ---
@@ -874,6 +894,13 @@ async function diagnosticsTests(): Promise<void> {
 		estimatedTokens: 20_000,
 		compaction: {
 			strategy: "adaptive",
+			toolSummaries: {
+				available: true,
+				attempts: 2,
+				used: 1,
+				priced: 1,
+				usage: { ...branchUsage.conversation, cost: 0.04, billed: false },
+			},
 			checkpoint: "ready" as const,
 			checkpointsStarted: 2,
 			checkpointsFailed: 0,
@@ -897,7 +924,7 @@ async function diagnosticsTests(): Promise<void> {
 		hints.length === 3 &&
 			hints[0].includes("85% full") &&
 			hints.some((h) => /^Tool output is 71% of context/.test(h)) &&
-			hints.some((h) => h.includes("Tool output summaries in /compaction-model")),
+			hints.some((h) => h.includes("summarize: true")),
 		JSON.stringify(hints),
 	);
 	assert(
@@ -908,6 +935,27 @@ async function diagnosticsTests(): Promise<void> {
 		"",
 	);
 	const rows = Object.fromEntries(diagnosticRows(diagnostics));
+	assert(
+		"adoption and partial pricing are labeled separately",
+		rows["Large Bash"].join(" ") === "1/2 summarized 1 not requested" &&
+			rows["Summary calls"].join(" ").includes("1 fell back ~$0.04 (1/2 priced)"),
+		JSON.stringify(rows),
+	);
+	const unavailable = diagnosticHints({
+		...diagnostics,
+		compaction: {
+			...diagnostics.compaction,
+			toolSummaries: { ...diagnostics.compaction.toolSummaries, available: false },
+		},
+	});
+	assert(
+		"only suggest settings for unavailable summaries",
+		unavailable.some((h) => h.includes("/compaction-model")) &&
+			!diagnosticHints({ ...diagnostics, compaction: undefined }).some((h) =>
+				h.includes("/compaction-model"),
+			),
+		JSON.stringify(unavailable),
+	);
 	assert(
 		"rows report cache, timing, checkpoints and unused checkpoint spend",
 		rows.Cache[0] === "Branch: 32% read" &&

@@ -6,6 +6,7 @@
  */
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
+import { LARGE_OUTPUT_TOKENS } from "./output-summary.ts";
 
 /** Pull request on the shared event bus; the compaction extension fills `telemetry`. */
 export const COMPACTION_TELEMETRY_EVENT = "foreman:compaction-telemetry";
@@ -34,6 +35,14 @@ export interface CompactionTelemetry {
 	discarded: number;
 	/** Generation usage of checkpoints that were never reused: spend no session entry records. */
 	unusedCheckpointUsage: UsageTotals;
+	/** Bash and job summary calls since session start, not reconstructed from old results. */
+	toolSummaries?: {
+		available: boolean;
+		attempts: number;
+		used: number;
+		priced: number;
+		usage: UsageTotals;
+	};
 }
 
 export function emptyUsage(): UsageTotals {
@@ -201,11 +210,13 @@ export interface ToolOutputStats {
 	rows: ToolOutputRow[];
 	totalTokens: number;
 	summaries: SummarySavings;
-	/** Successful bash outputs of at least 3k estimated tokens that were not summarized. */
-	largeUnsummarized: number;
+	largeBash: {
+		total: number;
+		summarized: number;
+		requestedWithoutSummary: number;
+		skipped: number;
+	};
 }
-
-const LARGE_OUTPUT_TOKENS = 3_000;
 
 /** Parses the output-summary savings label, e.g. "~12.3k → 300 tokens". */
 export function parseSavings(label: unknown): number | undefined {
@@ -233,8 +244,15 @@ export function summarizeToolOutput(messages: readonly AgentMessage[]): ToolOutp
 	let totalTokens = 0;
 	let outputs = 0;
 	let savedTokens = 0;
-	let largeUnsummarized = 0;
+	const largeBash = { total: 0, summarized: 0, requestedWithoutSummary: 0, skipped: 0 };
+	const requests = new Map<string, boolean>();
 	for (const message of messages) {
+		if (message?.role === "assistant") {
+			for (const block of message.content) {
+				if (block.type === "toolCall" && block.name === "bash")
+					requests.set(block.id, block.arguments?.summarize === true);
+			}
+		}
 		if (message?.role !== "toolResult") continue;
 		const tool =
 			typeof message.toolName === "string" && message.toolName ? message.toolName : "tool";
@@ -244,7 +262,6 @@ export function summarizeToolOutput(messages: readonly AgentMessage[]): ToolOutp
 		row.calls += 1;
 		row.tokens += tokens;
 		byTool.set(tool, row);
-		if (message.isError) continue;
 		const details = message.details as
 			| { originalOutput?: unknown; summarySavings?: unknown; summary?: { savings?: unknown } }
 			| undefined;
@@ -252,16 +269,31 @@ export function summarizeToolOutput(messages: readonly AgentMessage[]): ToolOutp
 		if (typeof details?.originalOutput === "string")
 			saved = Math.max(0, Math.ceil(details.originalOutput.length / 4) - tokens);
 		else saved = parseSavings(details?.summarySavings ?? details?.summary?.savings);
+		// The Bash wrapper can summarize non-zero exits too. Count those when a
+		// summary was actually returned, not arbitrary tool error messages.
+		if (message.isError && !details?.summarySavings) continue;
+		const first = message.content[0];
+		const original = details?.originalOutput ?? (first?.type === "text" ? first.text : undefined);
+		if (
+			tool === "bash" &&
+			typeof original === "string" &&
+			Math.ceil(original.length / 4) >= LARGE_OUTPUT_TOKENS
+		) {
+			largeBash.total++;
+			if (saved !== undefined) largeBash.summarized++;
+			else if (requests.get(message.toolCallId)) largeBash.requestedWithoutSummary++;
+			else if (requests.has(message.toolCallId)) largeBash.skipped++;
+		}
 		if (saved !== undefined) {
 			outputs += 1;
 			savedTokens += saved;
-		} else if (tool === "bash" && tokens >= LARGE_OUTPUT_TOKENS) largeUnsummarized += 1;
+		}
 	}
 	return {
 		rows: [...byTool.values()].sort((a, b) => b.tokens - a.tokens),
 		totalTokens,
 		summaries: { outputs, savedTokens },
-		largeUnsummarized,
+		largeBash,
 	};
 }
 
@@ -440,9 +472,15 @@ export function diagnosticHints(d: ContextDiagnostics): string[] {
 		hints.push(
 			`Tool output is ${Math.round(share * 100)}% of context, most from ${d.toolOutput.rows[0].tool}.`,
 		);
-	if (d.toolOutput.largeUnsummarized > 0)
-		hints.push(
-			`${d.toolOutput.largeUnsummarized} large bash output${d.toolOutput.largeUnsummarized === 1 ? "" : "s"} not summarized; summarize: true needs Tool output summaries in /compaction-model.`,
-		);
+	const bash = d.toolOutput.largeBash;
+	const summaries = d.compaction?.toolSummaries;
+	if (bash.total > bash.summarized && summaries) {
+		if (!summaries.available)
+			hints.push("Tool output summaries currently off or unavailable. Check /compaction-model.");
+		else if (bash.skipped)
+			hints.push(
+				"For safe, repetitive Bash logs, use summarize: true. Keep exact evidence unchanged.",
+			);
+	}
 	return hints.slice(0, 3);
 }

@@ -17,6 +17,7 @@ Use plain English. If a technical term matters, explain it briefly.
 - Ask only about choices that change the outcome or risk. Honor decisions already made.
 - Follow through until the task is complete. If something is blocked, finish what you can and explain what you need.
 - Match research and specialist reviews to the uncertainty and risk.
+- For long, repetitive test, build or lint logs, prefer `summarize: true` when safe to share with the approved model. Use `summaryFocus` for counts and failures. Skip it for sensitive output, exact evidence, or when a short job notice suffices.
 - Avoid rereading unchanged files. Limit command output while preserving useful diagnostics.
 - Make the smallest maintainable change. Avoid unrelated refactoring and unnecessary dependencies.
 

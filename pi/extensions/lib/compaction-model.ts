@@ -220,18 +220,29 @@ export function registerCompactionModel(
 	registerCompactionReceipt(pi);
 	let session: ExtensionContext | undefined;
 	let stopSummaries: (() => void) | undefined;
+	function summaryModel(ctx: ExtensionContext) {
+		try {
+			const state = store.read();
+			if (state.status !== "configured" || !state.model?.toolSummaryTarget) return;
+			const model = resolve(catalog(ctx), state.model);
+			return model && summaryTarget(model) === state.model.toolSummaryTarget ? model : undefined;
+		} catch {
+			return;
+		}
+	}
 	function bindSummaries(ctx: ExtensionContext) {
 		stopSummaries?.();
-		stopSummaries = bindOutputSummaries(pi, () => {
-			try {
-				const state = store.read();
-				if (state.status !== "configured" || !state.model?.toolSummaryTarget) return;
-				const model = resolve(catalog(ctx), state.model);
-				return model && summaryTarget(model) === state.model.toolSummaryTarget ? model : undefined;
-			} catch {
-				return;
-			}
-		});
+		// Capture the session counters so a late result cannot charge a replacement session.
+		const stats = telemetry.summaries;
+		stopSummaries = bindOutputSummaries(
+			pi,
+			() => summaryModel(ctx),
+			(used, usage) => {
+				stats.attempts++;
+				if (used) stats.used++;
+				if (addUsage(stats.usage, usage) && usage && usage.cost?.total > 0) stats.priced++;
+			},
+		);
 	}
 
 	// Strategy overrides last for one session. A new generation drops deferred
@@ -263,6 +274,7 @@ export function registerCompactionModel(
 		misses: 0,
 		discarded: 0,
 		unused: emptyUsage(),
+		summaries: { attempts: 0, used: 0, priced: 0, usage: emptyUsage() },
 	});
 	let telemetry = newTelemetry();
 	/** A reused checkpoint offered to Pi, awaiting session_compact or its failure. */
@@ -289,6 +301,11 @@ export function registerCompactionModel(
 			misses: telemetry.misses,
 			discarded: telemetry.discarded,
 			unusedCheckpointUsage: { ...telemetry.unused },
+			toolSummaries: {
+				...telemetry.summaries,
+				usage: { ...telemetry.summaries.usage },
+				available: !!session && !!summaryModel(session),
+			},
 		};
 		(data as { telemetry?: CompactionTelemetry }).telemetry = snapshot;
 	};
@@ -296,11 +313,11 @@ export function registerCompactionModel(
 	pi.on("session_start", (_, ctx) => {
 		generation += 1;
 		session = ctx;
-		bindSummaries(ctx);
 		strategy = DEFAULT_STRATEGY;
 		pending = undefined;
 		discardCheckpoint(true, false);
 		telemetry = newTelemetry();
+		bindSummaries(ctx);
 		proposed = undefined;
 		stopTelemetry?.();
 		stopTelemetry = pi.events?.on(COMPACTION_TELEMETRY_EVENT, answerTelemetry);

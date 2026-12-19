@@ -708,6 +708,7 @@ assert(
 					result: async () => ({
 						stopReason: "stop",
 						content: [{ type: "text", text: "Observed diagnostic Z42" }],
+						usage: { input: 3400, output: 8, cost: { total: 0.012 } },
 					}),
 				};
 			},
@@ -716,13 +717,19 @@ assert(
 	const params = {
 		label: "Checking tests",
 		summaryFocus: "Keep IDs",
-		command: `printf 'raw-marker\\n%13000s\\nZ42\\n' x; exit 7`,
+		command: `printf 'raw-marker\\n%6500s\\nZ42\\n' x; exit 7`,
 	};
 	const execute = (input: any) =>
 		bashTool.execute!("summary-test", input, undefined, undefined, ctx);
 	const requested = { ...params, summarize: true };
 	handlers.get("session_start")({}, ctx);
+	const summaryStats = () => {
+		const snapshot: { telemetry?: any } = {};
+		events.emit("foreman:compaction-telemetry", snapshot);
+		return snapshot.telemetry.toolSummaries;
+	};
 	const unconfigured = await execute(requested);
+	assert("summary status matches unavailable target", !summaryStats().available, "");
 	await command.handler("fake/extract off", ctx);
 	const disabled = await execute(requested);
 	await command.handler("", ctx);
@@ -737,7 +744,7 @@ assert(
 	);
 	consent = true;
 	const exact = await execute(params);
-	await execute({ ...requested, command: "echo tiny" });
+	await execute({ ...requested, command: "printf '%5996s' x" });
 	assert(
 		"missing model, missing consent, focus alone and small results do not send requests",
 		calls.length === 0 &&
@@ -754,6 +761,7 @@ assert(
 			request.messages.length === 1 &&
 			!request.tools &&
 			!input.command &&
+			input.output.length < 12_000 &&
 			input.output.includes("raw-marker") &&
 			input.purpose === params.label &&
 			input.focus === params.summaryFocus &&
@@ -791,6 +799,16 @@ assert(
 		calls.length === 2 && fallback.content[0].text === exact.content[0].text && fallback.isError,
 		String(calls.length),
 	);
+	const stats = summaryStats();
+	assert(
+		"counts only attempted summaries and known costs",
+		stats.available &&
+			stats.attempts === 2 &&
+			stats.used === 1 &&
+			stats.priced === 1 &&
+			stats.usage.cost === 0.012,
+		JSON.stringify(stats),
+	);
 	// Simulate expiration without waiting ten seconds or relying on provider cancellation.
 	const deadline = new AbortController();
 	const timeout = AbortSignal.timeout;
@@ -801,7 +819,10 @@ assert(
 			return deadline.signal;
 		};
 		ctx.modelRegistry.streamSimple = () => ({ result: () => new Promise(() => {}) });
-		const waiting = requestedSummary(pi, ctx, "job", { label: "Test", summarize: true })!(input);
+		const summarizeJob = requestedSummary(pi, ctx, "job", { label: "Test", summarize: true })!;
+		await summarizeJob({ ...input, output: "x".repeat(5_996) });
+		assert("1,499 tokens skip summarization", ceiling === 0, String(ceiling));
+		const waiting = summarizeJob({ ...input, output: "x".repeat(6_000) });
 		deadline.abort();
 		assert(
 			"summary deadline is ten seconds even for a non-cooperative provider",
@@ -811,6 +832,11 @@ assert(
 	} finally {
 		AbortSignal.timeout = timeout;
 	}
+	assert(
+		"timed-out job increments attempts without adding cost",
+		summaryStats().attempts === 3 && summaryStats().used === 1 && summaryStats().priced === 1,
+		JSON.stringify(summaryStats()),
+	);
 	const pending = requestedSummary(pi, ctx, "job", requested)!;
 	await command.handler("", ctx);
 	await pending(input);
@@ -823,6 +849,8 @@ assert(
 		calls.length === 2 && prompts === 3,
 		String(calls.length),
 	);
+	handlers.get("session_start")({}, ctx);
+	assert("summary counters reset on session replacement", summaryStats().attempts === 0, "");
 }
 
 const failedToolCallId = "bash-failed-duration";

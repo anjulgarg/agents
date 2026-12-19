@@ -739,6 +739,18 @@ export function diagnosticRows(d: ContextDiagnostics): Array<[string, string[]]>
 				]
 			: ["none in context"],
 	]);
+	const bash = d.toolOutput.largeBash;
+	if (bash.total)
+		rows.push([
+			"Large Bash",
+			[
+				`${bash.summarized}/${bash.total} summarized`,
+				...(bash.skipped ? [`${bash.skipped} not requested`] : []),
+				...(bash.requestedWithoutSummary
+					? [`${bash.requestedWithoutSummary} requested but not summarized`]
+					: []),
+			],
+		]);
 	const sums = d.toolOutput.summaries;
 	rows.push([
 		"Summaries",
@@ -749,6 +761,21 @@ export function diagnosticRows(d: ContextDiagnostics): Array<[string, string[]]>
 				]
 			: ["none in context"],
 	]);
+	const summary = d.compaction?.toolSummaries;
+	if (summary?.attempts)
+		rows.push([
+			"Summary calls",
+			[
+				"since load",
+				`${summary.used}/${summary.attempts} used`,
+				...(summary.attempts > summary.used
+					? [`${summary.attempts - summary.used} fell back`]
+					: []),
+				summary.priced
+					? `${formatCost(summary.usage)}${summary.priced < summary.attempts ? ` (${summary.priced}/${summary.attempts} priced)` : ""}`
+					: "cost unknown",
+			],
+		]);
 	const { cache, recentCache } = d.usage;
 	if (cache.rate === null) rows.push(["Cache", ["no reported prompt usage"]]);
 	else {

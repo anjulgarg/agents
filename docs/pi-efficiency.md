@@ -61,7 +61,7 @@ otherwise `label` supplies the focus. Omit `summarize` for exact evidence or sen
 The approved provider **receives the captured output without secret screening**, plus purpose,
 focus and execution metadata, not the conversation, tool definitions or a separate command field.
 
-Below roughly 3,000 tokens (four characters per token) the original path is unchanged. Larger
+Below roughly 1,500 tokens (four characters per token) the original path is unchanged. Larger
 requests use a separate tool-free extraction prompt, minimal supported reasoning and standard
 speed. Errors, incomplete replies and a 10-second timeout fall back to the ordinary Bash result or short job
 wake without rerunning the command. Exit status comes from the process, not the summary.
@@ -78,6 +78,15 @@ to close. Reopen to refresh. The inspector does not send prompts, run tools or s
 - **Tool output and summaries** use the active context after compaction. Token counts and savings
   are estimates from tool results and their summary metadata, not provider billing. Request-only
   changes such as duplicate-read masking can make actual input smaller.
+- **Large Bash** counts active Bash results at or above the 1,500-token threshold, using the
+  original size for summarized results. It separates calls that did not request a summary from
+  requests that returned the original output. Calls without matching arguments are unclassified.
+  Tool errors without a summary are excluded. Current model availability does not establish why
+  a past result was not summarized.
+- **Summary calls** counts Bash and job summary attempts since load, including failed requests
+  and timeouts that fell back. It excludes calls skipped before sending, such as small outputs.
+  Costs cover only attempts with reported prices. The counters reset on session reload, not
+  compaction. A job’s short completion notice is not a large Bash result.
 - **Cache reuse** compares the current branch with its last 10 assistant requests that have complete
   prompt counts and at least one prompt token. It divides cache reads by all prompt tokens,
   including writes. Uncached means no cache reads were reported, not that we know why.
