@@ -98,9 +98,7 @@ assert(
 	planningContext?.systemPrompt === undefined &&
 		planningContext?.message?.display === false &&
 		String(planningContext?.message?.content).includes("[PLAN MODE ACTIVE]") &&
-		String(planningContext?.message?.content).includes("### Direct work") &&
-		String(planningContext?.message?.content).includes("### Short plan") &&
-		String(planningContext?.message?.content).includes("### Detailed plan") &&
+		String(planningContext?.message?.content).includes("## Plan fidelity") &&
 		String(planningContext?.message?.content).includes(
 			"Never ask separately for permission to draft",
 		) &&

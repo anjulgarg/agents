@@ -43,3 +43,4 @@ Use plain English. If a technical term matters, explain it briefly.
 - For complex or high-risk work, agree on the design first. Then prepare the detailed plan and seek approval to execute it.
 - Save a plan file only for complex work or on request. Skip any separate permission to draft the plan.
 - Respect planning-only requests and read-only modes. Revisit approval if scope or risk materially changes.
+- An explicit request to implement an agreed design counts as plan approval. Risks the user already chose do not need approval again.

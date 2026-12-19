@@ -1,45 +1,20 @@
 ---
 name: foreman-plan
-description: Choose a planning depth for features, refactors, migrations and design decisions. Use for planning requests and implementation handoffs.
+description: Write an implementation plan document or a handoff for subagents. Use only when the user asks for a written plan or when work will be delegated to other agents. Not for deciding whether to plan before implementing.
 ---
 
 # foreman-plan
 
-Inspect the relevant code, constraints and tests first. Choose the lightest workflow that covers the risk.
-Ask only questions whose answers could change the outcome, scope or safety. Reuse decisions and approvals
-the user already gave for this scope.
+Write a plan that another engineer or agent can execute without repeated clarification. Inspect the
+relevant code, constraints and tests first. Reuse decisions and approvals the user already gave.
 
-## Choose the workflow
-
-### Direct work
-
-For a clear, reversible fix or small refactor that follows an established pattern, implement and verify
-without asking for a plan or design approval. If the user asked only for a plan, give the approach and
-verification in a sentence or two and stop.
-
-### Short plan
-
-For an ordinary feature or moderate refactor, describe the change, boundaries and verification in a few
-lines of chat. Recommend an approach and mention alternatives only when the choice matters. Ask once
-for approval to execute the plan. On approval, proceed within scope.
-
-### Detailed plan
-
-For changes spanning systems, migrations, breaking contracts, sensitive data or costly reversals,
-first explain the proposed design, material trade-offs and risks. Obtain design approval before preparing
-the detailed plan. Once the design is agreed, prepare and validate the plan directly. Summarize the
-outcomes, verification and rollback in chat. Ask for approval to execute the plan.
-
-## Approval and scope
-
-- Never ask separately for permission to draft the plan. Design approval alone does not authorize implementation.
-- For an implementation request, plan approval authorizes execution within scope. Verify and report the result.
-- Revisit only material changes to scope or risk. Preserve required safety checks and authorization for external actions.
-- For planning-only requests, deliver the requested plan and stop. In a read-only mode, keep it in chat and wait for the explicit execution control.
+This skill does not decide when to plan or ask for approval. Follow the planning rules in the active
+instructions. When the user asked you to implement and you will do the work yourself, do not write a
+handoff document; implement and verify.
 
 ## Plan documents
 
-Save a file only for complex work or an explicit file request, and only when writes are allowed.
+Save a file only on request or for a handoff to other agents, and only when writes are allowed.
 For a requested small plan, save the concise version without expanding it into a full handoff.
 Follow the repository's conventions or use `docs/plans/YYYY-MM-DD-<topic>.md`.
 When saving a plan, report its path and summarize the scope in one sentence.

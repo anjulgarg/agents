@@ -6,7 +6,7 @@ Read-only exploration mode for safe code analysis.
 
 - **Tool policy**: Checks each action before execution, including deferred tools
 - **Bash allowlist**: Only read-only bash commands are allowed
-- **Foreman planning workflow**: Uses the active `foreman-plan` skill to match planning depth to risk
+- **Foreman planning workflow**: Matches planning depth to risk and adds the active `foreman-plan` skill's plan-writing guidance
 - **Plan extraction**: Extracts the final numbered execution summary from `Plan:` sections
 - **Approved execution handoff**: Returns the complete approved plan to the parent agent with full tool access
 - **Session persistence**: State survives session resume
