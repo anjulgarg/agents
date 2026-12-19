@@ -1,15 +1,17 @@
+import type { JobFinished } from "../jobs/contracts.ts";
 import type {
 	Theme,
 	ToolExecutionStartEvent,
 	ToolExecutionEndEvent,
 } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { sliceByColumn, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { stripVTControlCharacters } from "node:util";
 import { normalizeSearchQueries } from "./web-search-queries.ts";
 import { diffStats } from "./diff-stats.ts";
 
 const BASH_HOLD_MS = 1_000;
 export const ACTION_ROWS = 4;
+const CHILD_LINES = 5;
 export const MINIMAL_TOOL_NAMES = ["read", "bash", "write", "edit", "find", "grep", "ls"] as const;
 export const QUIET_TOOL_NAMES = new Set<string>([
 	...MINIMAL_TOOL_NAMES,
@@ -39,7 +41,7 @@ export function activityLabel(value: unknown): string {
 
 // A preview is optional. Withhold the whole line rather than trying to parse
 // shell quoting around a possible credential. Never persist this display text.
-function commandPreview(value: unknown, partial = false): string {
+function commandPreview(value: unknown, partial = false): string | null {
 	if (typeof value !== "string") return "";
 	const command = stripVTControlCharacters(value)
 		.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
@@ -49,15 +51,15 @@ function commandPreview(value: unknown, partial = false): string {
 			command,
 		)
 	)
-		return "[command hidden]";
+		return null;
 	if (partial) {
 		// Screen the entire available prefix first. Withhold the unfinished word
 		// (e.g. URL userinfo) until a boundary or toolcall_end confirms it.
 		const end = /\s$/.test(value) ? command.length : command.lastIndexOf(" ");
 		if (end <= 0) return "";
-		return truncateToWidth(`${command.slice(0, end)} …`, 512, "…");
+		return `${command.slice(0, end)} …`;
 	}
-	return truncateToWidth(command, 512, "…");
+	return command;
 }
 
 type BashBatch = { total: number; running: number; failed: number };
@@ -68,7 +70,7 @@ type Action = {
 	path?: string;
 	group?: "read" | "search";
 	batch?: BashBatch;
-	command?: string;
+	command?: string | null; // null hides the child; an empty string is still streaming.
 	lines?: number;
 	queryCount?: number;
 	stats?: ReturnType<typeof diffStats>;
@@ -77,7 +79,7 @@ type Action = {
 
 function describe({ toolName, args }: ToolExecutionStartEvent): Action | undefined {
 	const label = activityLabel(args?.label);
-	const path = activityLabel(args?.path);
+	const path = cleanLabel(args?.path);
 	const file = typeof args?.path === "string" ? activityLabel(args.path.split(/[\\/]/).pop()) : "";
 	switch (toolName) {
 		case "read":
@@ -99,7 +101,7 @@ function describe({ toolName, args }: ToolExecutionStartEvent): Action | undefin
 			return {
 				kind: "search",
 				label: toolName === "ls" ? "Directory" : "Project",
-				path: activityLabel(args?.pattern) || path,
+				path: cleanLabel(args?.pattern) || path,
 				group: "search",
 			};
 		case "codex_web_search":
@@ -125,6 +127,7 @@ function describe({ toolName, args }: ToolExecutionStartEvent): Action | undefin
 			if (!name) return undefined;
 			return {
 				kind: name.startsWith("mcp__") ? "mcp" : name,
+				path: cleanLabel(args?.label),
 				label: label || (visibleWidth(name) > 8 ? name : ""),
 			};
 		}
@@ -147,6 +150,24 @@ function inlineChild(action: Action, single: boolean): string {
 	} else if (action.failed === false && action.lines !== undefined)
 		detail += ` · ${action.lines} line${action.lines === 1 ? "" : "s"}`;
 	return action.failed === undefined ? detail : `${action.failed ? "✗" : "✓"} ${detail}`;
+}
+
+// Wrap sanitized text before coloring it. Keep the branch connected to its
+// next sibling and only elide content when the last line actually overflows.
+function childLines(text: string, width: number, prefix: string, continuation: string): string[] {
+	const room = width - visibleWidth(prefix);
+	if (room < 2) return [stripVTControlCharacters(truncateToWidth(prefix + text, width, "…"))];
+	const lines: string[] = [];
+	for (let i = 0; i < CHILD_LINES; i++) {
+		const last = i === CHILD_LINES - 1;
+		const chunk = last
+			? stripVTControlCharacters(truncateToWidth(text, room, "…"))
+			: sliceByColumn(text, 0, room, true);
+		lines.push((i === 0 ? prefix : continuation) + chunk);
+		if (last || chunk.length === text.length) break;
+		text = text.slice(chunk.length);
+	}
+	return lines;
 }
 
 function renderAction(action: Action, theme: Theme, width: number): string {
@@ -180,6 +201,7 @@ export class LiveActions {
 	private pending = new Map<string, OrderedAction>();
 	private sequence = 0;
 	private finished: OrderedAction[] = [];
+	private jobCount = 0;
 	private counts = { read: 0, search: 0 };
 	private batch?: BashBatch;
 	private displayed?: { order: number; until: number; title: string; command: string };
@@ -220,7 +242,7 @@ export class LiveActions {
 		if (search) return search.label || fallback || "Searching the web";
 		const done = this.allFinished;
 		const only = this.operations.size === 1;
-		const single = only && this.operations.values().next().value === 1;
+		const single = only && this.operations.values().next().value === 1 && !(done && this.jobCount);
 		const row = single ? (this.pending.values().next().value ?? this.finished[0]) : undefined;
 		const parts: string[] = [];
 		for (const [kind, n] of this.operations) {
@@ -268,6 +290,8 @@ export class LiveActions {
 					);
 			}
 		}
+		if (this.jobCount)
+			parts.push(`finished ${this.jobCount} background job${this.jobCount === 1 ? "" : "s"}`);
 		const text = parts.join(", ") || fallback || "Background jobs";
 		if (done && this.failed)
 			return single
@@ -290,6 +314,7 @@ export class LiveActions {
 		const action = this.pending.get(id);
 		if (
 			!action ||
+			action.command === null ||
 			action.painted ||
 			(action.batch && this.holdingPrevious(action)) ||
 			(action.kind !== "write" && action.kind !== "edit" && !action.batch)
@@ -337,7 +362,7 @@ export class LiveActions {
 			this.freshBatch = false;
 			this.operations.clear();
 			this.additions = this.removals = this.failed = 0;
-			this.finished = [];
+			this.finished = this.finished.filter((row) => row.kind === "job");
 			this.counts = { read: 0, search: 0 };
 		}
 		const previous = this.pending.get(event.toolCallId);
@@ -359,11 +384,11 @@ export class LiveActions {
 			const label = cleanLabel(event.args?.label) || previous?.label || "";
 			action.label =
 				label !== cleanLabel(event.args?.command) &&
-				commandPreview(event.args?.label ?? label) !== "[command hidden]"
+				commandPreview(event.args?.label ?? label) !== null
 					? label
 					: "";
 		} else if (!previous) this.batch = undefined;
-		if (!action.batch || action.command === "[command hidden]") this.displayed = undefined;
+		if (!action.batch || action.command === null) this.displayed = undefined;
 		this.pending.set(event.toolCallId, {
 			...action,
 			order: previous?.order ?? this.sequence++,
@@ -404,9 +429,36 @@ export class LiveActions {
 		return true;
 	}
 
+	finishJob(job: JobFinished): void {
+		const duration = job.durationMs < 100 ? "<0.1s" : `${(job.durationMs / 1000).toFixed(1)}s`;
+		const status =
+			job.status === "completed" || job.status === "failed"
+				? ""
+				: ` · ${job.status.replace("_", " ")}`;
+		this.jobCount++;
+		this.displayed = undefined;
+		this.record({
+			kind: "job",
+			order: this.sequence++,
+			failed: job.status !== "completed",
+			label: `${cleanLabel(job.label) || "Background command"}${status} · ${duration}`,
+		});
+	}
+
+	get canYieldToJobs(): boolean {
+		return this.allFinished && !this.hasOutcomes && !this.failed && !this.batch?.failed;
+	}
+
+	get hasOutcomes(): boolean {
+		return this.jobCount > 0;
+	}
+
 	private record(action: OrderedAction) {
 		this.finished.push(action);
-		if (this.finished.length > ACTION_ROWS) this.finished.shift();
+		if (this.finished.length > ACTION_ROWS) {
+			this.finished.shift();
+			if (!this.finished.some((row) => row.kind === "job")) this.jobCount = 0;
+		}
 	}
 
 	private holdingPrevious(action: OrderedAction): boolean {
@@ -423,6 +475,7 @@ export class LiveActions {
 		const title = this.heading(fallback);
 		// Only remove a child if the heading already reports this exact success.
 		if (
+			!this.jobCount &&
 			this.allFinished &&
 			this.operations.size === 1 &&
 			this.batch &&
@@ -430,7 +483,13 @@ export class LiveActions {
 			!this.batch.failed
 		)
 			return { title, rows: [] };
-		if (this.clock && this.batch && this.operations.size === 1 && this.operations.has("bash")) {
+		if (
+			!this.jobCount &&
+			this.clock &&
+			this.batch &&
+			this.operations.size === 1 &&
+			this.operations.has("bash")
+		) {
 			const current =
 				Array.from(this.pending.values()).at(-1) ??
 				this.finished.findLast((row) => row.batch === this.batch);
@@ -440,7 +499,7 @@ export class LiveActions {
 					rows: this.render(width, theme, this.displayed.command),
 				};
 			}
-			if (current?.command && current.command !== "[command hidden]" && !current.failed) {
+			if (current?.command && !current.failed) {
 				const until =
 					this.displayed?.order === current.order
 						? this.displayed.until
@@ -455,16 +514,19 @@ export class LiveActions {
 		// Map replacement keeps the batch's position but shows the newest live call.
 		const visible = new Map<BashBatch | OrderedAction, OrderedAction>();
 		for (const row of this.pending.values()) visible.set(row.batch ?? row, row);
-		const running = Array.from(visible.values());
+		const running = Array.from(visible.values()).filter((row) => row.command !== null);
 		const room = Math.max(0, ACTION_ROWS - running.length);
 		const overflow = running.length > ACTION_ROWS ? running.length - ACTION_ROWS + 1 : 0;
+		const finished = this.finished.filter(
+			(row) => row.command !== null && (!this.jobCount || !row.batch || row.failed),
+		);
 		const actions = [
-			...this.finished.slice(Math.max(0, this.finished.length - room)),
+			...finished.slice(Math.max(0, finished.length - room)),
 			...running.slice(overflow),
 		];
 		if (this.inline) actions.sort((a, b) => a.order - b.order);
 		const rows = actions.map((action) => {
-			if (heldCommand && action.batch === this.batch) return `$ ${heldCommand}`;
+			if (heldCommand && action.batch && action.batch === this.batch) return `$ ${heldCommand}`;
 			const line = this.inline
 				? inlineChild(
 						action,
@@ -483,13 +545,14 @@ export class LiveActions {
 			const more = `+ ${overflow} more running`;
 			rows.unshift(this.inline ? more : theme.fg("muted", more));
 		}
-		return rows.map((line, index) => {
-			const branch = index === rows.length - 1 ? "└─ " : "├─ ";
-			if (!this.inline) return theme.fg("dim", `   ${branch}`) + line;
+		return rows.flatMap((line, index) => {
+			const last = index === rows.length - 1;
+			const branch = last ? "└─ " : "├─ ";
+			if (!this.inline) return [theme.fg("dim", `   ${branch}`) + line];
 			const prefix = rows.length === 1 ? "  ⎿  " : `  ${branch}`;
-			// Clip before applying color so the ellipsis cannot reset to bright white.
-			const clipped = truncateToWidth(prefix + line, width, "…");
-			return theme.fg("muted", stripVTControlCharacters(clipped));
+			return childLines(line, width, prefix, last ? "     " : "  │  ").map((part) =>
+				theme.fg("muted", part),
+			);
 		});
 	}
 }

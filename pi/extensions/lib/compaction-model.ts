@@ -1,5 +1,11 @@
 import { join } from "node:path";
-import { getSupportedThinkingLevels, type Api, type Model } from "@earendil-works/pi-ai";
+import type { StreamFn } from "@earendil-works/pi-agent-core";
+import {
+	getSupportedThinkingLevels,
+	type Api,
+	type Model,
+	type Usage,
+} from "@earendil-works/pi-ai";
 import {
 	compact,
 	getAgentDir,
@@ -16,10 +22,49 @@ import {
 	type ModelPreferenceState,
 	type ModelPreferenceStore,
 } from "../model-preference.ts";
+import {
+	CHECKPOINT_INSTRUCTIONS,
+	MIN_CHECKPOINT_THRESHOLD,
+	checkpointTail,
+	checkpointThreshold,
+	effectiveCompactionSettings,
+	planCheckpoint,
+	sameSettings,
+	type CompactionSettings,
+} from "./adaptive-compaction.ts";
 import { FAST_CREDIT_WARNING, priorityPayload } from "./codex-fast.ts";
+import {
+	describeUsage,
+	hybridInstructions,
+	hybridPreparation,
+	maskDuplicateReads,
+	reportedServiceTier,
+	type CompactionStrategy,
+} from "./hybrid-compaction.ts";
 
 const usage =
 	"Usage: /compaction-model provider/model thinking [standard|fast] or /compaction-model clear";
+const strategyUsage = "Usage: /compaction-strategy [native|hybrid|adaptive]";
+type Strategy = CompactionStrategy | "adaptive";
+const STRATEGIES: readonly Strategy[] = ["native", "hybrid", "adaptive"];
+const STRATEGY_DESCRIPTIONS: Record<Strategy, string> = {
+	native: "Configured compaction model path, unchanged",
+	hybrid: "One-request summaries and request-only duplicate read masking",
+	adaptive: "Hybrid plus an idle checkpoint near the compaction threshold",
+};
+
+function modelKey(model: { provider: string; id: string } | undefined): string {
+	return model ? `${model.provider}/${model.id}` : "";
+}
+
+function samePreference(a: ModelPreferenceState, b: ModelPreferenceState): boolean {
+	return (
+		a.provider === b.provider &&
+		a.id === b.id &&
+		a.thinkingLevel === b.thinkingLevel &&
+		(a.speed ?? "standard") === (b.speed ?? "standard")
+	);
+}
 
 function catalog(ctx: ExtensionContext): Model<Api>[] {
 	const scoped = ctx.scopedModels;
@@ -112,8 +157,103 @@ export function registerCompactionModel(
 	),
 ): void {
 	let session: ExtensionContext | undefined;
+	// Hybrid and adaptive are opt-in per running session. A new generation drops deferred
+	// notices, pending state and any checkpoint.
+	let strategy: Strategy = "native";
+	let generation = 0;
+
+	// Adaptive keeps at most one checkpoint, in memory, attempted once per compaction cycle.
+	// It keeps only what reuse needs; the summarized messages stay with the request alone.
+	interface Checkpoint {
+		generation: number;
+		prefixIds: readonly string[];
+		/** Conversation model when planned: Pi's settings and window depend on it. */
+		conversationModel: string;
+		settings: CompactionSettings;
+		preference: ModelPreferenceState;
+		controller: AbortController;
+		tiers: string[];
+		elapsedMs?: number;
+		result?: { summary: string; details: unknown; usage?: Usage };
+	}
+	let checkpoint: Checkpoint | undefined;
+	let cycleAttempted = false;
+	const discardCheckpoint = (newCycle: boolean) => {
+		checkpoint?.controller.abort();
+		checkpoint = undefined;
+		if (newCycle) cycleAttempted = false;
+	};
+
 	pi.on("session_start", (_, ctx) => {
+		generation += 1;
 		session = ctx;
+		strategy = "native";
+		pending = undefined;
+		discardCheckpoint(true);
+	});
+	pi.on("session_shutdown", () => {
+		generation += 1;
+		session = undefined;
+		strategy = "native";
+		pending = undefined;
+		discardCheckpoint(true);
+	});
+	pi.on("session_tree", () => discardCheckpoint(true));
+	pi.on("model_select", (event) => {
+		if (modelKey(event.model) !== modelKey(event.previousModel)) discardCheckpoint(true);
+	});
+	// A disposed session invalidates ctx without session_shutdown, so stale access must not throw.
+	const notifyLater = (ctx: ExtensionContext, text: string, kind: "info" | "warning") => {
+		const current = generation;
+		setImmediate(() => {
+			if (current !== generation) return;
+			try {
+				ctx.ui.notify(text, kind);
+			} catch {
+				// The session ended before the notice could be shown.
+			}
+		});
+	};
+	pi.registerCommand("compaction-strategy", {
+		description:
+			"Show or set this session's compaction strategy: native, hybrid or adaptive (experimental)",
+		getArgumentCompletions: (prefix) => {
+			const query = prefix.trim().toLowerCase();
+			const items = STRATEGIES.filter((value) => value.startsWith(query)).map((value) => ({
+				label: value,
+				value,
+				description: STRATEGY_DESCRIPTIONS[value],
+			}));
+			return items.length ? items : null;
+		},
+		handler: async (args, ctx) => {
+			const value = args.trim().toLowerCase();
+			const next = STRATEGIES.find((item) => item === value);
+			if (value && !next) {
+				ctx.ui.notify(strategyUsage, "error");
+				return;
+			}
+			if (next && next !== strategy) {
+				strategy = next;
+				discardCheckpoint(true);
+			}
+			const state = store.read();
+			const model = state.status === "configured" && state.model;
+			const note =
+				strategy !== "native"
+					? model
+						? " One-request summaries use the /compaction-model preference."
+						: " Summaries stay native until /compaction-model is set."
+					: "";
+			const cost =
+				strategy === "adaptive" ? " Background requests can use credits even if discarded." : "";
+			ctx.ui.notify(`Compaction strategy: ${strategy} for this session.${note}${cost}`, "info");
+		},
+	});
+	pi.on("context", (event) => {
+		if (strategy === "native") return;
+		const masked = maskDuplicateReads(event.messages);
+		return masked ? { messages: masked.messages } : undefined;
 	});
 	pi.registerCommand("compaction-model", {
 		description: "Show or set the global compaction model, thinking level and speed",
@@ -168,12 +308,16 @@ export function registerCompactionModel(
 					return;
 				}
 			}
+			const previous = state.status === "configured" ? state.model : null;
 			try {
 				store.write(next);
 			} catch {
 				ctx.ui.notify("Could not save the compaction preference.", "error");
 				return;
 			}
+			// Saving the same preference again keeps any checkpoint and starts no new work.
+			if (!(previous && next && samePreference(previous, next)) && (previous || next))
+				discardCheckpoint(true);
 			const fast = next?.speed === "fast";
 			ctx.ui.notify(
 				next
@@ -184,51 +328,231 @@ export function registerCompactionModel(
 		},
 	});
 
-	let pending: { started: number; preference: ModelPreferenceState; fallback?: string } | undefined;
+	interface Attempt {
+		started: number;
+		preference: ModelPreferenceState;
+		strategy: Strategy;
+		tiers: string[];
+		fallback?: string;
+		/** Background generation time, only for a reused checkpoint. */
+		reusedMs?: number;
+	}
+	let pending: Attempt | undefined;
+
+	// Use the registry for authentication, not the conversation's fast-mode hook.
+	const createStream =
+		(ctx: ExtensionContext, preference: ModelPreferenceState, tiers: string[]): StreamFn =>
+		(target, context, options) => {
+			const index = tiers.push("unknown") - 1;
+			return ctx.modelRegistry.streamSimple(target, context, {
+				...options,
+				onPayload: preference.speed === "fast" ? priorityPayload : undefined,
+				onProviderStreamEvent(data, model) {
+					const tier = reportedServiceTier(data);
+					if (tier) tiers[index] = tier;
+					return options?.onProviderStreamEvent?.(data, model);
+				},
+			});
+		};
+
+	// Idle only and never awaited: Pi keeps going while the checkpoint is generated.
+	const startCheckpoint = (ctx: ExtensionContext) => {
+		if (strategy !== "adaptive" || cycleAttempted || checkpoint) return;
+		if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
+		const usage = ctx.getContextUsage();
+		if (!usage || usage.tokens === null) return;
+		const state = store.read();
+		if (state.status !== "configured" || !state.model) return;
+		const preference = state.model;
+		const model = resolve(catalog(ctx), preference);
+		if (!model) return;
+		const settings = effectiveCompactionSettings(pi.getSettings(), ctx.model);
+		if (!settings.enabled) return;
+		const threshold = checkpointThreshold(usage.contextWindow, settings.reserveTokens);
+		if (threshold < MIN_CHECKPOINT_THRESHOLD || usage.tokens < threshold) return;
+		const plan = planCheckpoint(ctx.sessionManager.getBranch(), settings);
+		if (!plan) return;
+		// The summary request must fit the compaction model with room for its output.
+		const outputRoom = Math.min(model.maxTokens || 32_000, 32_000);
+		if (!(plan.estimatedTokens <= model.contextWindow - outputRoom)) return;
+		cycleAttempted = true;
+		const current: Checkpoint = {
+			generation,
+			prefixIds: plan.prefixIds,
+			conversationModel: modelKey(ctx.model),
+			settings,
+			preference,
+			controller: new AbortController(),
+			tiers: [],
+		};
+		checkpoint = current;
+		const started = performance.now();
+		void compact(
+			plan.preparation,
+			model,
+			undefined,
+			undefined,
+			CHECKPOINT_INSTRUCTIONS,
+			current.controller.signal,
+			preference.thinkingLevel,
+			createStream(ctx, preference, current.tiers),
+		).then(
+			(result) => {
+				if (checkpoint !== current || current.controller.signal.aborted) return;
+				if (!result.summary.trim() || /^\s*<(read|modified)-files>/.test(result.summary)) {
+					checkpoint = undefined;
+					return;
+				}
+				current.elapsedMs = performance.now() - started;
+				current.result = { summary: result.summary, details: result.details, usage: result.usage };
+			},
+			() => {
+				if (checkpoint === current) checkpoint = undefined;
+			},
+		);
+	};
+	pi.on("agent_settled", (event, ctx) => {
+		if (event.aborted) return;
+		try {
+			startCheckpoint(ctx);
+		} catch {
+			// A checkpoint is optional; compaction falls back to hybrid.
+		}
+	});
+
+	// A ready, still valid checkpoint becomes the compaction with no model call.
+	const reuseCheckpoint = (
+		event: SessionBeforeCompactEvent,
+		ctx: ExtensionContext,
+		preference: ModelPreferenceState,
+	) => {
+		const current = checkpoint;
+		discardCheckpoint(false);
+		if (!current?.result || current.generation !== generation) return;
+		if (event.customInstructions?.trim()) return;
+		if (!sameSettings(current.settings, event.preparation.settings)) return;
+		if (!samePreference(current.preference, preference)) return;
+		if (current.conversationModel !== modelKey(ctx.model)) return;
+		if (!resolve(catalog(ctx), preference)) return;
+		// Use the live branch, and only when its leaf is still the one Pi prepared.
+		const branch = ctx.sessionManager.getBranch();
+		if (branch.at(-1)?.id !== event.branchEntries.at(-1)?.id) return;
+		const tail = checkpointTail(branch, current.prefixIds);
+		if (!tail) return;
+		const window = ctx.getContextUsage()?.contextWindow ?? ctx.model?.contextWindow;
+		const after = Math.ceil(current.result.summary.length / 4) + tail.tokens;
+		if (!window || after > checkpointThreshold(window, current.settings.reserveTokens)) return;
+		const started = performance.now();
+		let firstKeptEntryId = tail.firstKeptEntryId;
+		if (firstKeptEntryId === null) {
+			// A self-retaining compaction would also discard anything appended by a later
+			// hook. Anchor the empty tail to an invisible entry only when applying the hit.
+			pi.appendEntry("foreman-checkpoint-boundary");
+			const anchor = ctx.sessionManager.getBranch()[current.prefixIds.length];
+			if (
+				anchor?.type !== "custom" ||
+				anchor.customType !== "foreman-checkpoint-boundary" ||
+				anchor.parentId !== current.prefixIds.at(-1)
+			)
+				return;
+			firstKeptEntryId = anchor.id;
+		}
+		pending = {
+			started,
+			preference,
+			strategy,
+			tiers: current.tiers,
+			reusedMs: current.elapsedMs ?? 0,
+		};
+		const details = current.result.details;
+		return {
+			compaction: {
+				summary: current.result.summary,
+				firstKeptEntryId,
+				tokensBefore: event.preparation.tokensBefore,
+				// Generation usage is recorded once, here, and only when the checkpoint is used.
+				usage: current.result.usage,
+				details: {
+					...(typeof details === "object" ? details : {}),
+					foremanCompaction: true,
+					foremanCheckpoint: true,
+				},
+			},
+		};
+	};
+
 	pi.on("session_compact_failed", () => {
 		pending = undefined;
 	});
 	pi.on("session_compact", (event, ctx) => {
+		discardCheckpoint(true);
 		const attempt = pending;
 		pending = undefined;
 		if (!attempt) return;
 		const details = event.compactionEntry.details as { foremanCompaction?: boolean } | undefined;
 		const elapsed = ((performance.now() - attempt.started) / 1000).toFixed(1);
-		let route: string;
+		let parts: (string | undefined)[];
 		if (event.fromExtension && details?.foremanCompaction) {
 			const speed = attempt.preference.speed === "fast" ? "fast requested" : "standard";
-			route = `${formatModelPreference(attempt.preference, attempt.preference.thinkingLevel)} · ${speed} · no fallback`;
+			const count = attempt.tiers.length;
+			parts = [
+				formatModelPreference(attempt.preference, attempt.preference.thinkingLevel),
+				speed,
+				attempt.tiers.some((t) => t !== "unknown")
+					? `tier: ${[...new Set(attempt.tiers)].join("/")}`
+					: undefined,
+				"no fallback",
+				attempt.strategy,
+				attempt.reusedMs !== undefined
+					? `checkpoint reused · 0 requests now · generated in ${(attempt.reusedMs / 1000).toFixed(1)}s with ${count} ${count === 1 ? "request" : "requests"}`
+					: `${count} ${count === 1 ? "request" : "requests"}`,
+			];
 		} else if (!event.fromExtension && attempt.fallback) {
-			route = `native fallback: ${attempt.fallback} · configured: ${describe(attempt.preference)}`;
+			parts = [
+				`native fallback: ${attempt.fallback}`,
+				`configured: ${describe(attempt.preference)}`,
+				attempt.strategy,
+			];
 		} else return;
+		parts.push(describeUsage(event.compactionEntry.usage));
+		const route = parts.filter(Boolean).join(" · ");
 		// Pi rebuilds the chat on compaction_end, immediately after this hook returns.
-		setImmediate(() => ctx.ui.notify(`Compacted in ${elapsed}s · ${route}`, "info"));
+		notifyLater(ctx, `Compacted in ${elapsed}s · ${route}`, "info");
 	});
 
 	pi.on("session_before_compact", async (event, ctx) => {
 		pending = undefined;
 		if (event.signal.aborted) return { cancel: true };
 		const state = store.read();
-		if (state.status !== "configured" || !state.model) return;
+		if (state.status !== "configured" || !state.model) {
+			discardCheckpoint(false);
+			return;
+		}
 		const preference = state.model;
-		pending = { started: performance.now(), preference };
+		if (strategy === "adaptive") {
+			const reused = reuseCheckpoint(event, ctx, preference);
+			if (reused) return reused;
+		} else discardCheckpoint(false);
+		const hybrid = strategy !== "native";
+		const attempt: Attempt = { started: performance.now(), preference, strategy, tiers: [] };
+		const stream = createStream(ctx, preference, attempt.tiers);
+		pending = attempt;
 		try {
 			const model = resolve(catalog(ctx), preference);
 			if (!model) throw new Error("Unavailable compaction preference");
-			// Use the registry for authentication, not the conversation's fast-mode hook.
+			const preparation = preparationWithHistory(event);
+			// Hybrid summarizes history and any split-turn prefix in one request on a copy.
 			const result = await compact(
-				preparationWithHistory(event),
+				hybrid ? hybridPreparation(preparation) : preparation,
 				model,
 				undefined,
 				undefined,
-				event.customInstructions,
+				hybrid
+					? hybridInstructions(event.preparation, event.customInstructions)
+					: event.customInstructions,
 				event.signal,
 				preference.thinkingLevel,
-				(target, context, options) =>
-					ctx.modelRegistry.streamSimple(target, context, {
-						...options,
-						onPayload: preference.speed === "fast" ? priorityPayload : undefined,
-					}),
+				stream,
 			);
 			if (event.signal.aborted) return { cancel: true };
 			if (!result.summary.trim() || /^\s*<(read|modified)-files>/.test(result.summary))
@@ -244,7 +568,7 @@ export function registerCompactionModel(
 			};
 		} catch {
 			if (event.signal.aborted) return { cancel: true };
-			pending.fallback =
+			attempt.fallback =
 				ctx.model && ctx.model.api !== "pi-virtual"
 					? formatModelPreference(ctx.model, pi.getThinkingLevel())
 					: "Pi-routed model";

@@ -448,53 +448,26 @@ assert(
 await run("edit", { id: 1, text: "First" });
 await handlers.get("before_agent_start")?.({ systemPrompt: "base system" }, context());
 
+for (const stopReason of ["stop", "aborted", "stop"]) {
+	await handlers.get("message_end")?.({ message: { role: "assistant", stopReason } }, context());
+	await handlers.get("agent_settled")?.({}, context());
+	await handlers.get("agent_settled")?.({}, context());
+	const next = await handlers.get("before_agent_start")?.({}, context());
+	assert(
+		"unchanged open work never schedules a model turn or duplicate context",
+		sentMessages.length === 0 && !next,
+		JSON.stringify({ sentMessages, next }),
+	);
+}
+await run("edit", { id: 1, text: "Updated while idle" });
 await handlers.get("agent_settled")?.({}, context());
+const nextTurn = await handlers.get("before_agent_start")?.({}, context());
 assert(
-	"ordinary settlement queues one hidden todo reconciliation turn with current IDs",
-	sentMessages.length === 1 &&
-		sentMessages[0].message.customType === "todo-reconciliation" &&
-		sentMessages[0].message.display === false &&
-		sentMessages[0].message.content.includes("NOT USER INPUT") &&
-		sentMessages[0].message.content.includes("#1: First") &&
-		sentMessages[0].options?.deliverAs === "followUp" &&
-		sentMessages[0].options?.triggerTurn === true,
-	JSON.stringify(sentMessages),
+	"changed work reaches the next real turn without starting one",
+	sentMessages.length === 0 && nextTurn?.message?.content.includes("Updated while idle"),
+	JSON.stringify(nextTurn),
 );
-await handlers.get("before_agent_start")?.({ systemPrompt: "base system" }, context());
-await handlers.get("agent_settled")?.({}, context());
-await handlers.get("agent_settled")?.({}, context());
-assert(
-	"the reconciliation turn and duplicate settlement do not queue themselves repeatedly",
-	sentMessages.length === 1,
-	JSON.stringify(sentMessages),
-);
-await handlers.get("before_agent_start")?.({ systemPrompt: "base system" }, context());
-await handlers.get("agent_settled")?.({}, context());
-assert(
-	"a later ordinary turn can reconcile still-open work again",
-	sentMessages.length === 2,
-	JSON.stringify(sentMessages),
-);
-await handlers.get("before_agent_start")?.({ systemPrompt: "base system" }, context());
-await handlers.get("message_end")?.(
-	{
-		message: { role: "assistant", stopReason: "aborted" },
-	},
-	context(),
-);
-await handlers.get("agent_settled")?.({}, context());
-assert(
-	"Escape abort does not immediately restart work through todo reconciliation",
-	sentMessages.length === 2,
-	JSON.stringify(sentMessages),
-);
-await handlers.get("before_agent_start")?.({ systemPrompt: "base system" }, context());
-await handlers.get("agent_settled")?.({}, context());
-assert(
-	"a normal turn after an abort can still reconcile open work",
-	sentMessages.length === 3,
-	JSON.stringify(sentMessages),
-);
+await run("edit", { id: 1, text: "First" });
 
 await run("complete", { id: 1 });
 let reopened = await run("reopen", { id: 1 });

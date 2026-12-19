@@ -2,7 +2,21 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import {
+	CHECKPOINT_INSTRUCTIONS,
+	checkpointTail,
+	checkpointThreshold,
+	effectiveCompactionSettings,
+	planCheckpoint,
+} from "../lib/adaptive-compaction.ts";
 import { registerCompactionModel } from "../lib/compaction-model.ts";
+import {
+	DEFAULT_DUPLICATE_READ_OPTIONS,
+	HYBRID_ONGOING_TASK_INSTRUCTIONS,
+	maskDuplicateReads,
+	OMITTED_READ_PLACEHOLDER,
+} from "../lib/hybrid-compaction.ts";
 import { createModelPreferenceStore } from "../model-preference.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-compaction-"));
@@ -56,8 +70,65 @@ function session() {
 		},
 		fail: () => handlers.get("session_compact_failed")({}, ctx),
 		compact: (event: unknown) => handlers.get("session_before_compact")(event, ctx),
+		strategy: (args: string) => handlers.get("compaction-strategy").handler(args, ctx),
+		strategyLabels: (prefix: string) =>
+			handlers
+				.get("compaction-strategy")
+				.getArgumentCompletions(prefix)
+				?.map((i: any) => i.label),
+		// Masking must not depend on context usage, so reading it throws here.
+		context: (messages: unknown[]) =>
+			handlers.get("context")(
+				{ type: "context", messages },
+				{
+					...ctx,
+					getContextUsage: () => {
+						throw new Error("context usage must not be read");
+					},
+				},
+			),
+		handlers,
 	};
 }
+const assistantBase = {
+	role: "assistant",
+	api: "test",
+	provider: "test",
+	model: "test",
+	usage: {
+		input: 0,
+		output: 0,
+		cacheRead: 0,
+		cacheWrite: 0,
+		totalTokens: 0,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	},
+	timestamp: 1,
+};
+const user = (text: string) => ({ role: "user", content: text, timestamp: 1 });
+const say = (text: string) => ({
+	...assistantBase,
+	stopReason: "stop",
+	content: [{ type: "text", text }],
+});
+const call = (id: string, args: Record<string, unknown>, name = "read") => ({
+	...assistantBase,
+	stopReason: "toolUse",
+	content: [{ type: "toolCall", id, name, arguments: args }],
+});
+const result = (id: string, text: string, extra: Record<string, unknown> = {}) => ({
+	role: "toolResult",
+	toolCallId: id,
+	toolName: "read",
+	content: [{ type: "text", text }],
+	isError: false,
+	timestamp: 1,
+	...extra,
+});
+const text = (value: unknown) => JSON.stringify(value);
+
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 5));
+const defaults = { enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 };
 const controller = new AbortController();
 const event = {
 	reason: "manual",
@@ -163,6 +234,810 @@ try {
 	writeFileSync(file, '{"version":2}');
 	await submit("clear");
 	assert.equal(readFileSync(file, "utf8"), '{"version":2}');
+	await hybridTests();
+	await adaptiveTests();
 } finally {
 	rmSync(dir, { recursive: true, force: true });
+}
+
+async function hybridTests(): Promise<void> {
+	rmSync(file, { force: true });
+	const s = session();
+	await s.submit("openai-codex/gpt-6.2-sol low fast");
+	assert.deepEqual(s.strategyLabels(""), ["native", "hybrid", "adaptive"]);
+	assert.deepEqual(s.strategyLabels("hy"), ["hybrid"]);
+	await s.strategy("");
+	assert.match(notices.at(-1)!, /Compaction strategy: native for this session/);
+	await s.strategy("bogus");
+	assert.match(notices.at(-1)!, /Usage: \/compaction-strategy/);
+	response = {
+		stopReason: "stop",
+		content: [{ type: "text", text: "Summary" }],
+		usage: { input: 1200, output: 80, cost: { total: 0.0123 } },
+	} as any;
+
+	// Synthetic Pi session: history, then a split turn whose tail Pi keeps.
+	const manager = SessionManager.inMemory("/tmp/foreman-hybrid");
+	const history = [user("HISTORY-1 decide on vitest"), say("HISTORY-2 agreed")];
+	const prefix = [
+		user("PREFIX-1 fix the failing test"),
+		call("p1", { path: "src/a.ts" }),
+		result("p1", "PREFIX-2 contents"),
+	];
+	const kept = [call("k1", { path: "src/b.ts" }), result("k1", "KEPT contents")];
+	const ids = [...history, ...prefix, ...kept].map((m) => manager.appendMessage(m as any));
+	const firstKept = ids[history.length + prefix.length];
+	const projectionBefore = manager.buildSessionProjection().messages;
+	const original = {
+		messagesToSummarize: history,
+		turnPrefixMessages: prefix,
+		isSplitTurn: true,
+		firstKeptEntryId: firstKept,
+		tokensBefore: 5000,
+		previousSummary: "PREVIOUS summary",
+		fileOps: { read: new Set(["src/a.ts"]), written: new Set<string>(), edited: new Set<string>() },
+		settings: { enabled: true, reserveTokens: 1000, keepRecentTokens: 2000 },
+	};
+	const snapshot = text({ ...original, fileOps: [...original.fileOps.read] });
+	const splitEvent = {
+		reason: "threshold",
+		customInstructions: "Focus on tests",
+		signal: new AbortController().signal,
+		branchEntries: [],
+		preparation: original,
+	};
+
+	// Native strategy keeps Pi's two-request split path.
+	let before = requests.length;
+	const native = await s.compact(splitEvent);
+	assert.equal(requests.length - before, 2);
+	assert.match(native.compaction.summary, /Turn Context \(split turn\)/);
+	for (const [i, tier] of ["default", "priority"].entries()) {
+		requests[before + i].options.onProviderStreamEvent({
+			type: "response.completed",
+			response: { service_tier: tier },
+		});
+	}
+	await s.finish(native.compaction);
+	assert.match(notices.at(-1)!, /tier: default\/priority · no fallback · native · 2 requests/);
+
+	await s.strategy("hybrid");
+	assert.match(notices.at(-1)!, /hybrid for this session\. One-request summaries/);
+	before = requests.length;
+	const hybrid = await s.compact(splitEvent);
+	assert.equal(requests.length - before, 1);
+	const request = text(requests.at(-1).context);
+	assert.ok(request.includes("PREVIOUS summary"));
+	const order = ["HISTORY-1", "HISTORY-2", "PREFIX-1", "PREFIX-2"].map((m) => request.indexOf(m));
+	assert.ok(
+		order.every((index, i) => index >= 0 && (i === 0 || index > order[i - 1])),
+		request,
+	);
+	assert.ok(!request.includes("KEPT contents"));
+	assert.ok(request.includes("Focus on tests"));
+	assert.ok(request.includes(HYBRID_ONGOING_TASK_INSTRUCTIONS));
+	assert.equal(requests.at(-1).model, sol);
+	assert.equal(requests.at(-1).options.reasoning, "low");
+	assert.ok(requests.at(-1).options.onPayload);
+	const compaction = hybrid.compaction;
+	assert.doesNotMatch(compaction.summary, /Turn Context/);
+	assert.equal(compaction.firstKeptEntryId, firstKept);
+	assert.equal(compaction.tokensBefore, 5000);
+	assert.equal(compaction.usage.input, 1200);
+	assert.deepEqual(compaction.details.readFiles, ["src/a.ts"]);
+	assert.equal(compaction.details.foremanCompaction, true);
+	assert.equal(text({ ...original, fileOps: [...original.fileOps.read] }), snapshot);
+	assert.equal(original.isSplitTurn, true);
+	assert.equal(original.turnPrefixMessages.length, 3);
+
+	const report = requests.at(-1).options.onProviderStreamEvent;
+	report({ type: "response.completed", response: { service_tier: "default" } });
+	report({ type: "response.created", response: { service_tier: "priority" } });
+	report({ type: "response.completed", response: { service_tier: "bad\ntext" } });
+	await s.finish(compaction);
+	assert.match(
+		notices.at(-1)!,
+		/Compacted in \d+\.\ds · openai-codex\/gpt-6\.2-sol low · fast requested · tier: default · no fallback · hybrid · 1 request · 1\.2k in \/ 80 out · ~\$0\.0123/,
+	);
+
+	// Pi keeps exactly the tail it chose, with the hybrid summary in front.
+	manager.appendCompaction(
+		compaction.summary,
+		compaction.firstKeptEntryId,
+		compaction.tokensBefore,
+		compaction.details,
+		true,
+		compaction.usage,
+	);
+	const after = manager.buildSessionProjection().messages as any[];
+	assert.equal(projectionBefore.length, 7);
+	assert.equal(after.length, 3);
+	assert.equal(after[0].role, "compactionSummary");
+	assert.match(after[0].summary, /Summary/);
+	assert.deepEqual(after.slice(1), kept);
+
+	// Non-split and empty-history preparations also use one request without the ongoing note.
+	for (const preparation of [
+		{ ...original, isSplitTurn: false, turnPrefixMessages: [] },
+		{ ...original, messagesToSummarize: [] },
+	]) {
+		before = requests.length;
+		const { compaction: c } = await s.compact({ ...splitEvent, preparation });
+		assert.equal(requests.length - before, 1);
+		assert.equal(c.firstKeptEntryId, firstKept);
+		assert.equal(
+			text(requests.at(-1).context).includes(HYBRID_ONGOING_TASK_INSTRUCTIONS),
+			preparation.isSplitTurn,
+		);
+		await s.finish(c);
+	}
+
+	// Failure falls back natively once; abort cancels without retry.
+	response = { ...response, stopReason: "error" };
+	before = requests.length;
+	assert.equal(await s.compact(splitEvent), undefined);
+	assert.equal(requests.length - before, 1);
+	await s.finish();
+	assert.match(notices.at(-1)!, /native fallback: other\/gpt-5\.5 off · configured: .* · hybrid/);
+	response = { ...response, stopReason: "stop" };
+	const abort = new AbortController();
+	before = requests.length;
+	const cancelled = s.compact({ ...splitEvent, signal: abort.signal });
+	abort.abort();
+	assert.deepEqual(await cancelled, { cancel: true });
+	assert.ok(requests.length - before <= 1);
+
+	// Deferred notices never reach a shut down, replaced or disposed session.
+	for (const end of ["session_shutdown", "session_start", "dispose"]) {
+		const { compaction: c } = await s.compact(splitEvent);
+		const count = notices.length;
+		const stale = {
+			...ctx,
+			get ui(): never {
+				throw new Error("This extension ctx is stale");
+			},
+		};
+		s.handlers.get("session_compact")(
+			{ compactionEntry: c, fromExtension: true },
+			end === "dispose" ? stale : ctx,
+		);
+		if (end !== "dispose") s.handlers.get(end)({}, ctx);
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		assert.equal(notices.length, count, end);
+		await s.strategy("hybrid");
+	}
+	// Replacement resets the strategy to native.
+	s.handlers.get("session_start")({}, ctx);
+	before = requests.length;
+	await s.compact(splitEvent);
+	assert.equal(requests.length - before, 2);
+
+	await maskingTests(s);
+}
+
+async function maskingTests(s: ReturnType<typeof session>): Promise<void> {
+	const big = "x".repeat(22 * 1024);
+	// The reported probe: 24 identical 22KB read results, sequential and parallel.
+	const sequential: any[] = [user("read big.ts repeatedly")];
+	for (let i = 0; i < 24; i++)
+		sequential.push(call(`r${i}`, { path: "big.ts" }), result(`r${i}`, big));
+	const parallel: any[] = [
+		user("read big.ts in parallel"),
+		{
+			...call("x", {}),
+			content: Array.from({ length: 24 }, (_, i) => ({
+				type: "toolCall",
+				id: `q${i}`,
+				name: "read",
+				arguments: { path: "big.ts" },
+			})),
+		},
+		...Array.from({ length: 24 }, (_, i) => result(`q${i}`, big)),
+	];
+
+	// Native strategy never edits outgoing context.
+	s.handlers.get("session_start")({}, ctx);
+	assert.equal(s.context(sequential), undefined);
+	await s.strategy("hybrid");
+
+	for (const messages of [sequential, parallel]) {
+		const frozen = structuredClone(messages);
+		const out = s.context(messages);
+		assert.ok(out, "probe must be under pressure");
+		assert.deepEqual(messages, frozen);
+		assert.equal(out.messages.length, messages.length);
+		const boundary = messages.length - DEFAULT_DUPLICATE_READ_OPTIONS.recentMessages;
+		let masked = 0;
+		let newestBeforeBoundary = -1;
+		for (let i = 0; i < messages.length; i++) {
+			const original = messages[i];
+			const next = out.messages[i];
+			if (next === original) {
+				if (original.role === "toolResult" && i < boundary) newestBeforeBoundary = i;
+				continue;
+			}
+			masked += 1;
+			assert.ok(i < boundary);
+			assert.equal(next.role, "toolResult");
+			assert.equal(next.toolCallId, original.toolCallId);
+			assert.equal(next.isError, false);
+			assert.deepEqual(next.content, [{ type: "text", text: OMITTED_READ_PLACEHOLDER }]);
+		}
+		assert.ok(masked >= 5, `masked ${masked}`);
+		assert.ok(newestBeforeBoundary >= 0);
+		assert.ok(
+			out.messages.slice(boundary).every((m: unknown, i: number) => m === messages[boundary + i]),
+		);
+		// Repeated calls and one extra message within the batch give the same prefix.
+		assert.deepEqual(s.context(messages), out);
+		const grown = s.context([...messages, user("next")]);
+		assert.deepEqual(
+			grown.messages.slice(0, messages.length - 8),
+			out.messages.slice(0, messages.length - 8),
+		);
+	}
+
+	// A real session projection is unchanged and gains no context edits.
+	const manager = SessionManager.inMemory("/tmp/foreman-mask");
+	for (const message of sequential) manager.appendMessage(message);
+	const projected = manager.buildSessionProjection().messages;
+	const entries = manager.getEntries().length;
+	assert.ok(s.context(projected));
+	assert.deepEqual(manager.buildSessionProjection().messages, projected);
+	assert.equal(manager.getEntries().length, entries);
+	assert.ok(manager.getEntries().every((entry) => entry.type !== "context_edit"));
+
+	// No-op cases: below pressure, small, errors, other ranges, changed text, images, other tools.
+	const pair = (id: string, args: object, res: object) => [call(id, args as any), res];
+	const tail = Array.from({ length: 8 }, (_, i) => user(`tail ${i}`));
+	const pad = [user("pad 1"), user("pad 2"), user("pad 3")];
+	// 16 messages: the boundary covers both reads, the last 8 stay recent.
+	const twice = (first: any[], second: any[]) => [
+		user("start"),
+		...first,
+		...second,
+		...pad,
+		...tail,
+	];
+	const medium = "y".repeat(22 * 1024);
+	const ambiguous = {
+		...result("a", big),
+		content: [
+			{ type: "text", text: big.slice(0, 10) },
+			{ type: "text", text: big.slice(10) },
+		],
+	};
+	const cases: Record<string, any[]> = {
+		"ambiguous blocks": twice(
+			pair("a", { path: "big.ts" }, ambiguous),
+			pair("b", { path: "big.ts" }, result("b", big)),
+		),
+		"below pressure": twice(
+			pair("a", { path: "m.ts" }, result("a", medium)),
+			pair("b", { path: "m.ts" }, result("b", medium)),
+		),
+		small: [
+			user("s"),
+			...Array.from({ length: 40 }, (_, i) =>
+				pair(`s${i}`, { path: "s.ts" }, result(`s${i}`, "small")),
+			).flat(),
+			...tail,
+		],
+		error: twice(
+			pair("e1", { path: "big.ts" }, result("e1", big, { isError: true })),
+			pair("e2", { path: "big.ts" }, result("e2", big)),
+		),
+		range: twice(
+			pair("o1", { path: "big.ts", offset: 1 }, result("o1", big)),
+			pair("o2", { path: "big.ts", offset: 2 }, result("o2", big)),
+		),
+		changed: twice(
+			pair("c1", { path: "big.ts" }, result("c1", big)),
+			pair("c2", { path: "big.ts" }, result("c2", `${big}!`)),
+		),
+		image: twice(
+			pair(
+				"i1",
+				{ path: "big.ts" },
+				{ ...result("i1", big), content: [{ type: "image", data: "", mimeType: "image/png" }] },
+			),
+			pair("i2", { path: "big.ts" }, result("i2", big)),
+		),
+		"other tool": twice(
+			[call("t1", { path: "big.ts" }, "grep"), { ...result("t1", big), toolName: "grep" }],
+			[call("t2", { path: "big.ts" }, "grep"), { ...result("t2", big), toolName: "grep" }],
+		),
+	};
+	for (const [name, messages] of Object.entries(cases)) {
+		const frozen = structuredClone(messages);
+		assert.equal(s.context(messages), undefined, name);
+		// Exercise each guard independently of the aggregate savings threshold.
+		const candidate = maskDuplicateReads(messages, {
+			...DEFAULT_DUPLICATE_READ_OPTIONS,
+			pressureChars: 0,
+		});
+		assert.equal(candidate?.masked ?? 0, name === "below pressure" ? 1 : 0, name);
+		assert.deepEqual(messages, frozen, name);
+	}
+	// Pressure is only the deterministic saving: four masks of 25k fall short of 100k, five reach it.
+	const copies = (n: number) => {
+		const body = "z".repeat(25_000);
+		const messages: any[] = [user("start")];
+		for (let i = 0; i < n; i++)
+			messages.push(...pair(`z${i}`, { path: "z.ts" }, result(`z${i}`, body)));
+		while (messages.length % 8) messages.push(user("pad"));
+		return [...messages, ...tail];
+	};
+	assert.equal(maskDuplicateReads(copies(5)), undefined);
+	const reached = maskDuplicateReads(copies(6));
+	assert.equal(reached?.masked, 5);
+	assert.ok(reached!.savedChars >= DEFAULT_DUPLICATE_READ_OPTIONS.pressureChars);
+}
+
+function adaptivePureTests(): void {
+	// Thresholds: 90% of the window, or Pi's trigger less 16k headroom, whichever is lower.
+	assert.equal(checkpointThreshold(272_000, 16_384), 239_232);
+	assert.equal(checkpointThreshold(200_000, 32_000), 151_616);
+	assert.equal(checkpointThreshold(1_000_000, 16_384), 900_000);
+	assert.ok(checkpointThreshold(32_000, 16_384) < 16_384);
+
+	// Settings come from pi.getSettings() through Pi's SettingsManager, with model overrides.
+	const merged = {
+		compaction: {
+			reserveTokens: 30_000,
+			modelOverrides: { "openai-codex/gpt-6.2-sol": { reserveTokens: 50_000 } },
+		},
+	};
+	assert.deepEqual(effectiveCompactionSettings(merged, sol), {
+		enabled: true,
+		reserveTokens: 50_000,
+		keepRecentTokens: 20_000,
+	});
+	assert.equal(effectiveCompactionSettings(merged, fast).reserveTokens, 30_000);
+	assert.deepEqual(effectiveCompactionSettings({}, undefined), defaults);
+
+	// Unsafe or empty input is not planned.
+	const empty = SessionManager.inMemory("/tmp/foreman-adaptive");
+	assert.equal(planCheckpoint(empty.getBranch(), defaults), undefined);
+	const open = SessionManager.inMemory("/tmp/foreman-adaptive");
+	open.appendMessage(user("go") as any);
+	open.appendMessage(call("o1", { path: "a.ts" }) as any);
+	assert.equal(planCheckpoint(open.getBranch(), defaults), undefined);
+	open.appendMessage(result("o1", "done") as any);
+	assert.ok(planCheckpoint(open.getBranch(), defaults));
+	open.appendCompaction("S", null, 10);
+	assert.equal(planCheckpoint(open.getBranch(), defaults), undefined);
+
+	// Zero retention over the whole projection, carrying the previous summary and file lists.
+	const m = SessionManager.inMemory("/tmp/foreman-adaptive");
+	m.appendMessage(user("old") as any);
+	const kept = m.appendMessage(user("kept by previous") as any);
+	m.appendCompaction(
+		"PREVIOUS",
+		kept,
+		50,
+		{
+			readFiles: ["old.ts"],
+			modifiedFiles: ["mod.ts"],
+			foremanCompaction: true,
+		},
+		true,
+	);
+	m.appendMessage(call("w1", { path: "new.ts" }, "write") as any);
+	m.appendMessage({ ...result("w1", "ok"), toolName: "write" } as any);
+	const plan = planCheckpoint(m.getBranch(), defaults)!;
+	assert.equal(plan.preparation.previousSummary, "PREVIOUS");
+	assert.equal(plan.preparation.isSplitTurn, false);
+	assert.deepEqual(plan.preparation.turnPrefixMessages, []);
+	assert.deepEqual(
+		plan.preparation.messagesToSummarize.map((x) => x.role),
+		["user", "assistant", "toolResult"],
+	);
+	assert.equal((plan.preparation.messagesToSummarize[0] as any).content, "kept by previous");
+	assert.deepEqual([...plan.preparation.fileOps.read], ["old.ts"]);
+	assert.deepEqual([...plan.preparation.fileOps.edited], ["mod.ts"]);
+	assert.deepEqual([...plan.preparation.fileOps.written], ["new.ts"]);
+	assert.deepEqual(
+		plan.prefixIds,
+		m.getBranch().map((e) => e.id),
+	);
+
+	// Empty tail: a real SessionManager accepts a null boundary and keeps nothing before it.
+	const tailNone = checkpointTail(m.getBranch(), plan.prefixIds)!;
+	assert.equal(tailNone.firstKeptEntryId, null);
+	const selfRetaining = m.appendCompaction("CHECKPOINT", null, 999);
+	// Pi stores null as the entry's own ID: a self-retaining compaction.
+	assert.equal((m.getEntry(selfRetaining) as any).firstKeptEntryId, selfRetaining);
+	let projection = m.buildSessionProjection().messages as any[];
+	assert.deepEqual(
+		projection.map((x) => x.role),
+		["compactionSummary"],
+	);
+	assert.equal(projection[0].summary, "CHECKPOINT");
+	m.appendMessage(user("after") as any);
+	projection = m.buildSessionProjection().messages as any[];
+	assert.deepEqual(
+		projection.map((x) => x.role),
+		["compactionSummary", "user"],
+	);
+
+	// Non-empty tail: exactly the entries after the boundary are kept, in order.
+	const t = SessionManager.inMemory("/tmp/foreman-adaptive");
+	t.appendMessage(user("one") as any);
+	t.appendMessage(say("two") as any);
+	const tPlan = planCheckpoint(t.getBranch(), defaults)!;
+	const tail = [user("three"), call("t1", { path: "x.ts" }), result("t1", "x")];
+	const tailIds = tail.map((msg) => t.appendMessage(msg as any));
+	const found = checkpointTail(t.getBranch(), tPlan.prefixIds)!;
+	assert.equal(found.firstKeptEntryId, tailIds[0]);
+	assert.ok(found.tokens > 0);
+	t.appendCompaction("CP", found.firstKeptEntryId, 999);
+	projection = t.buildSessionProjection().messages as any[];
+	assert.equal(projection[0].role, "compactionSummary");
+	assert.deepEqual(projection.slice(1), tail);
+
+	// Invalid tails: changed prefix, later compaction, or an edit to a summarized entry.
+	const c = SessionManager.inMemory("/tmp/foreman-adaptive");
+	const first = c.appendMessage(user("a") as any);
+	c.appendMessage(user("b") as any);
+	const cPlan = planCheckpoint(c.getBranch(), defaults)!;
+	assert.equal(checkpointTail(c.getBranch().slice(1), cPlan.prefixIds), undefined);
+	assert.equal(checkpointTail([...c.getBranch()].reverse(), cPlan.prefixIds), undefined);
+	const tailMsg = c.appendMessage(user("c") as any);
+	c.appendContextEdit(tailMsg, null);
+	assert.ok(checkpointTail(c.getBranch(), cPlan.prefixIds));
+	c.appendContextEdit(first, null);
+	assert.equal(checkpointTail(c.getBranch(), cPlan.prefixIds), undefined);
+	const d = SessionManager.inMemory("/tmp/foreman-adaptive");
+	d.appendMessage(user("a") as any);
+	const dPlan = planCheckpoint(d.getBranch(), defaults)!;
+	d.appendCompaction("later", null, 1);
+	assert.equal(checkpointTail(d.getBranch(), dPlan.prefixIds), undefined);
+}
+
+async function adaptiveTests(): Promise<void> {
+	adaptivePureTests();
+	rmSync(file, { force: true });
+	store.write({ provider: "openai-codex", id: "gpt-6.2-sol", thinkingLevel: "low", speed: "fast" });
+	const big = { ...sol, contextWindow: 272_000, maxTokens: 128_000 };
+	const calls: any[] = [];
+	let gate: Promise<void> | undefined;
+	let reply: any = {
+		stopReason: "stop",
+		content: [{ type: "text", text: "CHECKPOINT SUMMARY" }],
+		usage: { input: 900, output: 90, cost: { total: 0.01 } },
+	};
+	let settings = { ...defaults };
+	const manager = SessionManager.inMemory("/tmp/foreman-adaptive");
+	manager.appendMessage(user("start the task") as any);
+	manager.appendMessage(say("working") as any);
+	const actx: any = {
+		...ctx,
+		model: big,
+		cwd: "/tmp/foreman-adaptive",
+		scopedModels: [{ model: big }],
+		sessionManager: manager,
+		usage: { tokens: 250_000, contextWindow: 272_000, percent: 92 },
+		idle: true,
+		pendingMessages: false,
+		isIdle() {
+			return this.idle;
+		},
+		hasPendingMessages() {
+			return this.pendingMessages;
+		},
+		getContextUsage() {
+			return this.usage;
+		},
+		isProjectTrusted: () => true,
+		modelRegistry: {
+			getAvailable: () => [big],
+			streamSimple(model: unknown, context: unknown, options: any) {
+				const wait = gate;
+				calls.push({ model, context, options });
+				const answer = reply;
+				return { result: async () => (await wait, answer) };
+			},
+		},
+	};
+	const handlers = new Map<string, any>();
+	registerCompactionModel(
+		{
+			getThinkingLevel: () => "off",
+			appendEntry: (kind: string) => manager.appendCustomEntry(kind),
+			// Pi's merged settings; nothing is read from disk.
+			getSettings: () => ({ compaction: { ...settings } }),
+			registerCommand: (name: string, command: unknown) => handlers.set(name, command),
+			on: (name: string, handler: unknown) => handlers.set(name, handler),
+		} as any,
+		createModelPreferenceStore(file),
+	);
+	const emit = (name: string, event: unknown = {}) => handlers.get(name)(event, actx);
+	const strategy = (value: string) => handlers.get("compaction-strategy").handler(value, actx);
+	const idle = async (aborted = false) => {
+		emit("agent_settled", { type: "agent_settled", aborted });
+		await settle();
+	};
+	const preferenceCommand = (args: string) => handlers.get("compaction-model").handler(args, actx);
+	const before = (extra: Record<string, unknown> = {}) =>
+		emit("session_before_compact", {
+			reason: "threshold",
+			willRetry: false,
+			signal: new AbortController().signal,
+			branchEntries: manager.getBranch(),
+			preparation: {
+				firstKeptEntryId: manager.getBranch().at(-1)!.id,
+				messagesToSummarize: [user("native input")],
+				turnPrefixMessages: [],
+				isSplitTurn: false,
+				tokensBefore: 123_456,
+				fileOps: { read: new Set(), written: new Set(), edited: new Set() },
+				settings: { ...settings },
+			},
+			...extra,
+		});
+	const finish = async (compaction: any) => {
+		const id = manager.appendCompaction(
+			compaction.summary,
+			compaction.firstKeptEntryId,
+			compaction.tokensBefore,
+			compaction.details,
+			true,
+			compaction.usage,
+		);
+		emit("session_compact", { compactionEntry: manager.getEntry(id), fromExtension: true });
+		await new Promise<void>((resolve) => setImmediate(resolve));
+	};
+	emit("session_start");
+
+	// Native and hybrid never checkpoint.
+	await idle();
+	await strategy("hybrid");
+	await idle();
+	assert.equal(calls.length, 0);
+
+	await strategy("adaptive");
+	assert.match(notices.at(-1)!, /adaptive for this session/);
+	// Skips: below threshold, busy, queued input, disabled, unavailable, impractically small.
+	actx.usage = { tokens: 239_231, contextWindow: 272_000, percent: 88 };
+	await idle();
+	actx.usage = { tokens: 250_000, contextWindow: 272_000, percent: 92 };
+	actx.idle = false;
+	await idle();
+	actx.idle = true;
+	actx.pendingMessages = true;
+	await idle();
+	actx.pendingMessages = false;
+	settings = { ...defaults, enabled: false };
+	await idle();
+	settings = { ...defaults };
+	actx.scopedModels = [{ model: fast }];
+	await idle();
+	actx.scopedModels = [{ model: big }];
+	actx.usage = { tokens: 31_000, contextWindow: 32_000, percent: 97 };
+	await idle();
+	actx.usage = { tokens: null, contextWindow: 272_000, percent: null };
+	await idle();
+	// Oversize: the input would not fit the compaction model.
+	actx.usage = { tokens: 250_000, contextWindow: 272_000, percent: 92 };
+	actx.scopedModels = [{ model: { ...big, contextWindow: 32_001 } }];
+	await idle();
+	actx.scopedModels = [{ model: big }];
+	// An aborted run does not start one.
+	await idle(true);
+	assert.equal(calls.length, 0);
+
+	// One checkpoint per cycle, in the background, with the configured model, level and speed.
+	await idle();
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].model, big);
+	assert.equal(calls[0].options.reasoning, "low");
+	assert.ok(calls[0].options.onPayload);
+	assert.ok(text(calls[0].context).includes(CHECKPOINT_INSTRUCTIONS));
+	assert.ok(text(calls[0].context).includes("start the task"));
+	await idle();
+	assert.equal(calls.length, 1);
+
+	// Immediate compaction with an empty tail reuses it: no model call, invisible boundary.
+	const reused = (await before()).compaction;
+	assert.equal(calls.length, 1);
+	assert.equal(manager.getEntry(reused.firstKeptEntryId)?.type, "custom");
+	assert.equal(manager.getLeafId(), reused.firstKeptEntryId);
+	assert.equal(reused.tokensBefore, 123_456);
+	assert.equal(reused.usage.input, 900);
+	assert.equal(reused.details.foremanCheckpoint, true);
+	assert.match(reused.summary, /CHECKPOINT SUMMARY/);
+	await finish(reused);
+	assert.match(
+		notices.at(-1)!,
+		/adaptive · checkpoint reused · 0 requests now · generated in \d+\.\ds with 1 request · 900 in/,
+	);
+	assert.doesNotMatch(notices.at(-1)!, /warning/);
+	assert.deepEqual(
+		(manager.buildSessionProjection().messages as any[]).map((x) => x.role),
+		["compactionSummary"],
+	);
+
+	// New cycle: tail after the boundary is retained exactly, prior summary carried forward.
+	// These land before the checkpoint boundary, so the checkpoint summarizes them.
+	for (const msg of [user("next request"), say("on it")]) manager.appendMessage(msg as any);
+	await idle();
+	assert.equal(calls.length, 2);
+	assert.ok(text(calls[1].context).includes("CHECKPOINT SUMMARY"));
+	const late = [user("late message")];
+	const lateIds = late.map((msg) => manager.appendMessage(msg as any));
+	const withTail = (await before()).compaction;
+	assert.equal(calls.length, 2);
+	assert.equal(withTail.firstKeptEntryId, lateIds[0]);
+	await finish(withTail);
+	const projected = manager.buildSessionProjection().messages as any[];
+	assert.equal(projected[0].role, "compactionSummary");
+	assert.deepEqual(projected.slice(1), late);
+
+	// Each invalidation falls back to one hybrid request and never reuses the checkpoint.
+	const invalidations: [string, () => unknown, Record<string, unknown>?][] = [
+		["custom focus", () => undefined, { customInstructions: "Focus" }],
+		["settings", () => (settings = { ...defaults, keepRecentTokens: 1 }), undefined],
+		[
+			"preference",
+			() =>
+				store.write({
+					provider: "openai-codex",
+					id: "gpt-6.2-sol",
+					thinkingLevel: "low",
+					speed: "standard",
+				}),
+			undefined,
+		],
+		["context edit", () => manager.appendContextEdit(manager.getBranch()[1].id, null), undefined],
+	];
+	for (const [name, change, extra] of invalidations) {
+		manager.appendMessage(user(`cycle ${name}`) as any);
+		await idle();
+		const generated: number = calls.length;
+		change();
+		const out = await before(extra);
+		assert.equal(calls.length, generated + 1, name);
+		assert.equal(out.compaction.details.foremanCheckpoint, undefined, name);
+		assert.notEqual(out.compaction.summary, "", name);
+		await finish(out.compaction);
+		settings = { ...defaults };
+		store.write({
+			provider: "openai-codex",
+			id: "gpt-6.2-sol",
+			thinkingLevel: "low",
+			speed: "fast",
+		});
+	}
+
+	// Re-saving the same preference or reselecting the same model keeps the checkpoint.
+	manager.appendMessage(user("keep cycle") as any);
+	await idle();
+	let generated = calls.length;
+	await preferenceCommand("openai-codex/gpt-6.2-sol low fast");
+	emit("model_select", { type: "model_select", model: big, previousModel: big, source: "set" });
+	await idle();
+	assert.equal(calls.length, generated);
+	const kept = await before();
+	assert.equal(kept.compaction.details.foremanCheckpoint, true);
+	assert.equal(calls.length, generated);
+	// A later session_before_compact listener appends after the checkpoint hook returns.
+	const racingMessage = user("arrived while applying checkpoint");
+	manager.appendMessage(racingMessage as any);
+	await finish(kept.compaction);
+	assert.deepEqual(manager.buildSessionProjection().messages.slice(1), [racingMessage]);
+
+	// Changed conversation model, compaction preference, scope or leaf: no reuse.
+	const restore = () => {
+		actx.model = big;
+		actx.scopedModels = [{ model: big }];
+		store.write({
+			provider: "openai-codex",
+			id: "gpt-6.2-sol",
+			thinkingLevel: "low",
+			speed: "fast",
+		});
+	};
+	const stale: [string, () => unknown, () => Record<string, unknown> | undefined][] = [
+		[
+			"model_select",
+			() =>
+				emit("model_select", {
+					type: "model_select",
+					model: fast,
+					previousModel: big,
+					source: "set",
+				}),
+			() => undefined,
+		],
+		["conversation model", () => (actx.model = { ...big, id: "gpt-5.5" }), () => undefined],
+		[
+			"preference command",
+			() => preferenceCommand("openai-codex/gpt-6.2-sol high fast"),
+			() => undefined,
+		],
+		[
+			"stale leaf",
+			() => undefined,
+			() => {
+				const entries = manager.getBranch();
+				manager.appendMessage(user("arrived after Pi prepared") as any);
+				return { branchEntries: entries };
+			},
+		],
+	];
+	for (const [name, change, extra] of stale) {
+		manager.appendMessage(user(`stale ${name}`) as any);
+		await idle();
+		generated = calls.length;
+		await change();
+		const out = await before(extra());
+		assert.equal(out.compaction.details.foremanCheckpoint, undefined, name);
+		assert.equal(calls.length, generated + 1, name);
+		await finish(out.compaction);
+		restore();
+	}
+	// Out of scope at reuse: no reuse, and the unavailable hybrid path falls back to native.
+	manager.appendMessage(user("scope") as any);
+	await idle();
+	generated = calls.length;
+	actx.scopedModels = [{ model: fast }];
+	assert.equal(await before(), undefined);
+	assert.equal(calls.length, generated);
+	emit("session_compact", { compactionEntry: {}, fromExtension: false });
+	restore();
+
+	// Lifecycle: strategy change, tree navigation, shutdown and replacement discard checkpoints.
+	for (const [name, reset] of [
+		["strategy", async () => (await strategy("hybrid"), await strategy("adaptive"))],
+		["tree", async () => emit("session_tree", {})],
+		[
+			"shutdown",
+			async () => (emit("session_shutdown", {}), emit("session_start"), await strategy("adaptive")),
+		],
+		["replace", async () => (emit("session_start"), await strategy("adaptive"))],
+	] as const) {
+		manager.appendMessage(user(`lifecycle ${name}`) as any);
+		await idle();
+		generated = calls.length;
+		await reset();
+		const out = await before();
+		assert.equal(out.compaction.details.foremanCheckpoint, undefined, name);
+		assert.equal(calls.length, generated + 1, name);
+		await finish(out.compaction);
+	}
+
+	// In flight at compaction: never waits, aborts the checkpoint and ignores its late result.
+	manager.appendMessage(user("slow") as any);
+	let release!: () => void;
+	gate = new Promise<void>((resolve) => (release = resolve));
+	await idle();
+	const slow = calls.at(-1);
+	gate = undefined;
+	const fallback = await before();
+	assert.equal(slow.options.signal.aborted, true);
+	assert.equal(fallback.compaction.details.foremanCheckpoint, undefined);
+	release();
+	await settle();
+	await finish(fallback.compaction);
+
+	// A failed checkpoint is not retried this cycle; hybrid then native fallback still work.
+	manager.appendMessage(user("fails") as any);
+	reply = { ...reply, stopReason: "error", errorMessage: "boom" };
+	await idle();
+	const failedAt = calls.length;
+	await idle();
+	assert.equal(calls.length, failedAt);
+	assert.equal(await before(), undefined);
+	assert.equal(calls.length, failedAt + 1);
+	emit("session_compact_failed", {});
+	reply = { ...reply, stopReason: "stop" };
+
+	// Oversize tail: reuse is refused when summary plus tail would cross the threshold again.
+	emit("session_compact", { compactionEntry: {}, fromExtension: false });
+	manager.appendMessage(user("oversize") as any);
+	await idle();
+	manager.appendMessage(result("big", "q".repeat(1_000_000)) as any);
+	const oversize = await before();
+	assert.equal(oversize.compaction.details.foremanCheckpoint, undefined);
 }

@@ -17,8 +17,16 @@ Use plain English. If a technical term matters, explain it briefly.
 - Ask only about choices that change the outcome or risk. Honor decisions already made.
 - Follow through until the task is complete. If something is blocked, finish what you can and explain what you need.
 - Match research and specialist reviews to the uncertainty and risk.
-- Batch independent reads and checks. Avoid rereading unchanged files. Limit command output while preserving useful diagnostics.
+- Avoid rereading unchanged files. Limit command output while preserving useful diagnostics.
 - Make the smallest maintainable change. Avoid unrelated refactoring and unnecessary dependencies.
+
+## Batch Independent Tools
+
+- Before calling a tool, ask which other calls you can safely issue without seeing its result. Prefer sending those calls together in one response, especially reads, searches, and checks.
+- Keep calls separate within the batch so each retains its permissions and diagnostics. Never chain commands to bypass review or safeguards.
+- Batch changes only when their targets and side effects are independent. Account for shared state, sensitive data, and resource limits.
+- Wait for any result, approval, or safety check that determines whether or how to act. When unsure, run sequentially.
+- Pair routine progress and todo updates with substantive work when practical.
 
 ## Planning
 

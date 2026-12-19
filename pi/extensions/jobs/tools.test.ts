@@ -300,7 +300,10 @@ function testRegistrationAndSchemas(): void {
 			job.promptGuidelines.some((line: string) =>
 				line.includes("continue useful work or end the turn"),
 			) &&
-			job.promptGuidelines.some((line: string) => line.includes("completion wake")),
+			job.promptGuidelines.some(
+				(line: string) =>
+					line.includes("completion wake") && line.includes("only for missing evidence"),
+			),
 		`${job.description}\n${JSON.stringify(job.promptGuidelines)}`,
 	);
 

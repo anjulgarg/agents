@@ -119,7 +119,7 @@ patterns suppress previews, but masking is not guaranteed. Keep secrets out of c
 After completion, routine calls, including `tool_search`, disappear from collapsed history.
 Successful shell groups show one summary. Web searches show the purpose and query count.
 Running jobs share a footer count; use `↓` in the empty editor or `/jobs` to manage them.
-Each job has one completion line. Raw shell, job and search details stay hidden even on failure. Press `Ctrl+O` for calls and full results, then again to collapse.
+Completed jobs join the temporary activity tree instead of adding separate chat entries. Raw shell, job and search details stay hidden even on failure. Press `Ctrl+O` for calls and full results, then again to collapse.
 With thinking hidden (`Ctrl+T`), the placeholder disappears too.
 
 The animated bottom flower shows elapsed time, generated and input token counts (estimated until
@@ -128,7 +128,7 @@ use a Bash label, a filename, or counts and actual edit statistics. The `announc
 supply a fallback phase label. Pi keeps these calls in session data but hides them even with
 `Ctrl+O`. No additional model is used.
 
-The completion line shows elapsed time and the local finish time, even without edits. `Ctrl+O`
+Only turns that ran tools show elapsed time and local finish time in a completion line. `Ctrl+O`
 shows the details, counting each successfully edited or written path once. Shell commands are not
 tracked as file edits.
 Run `/reload` in Pi to pick up changes from a checkout already loaded as a package.

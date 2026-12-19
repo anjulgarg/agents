@@ -39,26 +39,45 @@ export function isNoopAssistantEntry(entry: unknown): boolean {
 	return text === "" || text === "(blank)";
 }
 
-/** Whether the current parent turn was triggered by a hidden subagent wake. */
-export function isHiddenSubagentWakeTurn(ctx: ExtensionContext): boolean {
-	const entries = sessionEntries(ctx);
-	for (let index = entries.length - 1; index >= 0; index--) {
+// Tool results, checkpoints and todo context can sit between the trigger and
+// the terminal answer. A user message or a previous answer ends the search.
+export function isInternalWake(entries: unknown[], before = entries.length): boolean {
+	for (let index = before - 1; index >= 0; index--) {
 		const entry = entries[index];
 		if (!isRecord(entry)) continue;
-		if (isHiddenSubagentWakeEntry(entry)) return true;
-		if (entry.type === "message" || entry.type === "custom_message") return false;
 		if (entry.type === "compaction" || entry.type === "branch_summary") return false;
+		const message = entry.type === "message" && isRecord(entry.message) ? entry.message : undefined;
+		if (message?.role === "user") return false;
+		if (
+			message?.role === "assistant" &&
+			(message.stopReason !== "toolUse" || !isNoopAssistantEntry(entry))
+		)
+			return false;
+		if (isHiddenSubagentWakeEntry(entry)) return true;
+		const custom =
+			entry.type === "custom_message" ? entry : message?.role === "custom" ? message : undefined;
+		if (
+			custom?.display === false &&
+			(custom.customType === "job-wake" || custom.customType === "todo-reconciliation")
+		)
+			return true;
 	}
 	return false;
 }
 
-/** Whether an assistant entry directly answers a hidden wake without intervening context. */
-export function isNoopSubagentWakeAssistant(entries: unknown[], assistantIndex: number): boolean {
-	if (!isNoopAssistantEntry(entries[assistantIndex])) return false;
-	for (let index = assistantIndex - 1; index >= 0; index--) {
-		const candidate = entries[index];
-		if (!isRecord(candidate) || candidate.type === "custom") continue;
-		return isHiddenSubagentWakeEntry(candidate);
+/** Historical activity entries immediately precede their terminal answer. */
+export function silentWakeReceipts(entries: unknown[], receiptType: string): Set<string> {
+	const hidden = new Set<string>();
+	for (let i = 1; i < entries.length; i++) {
+		const receipt = entries[i - 1];
+		if (
+			!isRecord(receipt) ||
+			receipt.type !== "custom" ||
+			receipt.customType !== receiptType ||
+			typeof receipt.id !== "string"
+		)
+			continue;
+		if (isNoopAssistantEntry(entries[i]) && isInternalWake(entries, i - 1)) hidden.add(receipt.id);
 	}
-	return false;
+	return hidden;
 }

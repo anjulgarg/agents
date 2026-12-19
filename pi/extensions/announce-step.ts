@@ -17,13 +17,18 @@ import {
 	QUIET_TOOL_NAMES,
 	type InlineActivity,
 } from "./lib/live-actions.ts";
+import {
+	getBottomPanel,
+	BOTTOM_PANEL_SECTION_ORDER,
+	type BottomPanelSectionHandle,
+} from "./lib/tui/bottom-panel.ts";
 import { Type } from "typebox";
 import { Container, truncateToWidth, wrapTextWithAnsi, Text } from "@earendil-works/pi-tui";
 import { PROCESS_ANIMATION_FRAME_INTERVAL_MS } from "./lib/animation-coordinator.ts";
 import {
-	isHiddenSubagentWakeTurn,
+	isInternalWake,
+	silentWakeReceipts,
 	isNoopAssistantEntry,
-	isNoopSubagentWakeAssistant,
 	sessionEntries,
 } from "./subagent/wake-turn.ts";
 
@@ -139,7 +144,9 @@ function formatTokenCount(tokens: number): string {
 	const rounded = Math.max(0, Math.round(Number.isFinite(tokens) ? tokens : 0));
 	if (rounded < 1000) return String(rounded);
 	if (rounded < 10_000) return `${(rounded / 1000).toFixed(1).replace(/\.0$/, "")}k`;
-	return `${Math.round(rounded / 1000)}k`;
+	const thousands = Math.round(rounded / 1000);
+	if (thousands < 1000) return `${thousands}k`;
+	return `${Math.round(rounded / 100_000) / 10}M`;
 }
 
 function countLabel(count: number, singular: string, plural: string): string {
@@ -254,8 +261,10 @@ function safeWorkingMessage(context: ExtensionContext | undefined, message: stri
 	if (!context || (context.mode !== "tui" && context.mode !== "rpc")) return;
 	try {
 		const themed = context.ui.theme?.fg("muted", message) ?? message;
-		if (context.mode === "tui") context.ui.setWorkingMessage(themed);
-		else context.ui.setStatus(ACTIVITY_STATUS_KEY, themed);
+		if (context.mode === "tui") {
+			const label = `${WORKING_PHASE}…`;
+			context.ui.setWorkingMessage(`${context.ui.theme?.fg("accent", label) ?? label} ${themed}`);
+		} else context.ui.setStatus(ACTIVITY_STATUS_KEY, themed);
 	} catch {
 		// Activity visibility must never interrupt the agent lifecycle.
 	}
@@ -306,26 +315,6 @@ function isTerminalAssistantMessage(message: unknown): boolean {
 	return message.stopReason === "stop" || message.stopReason === "length";
 }
 
-/** Hide legacy receipts already persisted immediately around a no-op hidden wake turn. */
-function hiddenWakeActivityIds(entries: unknown[]): Set<string> {
-	const hidden = new Set<string>();
-	for (let index = 0; index < entries.length; index++) {
-		const entry = entries[index];
-		if (!isRecord(entry) || entry.type !== "custom" || entry.customType !== ACTIVITY_ENTRY_TYPE)
-			continue;
-		const data = activityEntryData(entry);
-		if (!data || data.toolCount !== 0 || typeof entry.id !== "string") continue;
-
-		for (let after = index + 1; after < entries.length; after++) {
-			const candidate = entries[after];
-			if (!isRecord(candidate) || candidate.type === "custom") continue;
-			if (isNoopSubagentWakeAssistant(entries, after)) hidden.add(entry.id);
-			break;
-		}
-	}
-	return hidden;
-}
-
 function reconcileLegacyEntries(ctx: ExtensionContext): void {
 	const entries = sessionEntries(ctx);
 	const updates = new Map<string, AnnouncementEntry>();
@@ -356,11 +345,17 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 	pi.registerToolRenderer((name, next) => (name === STEP_TOOL ? hiddenStep : next()));
 	let sliceTimer: ReturnType<typeof setInterval> | undefined;
 	let workingContext: ExtensionContext | undefined;
-	let hiddenActivityIds = new Set<string>();
+	let hiddenReceipts = new Set<string>();
+	let internalWake = false;
 
 	const runClock = () => (activeRun ? activeDuration(activeRun, Date.now()) : 0);
 	let actions = new LiveActions(runClock);
 	let anchor: string | undefined;
+	let idleTree: BottomPanelSectionHandle | undefined;
+	const removeIdleTree = () => {
+		idleTree?.remove();
+		idleTree = undefined;
+	};
 	// Text may be commentary followed by more tools. Collapse visually first;
 	// persist only when Pi confirms this is the final answer.
 	let collapsed: { durationMs: number; completedAt: string } | undefined;
@@ -370,49 +365,50 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		count ? ` · ${countLabel(count, "job", "jobs")} running` : "";
 	let stopJobEvents: (() => void) | undefined;
 
+	const renderTree: InlineActivity["render"] = (width, theme) => {
+		if (activeRun?.uiPromptStartedAt !== undefined || !actions.hasRows || width < 1) return [];
+		if (collapsed && !activeRun?.toolCount) return [];
+		if (collapsed)
+			return [
+				truncateToWidth(
+					` ${theme.fg("muted", completionLabel(collapsed.durationMs, collapsed.completedAt) + jobSuffix(activeJobs.size))}`,
+					width,
+					"…",
+				),
+			];
+		// Pi's native working loader already requests frames every 100 ms.
+		// Use that redraw cycle instead of starting another animation timer.
+		if (activeJobs.size && actions.canYieldToJobs) return [];
+		const elapsed = actions.elapsed;
+		const done = actions.allFinished;
+		const dot = theme.fg(done || Math.floor(elapsed / 500) % 2 ? "dim" : "accent", "●");
+		const frame = actions.frame(width, theme, activeRun?.step);
+		const title = frame.title.replace(/[.!?…]+$/, "");
+		const suffix =
+			done && actions.hasOutcomes ? "" : `${done ? "" : "…"} · ${formatDuration(elapsed)}`;
+		const heading = title + theme.fg("muted", suffix);
+		const indent = width >= 5 ? 3 : 0;
+		const lines = wrapTextWithAnsi(heading, width - indent).map((line, index) => {
+			const prefix = !indent ? "" : index === 0 ? ` ${dot} ` : "   ";
+			return prefix + line;
+		});
+		return [...lines, ...frame.rows];
+	};
+
 	// Pi displays pending steering and follow-ups after transcript components,
 	// before its working indicator. Reuse one quiet tool slot, not a session entry.
 	const attachTree = (id: string, name: string) => {
 		if (collapsed && name !== STEP_TOOL) clearTree();
 		if (anchor || !id || !QUIET_TOOL_NAMES.has(name)) return;
+		removeIdleTree();
 		anchor = id;
 		pi.events.emit(INLINE_ACTIVITY_EVENT, {
 			toolCallId: id,
-			render(width, theme) {
-				if (
-					!activeRun ||
-					activeRun.uiPromptStartedAt !== undefined ||
-					!actions.hasRows ||
-					width < 1
-				)
-					return [];
-				if (collapsed)
-					return [
-						truncateToWidth(
-							` ${theme.fg("muted", completionLabel(collapsed.durationMs, collapsed.completedAt) + jobSuffix(activeJobs.size))}`,
-							width,
-							"…",
-						),
-					];
-				// Pi's native working loader already requests frames every 100 ms.
-				// Use that redraw cycle instead of starting another animation timer.
-				const elapsed = actions.elapsed;
-				const done = actions.allFinished;
-				const dot = theme.fg(done || Math.floor(elapsed / 500) % 2 ? "dim" : "accent", "●");
-				const frame = actions.frame(width, theme, activeRun.step);
-				const title = frame.title.replace(/[.!?…]+$/, "");
-				const suffix = `${done ? "" : "…"} · ${formatDuration(elapsed)}`;
-				const heading = title + theme.fg("muted", suffix);
-				const indent = width >= 5 ? 3 : 0;
-				const lines = wrapTextWithAnsi(heading, width - indent).map((line, index) => {
-					const prefix = !indent ? "" : index === 0 ? ` ${dot} ` : "   ";
-					return prefix + line;
-				});
-				return [...lines, ...frame.rows];
-			},
+			render: renderTree,
 		} satisfies InlineActivity);
 	};
 	const clearTree = () => {
+		removeIdleTree();
 		if (anchor) pi.events.emit(INLINE_ACTIVITY_EVENT, undefined);
 		anchor = undefined;
 		collapsed = undefined;
@@ -433,7 +429,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 			const effort = pi.getThinkingLevel();
 			safeWorkingMessage(
 				workingContext,
-				`Working… (${duration} · ↓ ${received} tokens · ↑ ${sent} tokens · ${effort} effort)`,
+				`(${duration} · ↓ ${received} tokens · ↑ ${sent} tokens · ${effort} effort)`,
 			);
 			return;
 		}
@@ -502,7 +498,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 	};
 
 	const appendActivity = (run: ActiveRun, completedAt = Date.now()): void => {
-		if (run.receiptAppended) return;
+		if (!run.toolCount || run.receiptAppended) return;
 		run.receiptAppended = true;
 		try {
 			pi.appendEntry<ActivityEntry>(ACTIVITY_ENTRY_TYPE, {
@@ -560,7 +556,9 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		LEGACY_ANNOUNCEMENT_UPDATE_ENTRY_TYPE,
 		() => new Container(),
 	);
-	pi.registerEntryRenderer<JobFinished>(JOB_OUTCOME_ENTRY_TYPE, (entry, _options, theme) => {
+	pi.registerEntryRenderer<JobFinished>(JOB_OUTCOME_ENTRY_TYPE, (entry, { expanded }, theme) => {
+		// Older sessions persisted a separate entry for every completion.
+		if (!expanded) return undefined;
 		const job = entry.data;
 		if (!job || !isTerminalJobStatus(job.status)) return undefined;
 		const ok = job.status === "completed";
@@ -576,7 +574,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 	});
 	pi.registerEntryRenderer<ActivityEntry>(ACTIVITY_ENTRY_TYPE, (entry, { expanded }, theme) => {
 		const data = activityEntryData(entry);
-		if (!data || hiddenActivityIds.has(entry.id)) return undefined;
+		if (!data || !data.toolCount || hiddenReceipts.has(entry.id)) return undefined;
 		// Pi adds a spacer for any mounted entry, even one that renders zero lines.
 		if (!expanded && data.status !== "completed") return undefined;
 		const label = expanded
@@ -644,7 +642,8 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 
 	pi.on("agent_start", (_event, ctx) => {
 		workingContext = ctx;
-		if (!activeRun && isHiddenSubagentWakeTurn(ctx)) return;
+		internalWake = !activeRun && isInternalWake(sessionEntries(ctx));
+		if (internalWake) return;
 		ensureRun(Date.now());
 		updateWorkingLine();
 		startSliceTimer();
@@ -656,7 +655,9 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 			if (activeRun) activeRun.step = undefined;
 		}
 		// A queued message is not a boundary until Pi actually delivers it.
-		if (event.message.role !== "user" || !activeRun) return;
+		if (event.message.role !== "user") return;
+		internalWake = false;
+		if (!activeRun) return;
 		if (activeRun.toolCount || activeRun.receiptAppended || anchor) {
 			if (activeRun.toolCount) appendActivity(activeRun);
 			clearTree();
@@ -695,13 +696,14 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 					);
 			}
 			if (
-				anchor &&
+				(anchor || idleTree) &&
 				!collapsed &&
 				actions.allFinished &&
-				(delta?.type === "text_start" ||
+				((!internalWake && delta?.type === "text_start") ||
 					event.message.content.some((part) => part.type === "text" && part.text.trim()))
 			) {
 				const now = Date.now();
+				removeIdleTree();
 				collapsed = {
 					durationMs: activeDuration(activeRun, now),
 					completedAt: new Date(now).toISOString(),
@@ -723,11 +725,11 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		const noOpHiddenWake =
 			ctx &&
 			isTerminalAssistantMessage(event.message) &&
-			(!activeRun || activeRun.toolCount === 0) &&
-			isHiddenSubagentWakeTurn(ctx) &&
-			isNoopAssistantEntry({ type: "message", message: event.message });
+			isNoopAssistantEntry({ type: "message", message: event.message }) &&
+			(internalWake || isInternalWake(sessionEntries(ctx)));
 		if (noOpHiddenWake) {
 			if (activeRun) activeRun.receiptAppended = true;
+			clearTree();
 			return { message: { ...event.message, content: [] } };
 		}
 		if (!activeRun) return;
@@ -792,12 +794,18 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 				const job = data as JobFinished;
 				if (!job?.jobId || !isTerminalJobStatus(job.status) || announcedJobs.has(job.jobId)) return;
 				announcedJobs.add(job.jobId);
-				pi.appendEntry<JobFinished>(JOB_OUTCOME_ENTRY_TYPE, {
-					jobId: job.jobId,
-					label: activityLabel(job.label),
-					status: job.status,
-					durationMs: job.durationMs,
-				});
+				actions.finishJob(job);
+				// Between turns there is no inline tool slot. Move this same tree
+				// into the shared panel until a tool or response takes its place.
+				if (!anchor && !collapsed) {
+					workingContext ??= ctx;
+					idleTree ??= getBottomPanel(ctx).registerSection("activity-tree", {
+						order: BOTTOM_PANEL_SECTION_ORDER.actions,
+						maxLines: 6,
+						render: renderTree,
+					});
+					idleTree.update();
+				}
 			});
 			stopJobEvents = () => {
 				stopActivity();
@@ -806,7 +814,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 				announcedJobs.clear();
 			};
 		}
-		hiddenActivityIds = hiddenWakeActivityIds(sessionEntries(ctx));
+		hiddenReceipts = silentWakeReceipts(sessionEntries(ctx), ACTIVITY_ENTRY_TYPE);
 		reconcileLegacyEntries(ctx);
 	});
 

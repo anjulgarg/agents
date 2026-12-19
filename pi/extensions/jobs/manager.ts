@@ -46,6 +46,7 @@ const LABEL_MAX = 80;
 const CANCEL_REASON_MAX = 120;
 const WAKE_LINE_MAX = 200;
 const WAKE_MAX_LINES = 20;
+export const WAKE_BATCH_MS = 100;
 const WAKE_RETRY_DELAY_MS = 250;
 
 /** OSC + CSI/ANSI sequences (aligned with pi's stripAnsi). */
@@ -245,12 +246,34 @@ function wakeState(snapshot: JobSnapshot): string {
 	}
 }
 
-/** One bounded line per finished job. Output is never inlined. */
+// Only forward structured facts, not arbitrary log text (which may contain
+// secrets or instructions). A tail can start in the middle of a log line.
+function resultSummary(snapshot: JobSnapshot): string {
+	const facts = [`${snapshot.outputLines} lines`, `${snapshot.outputBytes} bytes`];
+	if (snapshot.truncated) facts.push("truncated");
+	const lines = snapshot.outputTail.split("\n");
+	if (snapshot.outputBytes > SNAPSHOT_TAIL_BYTES || snapshot.truncated) lines.shift();
+	const counts: string[] = [];
+	for (const line of lines) {
+		const summary =
+			/^\s*Tests\s+((?:\d{1,8} (?:passed|failed|skipped|todo)(?: \| )?){1,5})\s*\(\d{1,8}\)\s*$/.exec(
+				line,
+			);
+		if (summary) return `Tests: ${summary[1]}; ${facts.join(", ")}`;
+		const count = /^(?:# |ℹ )(tests|pass|fail|cancelled|skipped|todo) (\d{1,8})$/.exec(line);
+		if (count && counts.length < 6) counts.push(`${count[1]} ${count[2]}`);
+	}
+	return [...counts, ...facts].join(", ");
+}
+
 function wakeLine(snapshot: JobSnapshot): string {
-	return clip(
-		`Job ${snapshot.jobId} [${snapshot.label}] ${wakeState(snapshot)} after ${formatDuration(snapshot.durationMs)}`,
+	const label =
+		snapshot.label === clip(snapshot.command, LABEL_MAX) ? "Background command" : snapshot.label;
+	const state = clip(
+		`Job ${snapshot.jobId} [${label}] ${wakeState(snapshot)} after ${formatDuration(snapshot.durationMs)}`,
 		WAKE_LINE_MAX,
 	);
+	return `${state}\n  Result: ${clip(resultSummary(snapshot), WAKE_LINE_MAX - 10)}`;
 }
 
 export class JobManager implements JobManagerApi {
@@ -773,8 +796,8 @@ export class JobManager implements JobManagerApi {
 		return false;
 	}
 
-	/** Coalesce every completion in this tick into a single wake. */
-	private scheduleWakeFlush(delayMs = 0): void {
+	/** Use a fixed window from the first completion so a burst cannot postpone delivery. */
+	private scheduleWakeFlush(delayMs = WAKE_BATCH_MS): void {
 		if (this.disposed || this.wakeSuppressed || this.wakeFlushTimer) return;
 		const timer = setTimeout(() => {
 			this.wakeFlushTimer = undefined;
@@ -792,7 +815,7 @@ export class JobManager implements JobManagerApi {
 		if (pending.length > WAKE_MAX_LINES) {
 			lines.push(`(+${pending.length - WAKE_MAX_LINES} more finished background jobs)`);
 		}
-		lines.push("Use job_result with the job id to read captured output.");
+		lines.push("Use job_result only if a decision needs details missing from this summary.");
 		try {
 			this.sendWake(lines.join("\n"), this.parentSettled ? undefined : "steer");
 		} catch {

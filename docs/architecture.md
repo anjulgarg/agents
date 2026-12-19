@@ -34,6 +34,32 @@ The same extension provides `/compaction-model provider/model thinking [standard
 
 This preference lives separately in `~/.pi/agent/state/compaction-model.json`. It applies to manual and automatic compaction across projects and subagents loading the extension. Choose a provider trusted to receive conversation history. Each compaction rechecks the session scope and uses Pi's native summary and retention logic. Unavailable settings or a failed request fall back to native compaction with the active model; cancellation does not retry. After successful compaction with a preference set, a notice shows elapsed time, model, thinking level, requested speed and whether Pi fell back. “Fast requested” does not confirm provider priority. Neither the conversation model nor `/tree` summaries change.
 
+`/compaction-strategy [native|hybrid|adaptive]` is an experimental, opt-in switch for the running session only. It resets to `native` on session start, replacement and reload. With no argument it reports the mode. `native` keeps the path above unchanged. `hybrid` changes two things:
+
+- **One-request summaries.** When a compaction model is configured, Foreman passes Pi's public `compact()` a copy of Pi's preparation. The copy joins history and any split-turn prefix in order, turns splitting off and adds an instruction to record the ongoing task. Pi's own two-request split path is replaced by one request. The first kept entry, token count, file lists, custom focus, model, thinking level, speed and Pi's retention stay the same. Without a configured compaction model, Pi's native compaction runs as before.
+- **Request-only masking of duplicate reads.** Pi's `context` hook gets a copy of the outgoing messages. In that copy, an older successful `read` output of at least 4,000 characters is replaced with a fixed placeholder. This happens only when a newer successful `read` of the same path, offset and limit returned identical text. Error results, images, other tools, user and assistant messages and tool IDs stay as they are. So do the newest copy and the last 8 messages. Masking starts only once it saves at least 100,000 characters. It looks only at messages before a boundary that moves in steps of 8, so the masked prefix stays stable between steps. Nothing is written to the session, and no context edits are stored.
+
+The completion notice adds the strategy, request count, reported service tier, usage and cost when known. `fast requested · tier: default` means the provider reported standard service despite the priority request. A leading `~` marks a catalog cost estimate. Abort cancels without a retry. Unavailable or failed requests use the native fallback as before. Deferred notices are dropped if the session shuts down, is replaced or is disposed first. See [the synthetic comparison](pi-efficiency.md#compaction-benchmark) for results and limitations. Masking changes the request prefix once per step, which can cost a prompt-cache miss. Pi's compaction trigger reads provider usage, and whether masking delays compaction has not been verified. To roll back, run `/compaction-strategy native` or reload. Saved sessions and existing summaries are never rewritten.
+
+`adaptive` adds a single in-memory background checkpoint to hybrid. At the end of a run, when
+Pi is idle and context usage reaches `min(floor(0.90 × window), window - reserveTokens - 16384)`,
+Foreman can prepare a summary of the **entire** current conversation using the configured compaction
+model. The window and reserve belong to the conversation model, not the summarizer. The threshold
+uses the model-specific reserve when set. Preparation is skipped if automatic compaction is off, the
+threshold is below 16,384 tokens, no compaction model is available, tool calls are unresolved or the
+estimated input does not fit the summarizer with room for its response. The estimate precedes Pi’s
+tool-output truncation, so it can be conservative. Preparation does not apply a compaction or write a checkpoint
+to the transcript. It may consume provider credits even if the result is never used.
+
+On a compatible `/compact` or automatic compaction, Foreman returns the ready summary to Pi with the
+first entry **after** the checkpoint as the retention boundary. If no messages followed, the summary
+alone replaces the conversation in active context. In that case a content-free, non-model `custom`
+entry marks the boundary at application time so later hook appends survive. There is no additional recent-message allowance on
+a hit. On a miss, including a custom focus or unfinished checkpoint, normal hybrid compaction applies
+with Pi's usual retention. Checkpoints do not roll forward or survive reload. Switching to `hybrid` or
+`native` stops speculation. Pi still controls when automatic compaction runs, so a large turn can
+cross both thresholds before any background work starts.
+
 The `/changes` extension is a read-only, Git-only browser for the union of uncommitted and unpushed files. F5 opens the full-screen TUI and closes it again while focused. The view presents horizontally switchable file tabs, aggregate added and removed line totals, pastel red and green diffs with wrapped lines and collapsed or full-file context, keyboard scrolling, and an edit-request shortcut that pre-fills Pi's input with the selected path. It performs no model calls.
 
 The `/session:find [query]` extension lazily builds an in-memory index over session conversation text, summaries, metadata, custom messages, and user-entered shell commands. It excludes assistant reasoning, tool calls, tool results, and shell output. The full-screen fuzzy finder supports incomplete and misspelled terms, exact URL boosting, all-project or current-project scope, spaced result cards with accented workspace names and high-contrast matched source text, and direct session resumption without persisting a second copy of session content. The active session remains searchable and is labeled `current` in results. `/session:pin` and `/session:unpin` manage the active session's global finder pin, while Ctrl+P toggles the selected result in the finder. Matching pinned sessions are marked and ranked before unpinned matches. Pins persist under `~/.pi/agent/state/session-pins.json` without modifying session transcripts.

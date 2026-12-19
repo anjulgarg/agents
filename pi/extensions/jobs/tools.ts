@@ -414,7 +414,7 @@ export function registerJobTools(
 		promptSnippet: "Run background commands",
 		promptGuidelines: [
 			"Keep short commands on bash. After starting a job, continue useful work or end the turn.",
-			"Never poll job_status in a loop. Read job_result after the completion wake before reporting success.",
+			"Never poll job_status in a loop. Use the completion wake for exit status and reported counts. Call job_result only for missing evidence.",
 		],
 		parameters: JobParams,
 
@@ -538,7 +538,7 @@ export function registerJobTools(
 		renderShell: "self",
 		description: [
 			"Bounded captured output and metadata for one job.",
-			"Use it after a completion wake when the parent must inspect what the job produced.",
+			"Use only when the completion summary lacks needed evidence, such as failure details.",
 		].join(" "),
 		parameters: JobResultParams,
 

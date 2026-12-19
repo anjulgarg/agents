@@ -130,6 +130,20 @@ const fixtureEntries = [
 		},
 	},
 ];
+{
+	const colored = createContext("tui");
+	colored.context.ui.theme.fg = (color, text) => `<${color}>${text}</${color}>`;
+	const demo = createHarness();
+	demo.emit("session_start", {}, colored.context);
+	demo.emit("agent_start", {}, colored.context);
+	assert(
+		"the flower and Working label share the accent while counters stay muted",
+		colored.workingIndicators.at(-1)?.frames?.includes("<accent>✻</accent>") === true &&
+			colored.workingMessages.at(-1)?.startsWith("<accent>Working…</accent> <muted>(") === true,
+		JSON.stringify(colored.workingMessages),
+	);
+	demo.emit("session_shutdown", {}, colored.context);
+}
 const tui = createContext("tui", fixtureEntries);
 
 harness.emit("session_start", { type: "session_start", reason: "resume" }, tui.context);
@@ -504,11 +518,76 @@ wakeHarness.emit(
 	wakeContext.context,
 );
 assert(
-	"hidden subagent wake turns retain receipts when they perform real tool work",
-	wakeHarness.appended.length === 1 && wakeHarness.appended[0]?.data.toolCount === 1,
+	"silent subagent maintenance with tools leaves no receipt",
+	wakeHarness.appended.length === 0,
 	JSON.stringify(wakeHarness.appended),
 );
 wakeHarness.emit("agent_settled", { type: "agent_settled" }, wakeContext.context);
+
+for (const customType of ["job-wake", "todo-reconciliation"]) {
+	const trigger = { type: "custom_message", customType, display: false };
+	const entries: unknown[] = [
+		trigger,
+		{ type: "custom_message", customType: "todo-context", display: false },
+	];
+	const ctx = createContext("tui", entries).context;
+	const maintenance = createHarness();
+	maintenance.emit("agent_start", {}, ctx);
+	maintenance.emit(
+		"tool_execution_start",
+		{ toolCallId: "check", toolName: "job_result", args: {} },
+		ctx,
+	);
+	entries.push(
+		{
+			type: "message",
+			message: { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall" }] },
+		},
+		{ type: "message", message: { role: "toolResult" } },
+	);
+	const message = { role: "assistant", content: [], stopReason: "stop" };
+	maintenance.emit("message_end", { message }, ctx);
+	assert("internal bookkeeping leaves no receipt", maintenance.appended.length === 0, customType);
+	maintenance.emit("agent_settled", {}, ctx);
+	const receipt = {
+		type: "custom",
+		id: "silent",
+		customType: ACTIVITY_ENTRY_TYPE,
+		data: { ...historicalWakeEntries[1].data, toolCount: 2 },
+	};
+	entries.push(
+		receipt,
+		{ type: "message", message },
+		{ type: "message", message: { role: "user" } },
+		{ ...receipt, id: "user" },
+		{ type: "message", message },
+	);
+	maintenance.emit("session_start", {}, ctx);
+	const renderer = maintenance.renderers.get(ACTIVITY_ENTRY_TYPE)!;
+	assert(
+		"replay hides silent wake receipts without hiding user work",
+		!renderer(receipt, {}, theme) && !!renderer({ ...receipt, id: "user" }, {}, theme),
+		customType,
+	);
+	entries.push(trigger);
+	maintenance.emit("agent_start", {}, ctx);
+	maintenance.emit(
+		"tool_execution_start",
+		{ toolCallId: "read", toolName: "read", args: { path: "test" } },
+		ctx,
+	);
+	maintenance.emit(
+		"message_end",
+		{ message: { ...message, content: [{ type: "text", text: "The build failed." }] } },
+		ctx,
+	);
+	assert(
+		"visible answers to wakes retain their tool receipt",
+		maintenance.appended.length === 1,
+		customType,
+	);
+	maintenance.emit("session_shutdown", {}, ctx);
+}
 
 const lateWakeHarness = createHarness();
 const lateWakeEntries: unknown[] = [];
@@ -583,19 +662,24 @@ noToolHarness.emit(
 	},
 	noToolContext.context,
 );
-const noToolActivity = noToolHarness.appended.at(-1);
-const noToolRendered = noToolHarness.renderers.get(ACTIVITY_ENTRY_TYPE)?.(
-	{ data: noToolActivity?.data, timestamp },
-	{},
-	theme,
-);
 assert(
-	"tool-free turns show a static completion time on replay",
-	noToolActivity?.data.phase === WORKING_PHASE &&
-		noToolActivity.data.toolCount === 0 &&
-		noToolRendered.render(80).join("").trim() === "✻ Worked for 8s · done 3:34 PM",
-	JSON.stringify({ noToolActivity, noToolRendered }),
+	"text-only turns keep the live indicator but never append a receipt",
+	noToolHarness.appended.length === 0 &&
+		noToolContext.workingMessages.some((message) => message?.startsWith("Working…")),
+	JSON.stringify(noToolHarness.appended),
 );
+for (const expanded of [false, true]) {
+	const historical = noToolHarness.renderers.get(ACTIVITY_ENTRY_TYPE)?.(
+		{ data: { ...editData, toolCount: 0, changedFiles: [] }, timestamp },
+		{ expanded },
+		theme,
+	);
+	assert(
+		"old text-only receipts mount no rows or spacers",
+		historical === undefined,
+		String(historical),
+	);
+}
 noToolHarness.emit("agent_settled", { type: "agent_settled" }, noToolContext.context);
 
 assert(
@@ -967,12 +1051,13 @@ fire("agent_settled");
 		label: "\x1b[31mRunning\ntests",
 	});
 	assert(
-		"one row shows the latest parallel command, clipped to the terminal",
-		rows().length === 4 &&
+		"one child wraps the latest parallel command, clipped after five lines",
+		rows().length === 6 &&
 			text().includes("Reading 2 files, making 1 edit +2 −1, running 2 shell commands") &&
 			text().includes("└─ $ npm test") &&
 			!text().includes("typecheck") &&
-			rows(64).at(-1)?.endsWith("…") === true &&
+			rows(64).at(-1)?.endsWith("界") === true &&
+			rows(25).at(-1)?.endsWith("…") === true &&
 			[1, 9, 25, 44, 64, 80].every((w) => rows(w).every((line) => visibleWidth(line) <= w)),
 		text(),
 	);
@@ -997,7 +1082,10 @@ fire("agent_settled");
 	});
 	assert(
 		"credentials are withheld and a sequential call replaces the batch summary",
-		rows().length === 4 && text().includes("[command hidden]") && !text().includes("do-not-show"),
+		rows().length === 3 &&
+			!text().includes("[command hidden]") &&
+			!text().includes("do-not-show") &&
+			rows().at(-1)?.includes("└─ ✓ src/auth.ts") === true,
 		text(),
 	);
 	finish("f", "bash");
@@ -1027,21 +1115,18 @@ fire("agent_settled");
 	assert("launch is not completion", !text().includes("Build"), text());
 	const failedJob = { jobId: "job-1", label: "Build", status: "failed", durationMs: 8100 };
 	emit(JOB_FINISHED_EVENT, failedJob);
-	const jobLines = () =>
-		panel.appended
-			.filter((x) => x.type === JOB_OUTCOME_ENTRY_TYPE)
-			.map((x) => panel.renderers.get(x.type)?.(x, {}, theme).render(80).join("").trim());
 	assert(
-		"completion is visible before result retrieval",
-		jobLines()[0] === "✗ Build failed · 8.1s",
-		JSON.stringify(jobLines()),
+		"completion joins the foreground tree before result retrieval",
+		text().includes("✗ Build · 8.1s") && !widget,
+		text(),
 	);
 	emit(JOB_FINISHED_EVENT, failedJob);
 	start("h", "job_result", {});
 	finish("h", "job_result", false, { snapshot: failedJob });
 	assert(
-		"repeated event and retrieval do not duplicate the result",
-		jobLines().length === 1 && !text().includes("Build"),
+		"retrieval does not append or repeat a completion",
+		text().split("Build").length === 2 &&
+			!panel.appended.some((x) => x.type === JOB_OUTCOME_ENTRY_TYPE),
 		text(),
 	);
 	start("write-1", "write", { path: "tests/one.ts", content: "a\nb\n" });
@@ -1085,12 +1170,55 @@ fire("agent_settled");
 		durationMs: 4200,
 	});
 	assert(
-		"idle completion appears once without a widget",
-		!widget && jobLines().at(-1) === "✓ Type checking completed · 4.2s",
-		JSON.stringify(jobLines()),
+		"idle completion borrows one temporary tree",
+		rows().length === 2 && text().includes("✓ Type checking · 4.2s"),
+		text(),
 	);
 	emit("agent_start");
-	assert("completion survives its wake", jobLines().length === 2, JSON.stringify(jobLines()));
+	slot = mount("wake", "bash");
+	start("wake", "bash", { label: "Checking the package", command: "npm test" });
+	assert(
+		"wake moves the same tree into the foreground",
+		!widget && text().includes("✓ Type checking · 4.2s") && text().includes("$ npm test"),
+		text(),
+	);
+	finish("wake", "bash");
+	emit("agent_settled");
+	emit("agent_start");
+	slot = mount("setup", "bash");
+	start("setup", "bash", { label: "Preparing a checkout", command: "git clone demo" });
+	finish("setup", "bash");
+	emit(JOB_ACTIVITY_EVENT, { ids: ["build", "stress"] });
+	assert("background launches retire the stale command", !rows().length, text());
+	emit(JOB_FINISHED_EVENT, {
+		...failedJob,
+		jobId: "build",
+		label: "Published build",
+		durationMs: 300,
+	});
+	emit(JOB_FINISHED_EVENT, {
+		jobId: "stress",
+		label: "Stress test",
+		durationMs: 900,
+		status: "completed",
+	});
+	emit(JOB_ACTIVITY_EVENT, { ids: [] });
+	assert(
+		"one summary replaces the stale command and standalone job entries",
+		text().trim() ===
+			"● Ran 1 shell command, finished 2 background jobs\n ├─ ✗ Published build · 0.3s\n └─ ✓ Stress test · 0.9s" &&
+			!panel.appended.some((x) => x.type === JOB_OUTCOME_ENTRY_TYPE),
+		text(),
+	);
+	emit("message_update", {
+		message: { role: "assistant", content: [] },
+		assistantMessageEvent: { type: "text_start", contentIndex: 0 },
+	});
+	assert(
+		"the first response frame replaces both outcomes with one receipt",
+		rows().length === 1 && text().includes("Worked for"),
+		text(),
+	);
 	emit("agent_settled");
 	emit("agent_start");
 	slot = mount("new", "grep");
@@ -1227,8 +1355,8 @@ fire("agent_settled");
 	emit("message_start", { message: { role: "user", content: "follow-up" } });
 	emit("message_end", done);
 	assert(
-		"queued follow-ups receive a separate receipt before agent_settled",
-		panel.appended.length === beforeFollowup + 1 && panel.appended.at(-1)?.data.toolCount === 0,
+		"text-only queued follow-ups do not inherit the prior tool count",
+		panel.appended.length === beforeFollowup,
 		JSON.stringify(panel.appended),
 	);
 	emit("agent_settled");
@@ -1299,6 +1427,26 @@ fire("agent_settled");
 		workingMessages.at(-1)?.includes("↓ 298 tokens · ↑ 9k tokens") === true,
 		JSON.stringify(workingMessages.at(-1)),
 	);
+	emit("message_end", {
+		message: { role: "assistant", stopReason: "toolUse", usage: { input: 4994000, output: 10702 } },
+	});
+	assert(
+		"the sticky line rounds 4998k up to 5M",
+		workingMessages.at(-1)?.includes("↓ 11k tokens · ↑ 5M tokens") === true,
+		JSON.stringify(workingMessages.at(-1)),
+	);
+	for (const [tokens, expected] of [
+		[999499, "999k"],
+		[999500, "1M"],
+		[1200000, "1.2M"],
+	] as const) {
+		const line = formatSlice(WORKING_PHASE, 1000, tokens);
+		assert(
+			"token counters roll over without showing 1000k",
+			line.includes(`↓ ${expected} tokens`),
+			line,
+		);
+	}
 	emit("message_start", { message: { role: "assistant" } });
 	start("scratch", "edit", { path: "scratchpad.md" });
 	start("one", "bash", { command: "sleep 1" });
@@ -1461,7 +1609,11 @@ fire("agent_settled");
 	});
 	assert(
 		"the full command uses the terminal width",
-		preview().endsWith(command) && bash.render(32, theme as any)[0].endsWith("…"),
+		preview().endsWith(command) &&
+			bash
+				.render(32, theme as any)
+				.map((line) => line.slice(5))
+				.join("") === `$ ${command}`,
 		preview(),
 	);
 	bash.end({
@@ -1481,9 +1633,79 @@ fire("agent_settled");
 	assert(
 		"the phase fills in for late labels and sensitive partials are hidden",
 		bash.heading("Checking service health") === "Checking service health" &&
-			preview().includes("[command hidden]") &&
-			!preview().includes("HIDDEN_TEST"),
-		preview(),
+			bash.frame(80, theme as any).rows.length === 0 &&
+			bash.waitForFrame("next") === undefined,
+		bash.heading(),
+	);
+}
+{
+	for (const isError of [false, true]) {
+		const masked = new LiveActions(() => 0);
+		masked.start({
+			type: "tool_execution_start",
+			toolName: "bash",
+			toolCallId: "masked",
+			args: { label: "Checking service health", command: "curl --password HIDDEN_TEST example" },
+		});
+		masked.end({
+			type: "tool_execution_end",
+			toolName: "bash",
+			toolCallId: "masked",
+			isError,
+			result: { content: [] },
+		});
+		const frame = masked.frame(80, theme as any);
+		assert(
+			"masked commands keep only their heading and failure state",
+			frame.rows.length === 0 &&
+				frame.title === (isError ? "Failed: Checking service health" : "Checking service health"),
+			JSON.stringify(frame),
+		);
+	}
+}
+{
+	const wrapped = new LiveActions(() => 0);
+	const preview = (size: number) => {
+		wrapped.preview(
+			"long",
+			"bash",
+			{ label: "Testing boundaries", command: "x".repeat(size) },
+			true,
+		);
+		return wrapped.render(125, theme as any);
+	};
+	const exact = preview(598);
+	assert(
+		"a command occupying all five lines is not clipped at 512 characters",
+		exact.length === 5 && exact.map((line) => line.slice(5)).join("") === "$ " + "x".repeat(598),
+		exact.join("\n"),
+	);
+	const overflow = preview(599);
+	assert(
+		"only the fifth line truncates",
+		overflow.length === 5 &&
+			overflow.every((line, i) => visibleWidth(line) === 125 && line.endsWith("…") === (i === 4)),
+		overflow.join("\n"),
+	);
+	const mixed = new LiveActions(() => 0);
+	const path = "dir/" + "界".repeat(35) + "/foo.ts";
+	mixed.preview("path", "read", { path });
+	mixed.preview("pattern", "grep", { pattern: "z".repeat(99) });
+	const lines = mixed.render(25, theme as any);
+	assert(
+		"wide paths and search text wrap under connected branches",
+		lines.length === 10 &&
+			lines[1].startsWith("  │  ") &&
+			lines
+				.slice(0, 5)
+				.map((line) => line.slice(5))
+				.join("") === path &&
+			lines[5].startsWith("  └─ ") &&
+			lines
+				.slice(5)
+				.map((line) => line.slice(5))
+				.join("") === "z".repeat(99),
+		lines.join("\n"),
 	);
 }
 {

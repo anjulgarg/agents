@@ -49,9 +49,26 @@ separate provider requests and are outside the parent invariant.
 
 ## Compaction
 
-Pi owns conversation compaction. The stack ships no compaction extension, model override, or overflow
-guard. For more native headroom, users can configure Pi directly. Settings remain user-owned and are not
-installed by the stack:
+Pi owns when to compact and which messages to keep. `/compaction-model` shows the global preference.
+`/compaction-model openai-codex/gpt-6-luna medium fast` requests priority processing for summaries
+only, which can cost extra. `/compaction-model clear` restores Pi's active-model selection.
+
+Try `/compaction-strategy hybrid` for the current session. With a configured model it combines
+history and the unfinished turn into one summary request. It also masks large, repeated file reads in
+outgoing conversation requests, even without a configured model. Masking can break prompt caching.
+It does not delete transcript entries or prune the text Pi uses for summarization. See
+[architecture](architecture.md) for thresholds. Run `/compaction-strategy native` or reload to stop
+both optimizations without clearing the model preference. Neither action rewrites existing summaries.
+
+For an idle-time checkpoint, select `/compaction-strategy adaptive` after setting a compaction model.
+With a 272,000-token window and the default reserve, preparation can start at 239,232 tokens. Pi
+still automatically compacts above 255,616. A ready checkpoint keeps **only** messages after the
+snapshot, even for immediate manual compaction. Use `/compact <focus>` for a fresh summary instead.
+Background work costs credits even if discarded. Switch to `hybrid` to disable it without giving up
+one-request summaries. See [architecture](architecture.md) for the adaptive threshold formula.
+
+For more native headroom, configure Pi directly. Settings remain user-owned and are not installed by
+the stack:
 
 ```json
 {
@@ -60,6 +77,65 @@ installed by the stack:
 	}
 }
 ```
+
+## Compaction benchmark
+
+`scripts/benchmark-compaction.ts` compares Pi's native compaction with Foreman's experimental hybrid
+strategy (`/compaction-strategy hybrid`). Both strategies call Pi's public `compact()` with the same
+synthetic preparation, model, thinking level and speed. The hybrid side uses the same helpers as the
+extension. The script never reads sessions or saves benchmark outputs.
+
+```bash
+node_modules/.bin/tsx scripts/benchmark-compaction.ts          # offline, stubbed provider
+node_modules/.bin/tsx scripts/benchmark-compaction.ts --live   # approved synthetic live run only
+```
+
+The run has five matched pairs. Two split fixtures each run in both orders. One is a short queue task.
+The other is a tool-heavy migration of about 10k tokens before Pi truncates each tool result to
+2,000 characters for summarization. A non-split pair is added. Native split uses
+two requests and hybrid uses one, so the plan is exactly 14 provider requests. The script refuses to
+start if the plan exceeds 14 and refuses any request past the cap. Each fixture includes earlier
+decisions, exact constraints, file names, an unresolved error, the next action and superseded decoys.
+Offline, it checks request counts, that the first kept entry and token count are unchanged, and that the
+input preparation is not modified. Stub runs say nothing about latency, cost or quality.
+
+`--live` builds `ModelRuntime.create({ allowModelNetwork: false, modelsPath: null })` with your existing
+Pi credentials. It requires exactly `openai-codex/gpt-6-luna` from the available snapshot, with
+`medium` thinking and the priority payload. It uses SSE transport, `maxRetries: 0`, no summarizer
+retry policy, a 16k output cap for both sides, a 120s timeout per request and a 20 minute limit for the
+whole run. It fails closed if the model is unavailable or a response is malformed. After a failure it
+stops sending and reports only what completed.
+
+Output is JSON lines on stdout. The rubric and per-fixture facts come first. Next come the blinded
+summaries in random order, keyed by opaque IDs. The mapping and metrics follow a separator line: each
+run's strategy, order, request count, estimated input (characters / 4), usage, cost, reported service tier
+and elapsed time (live only), invariant checks, and keyword hints. Costs are catalog estimates unless
+`costFromProvider` is true. Score the summaries before
+reading past the separator. Keyword hints are not quality scores. Adopt hybrid only if every critical
+fact is kept, there are no new contradictions, and median split latency is at least 20% lower without
+a higher median cost. With 4 split pairs, results are indicative, not conclusive. Blinding is partial.
+Native split summaries keep Pi's `Turn Context (split turn)` heading, so reviewers can often guess the
+strategy. Score against the fact list rather than style.
+
+### Initial comparison (Pi 1.10.0)
+
+Four synthetic split pairs on Luna medium, priority requested, produced these results:
+
+| Split metric                            |    Native |    Hybrid |
+| --------------------------------------- | --------: | --------: |
+| Median elapsed                          |     8.70s |     5.78s |
+| Requests per compaction                 |         2 |         1 |
+| Median estimated cost                   | $0.000584 | $0.000542 |
+| Required facts retained (manual review) |     27/30 |     30/30 |
+
+Both preserved the next action. Native omitted the error type once and the failure line twice.
+Hybrid introduced no observed contradictions. It won three pairs; in one tool-heavy pair it took
+11.73s versus 9.21s. The non-split control was essentially tied (5.32s vs 5.35s). All 14 responses
+reported `default`, not `priority`. The comparison measures the summary strategy, not masking,
+xhigh reasoning or the effect of priority. These fixtures are not representative of every session.
+
+This comparison did not measure background checkpoints or how often they are reused. Both hybrid
+and adaptive are opt-in; native remains the default.
 
 ## Activity
 
@@ -71,15 +147,16 @@ completion. Only delivery starts a new tree. Pi still owns queue ordering and ed
 The bottom flower shows total active time, generated tokens (`↓`), input tokens (`↑`) and Pi’s
 current thinking level. Totals cover all requests in this run. While streaming, the input estimate
 comes from context usage and output is estimated from new text, thinking and tool arguments.
-Provider totals replace estimates when available. Cached input counts toward `↑`.
+Provider totals replace estimates when available. Cached input counts toward `↑`. Token counters use `k` for thousands and `M` for millions.
 
 Once operations finish, the tree folds into `✻ Worked for 8s · done 3:34 PM` as the response starts,
 before text appears. More tool calls after commentary open a new tree. Only the terminal response
-saves the summary. The local clock and elapsed time stay fixed while the answer streams and on replay. `Ctrl+O` reveals file, tool and token counts.
+saves the summary, and only if a tool ran. Text-only replies and notification-only turns keep the
+live indicator but leave no receipt. Old zero-tool receipts are hidden on replay. The local clock and elapsed time stay fixed while the answer streams and on replay. `Ctrl+O` reveals file, tool and token counts.
 New turns no longer add a horizontal divider. Resumed sessions hide old dividers too.
-A parent turn triggered only by a hidden subagent completion wake does not create a receipt unless it performs tool
-work. New no-op wake responses suppress the `(blank)` sentinel; persisted no-op wake receipts and their
-separators stay hidden when older sessions render. Failure labels and error coloring are omitted. Other
+Hidden job, todo and subagent turns that finish without a visible answer leave no receipt, even
+when they use tools. Replay also hides those old receipts. A visible answer after tool work keeps
+its receipt. Failure labels and error coloring are omitted. Other
 historical legacy announcement receipts remain readable.
 
 ## Inline action tree
@@ -109,19 +186,18 @@ operation and sum actual successful edit diffs. Writes show lines written, not i
   └─ $ sleep 5 && cat scratchpad.md
 ```
 
-Up to four child rows are visible, all muted gray. A single child uses `⎿`; multiple children use
+Up to four children are visible, all muted gray. A single child uses `⎿`; multiple children use
 connected `├─` and `└─` branches. Active operations take priority over completed results. Calls appear
 as arguments stream. If a file change or Bash preview has not yet rendered, the tool yields for its
 first frame (up to 40 ms). Only execution results produce `✓` or `✗`. Ctrl+O shows individual calls
 and results instead of the live tree. Toggling details does not add status lines to the transcript.
 
-Bash previews the command as it streams, withholding the unfinished word. The final preview is
-clipped to the terminal width.
+Bash previews the command as it streams, withholding the unfinished word. Each command, path or other child detail wraps to the terminal width for up to five lines. Only overflow beyond the fifth line is truncated.
 Consecutive Bash calls reuse one row. In a Bash-only batch the heading and command stay paired
 for 1,000 ms before switching to the latest call, skipping intermediate previews. Streaming updates
 for the same call, failures, masked previews, and the final answer do not wait for this hold. A completed
 batch reads `Ran 4 commands` or `Ran 4 commands · 1 failed`. Common credential patterns suppress the
-entire preview. This is best effort: do not put secrets in commands or labels. Tool history is unchanged.
+entire command child, leaving the heading without a placeholder. This is best effort: do not put secrets in commands or labels. Tool history is unchanged.
 
 Successful Bash-only groups show just `Ran N shell commands`. Mixed batches and failures keep
 the details. Codex and Ollama web search use a short research label and a query count in the
@@ -133,9 +209,16 @@ Running jobs share one footer count. Press `↓` in an empty Foreman editor to o
 or use `/jobs` when subagents own `↓`. Select with the arrows, press Enter for live output, or
 press `x` twice to stop the selected job. Esc returns to the list or closes it.
 
-Completion receipts track only jobs still running from that turn. Each terminal job produces
-one outcome line with its label, status and duration, never a command or captured output.
-Starting a job or retrieving its output never counts as success. No extra model request is needed.
+Completion receipts track only jobs still running from that turn. Job outcomes share the live
+activity tree with foreground work. Completed commands yield to job labels, outcome marks and
+durations. Between turns the same tree temporarily uses the bottom panel. The response replaces
+the tree with one receipt, not a chat entry per job. Use `/jobs` for history and `Ctrl+O` for tools.
+Starting a job or retrieving its output never counts as success. The UI needs no model call.
+
+A completion still wakes the agent to resume dependent work. Completions within a fixed 100 ms
+window share one wake. Each result reports status, elapsed time, output size and, when recognized
+in the captured tail, Vitest or Node test counts. Arbitrary log text is not copied into the wake.
+Use `job_result` for missing evidence, such as detailed failures, not to reconfirm an exit code.
 
 The shared panel remains capped at 10 lines, including separators, for other sections such as todos.
 
@@ -158,6 +241,6 @@ the sole in-progress item starts the next open item, and the widget hides when e
 The five visible widget slots prioritize unfinished items in list order. When fewer than five unfinished
 items remain, the latest completed items in list order fill the leading slots; older completed items move
 behind the `+ N more` overflow hint. Compact mutation receipts omit the repeated full queue; `/todos`
-and tool details still expose the complete state. At settlement, one hidden reconciliation turn may
-continue verified open work, but
-it does not recursively schedule itself.
+and tool details still expose the complete state. Open todos never start a model turn at settlement. A changed queue is attached to the next turn;
+unchanged snapshots are skipped. Continue actionable work before ending a turn. An explicit
+`/todos:add` still requests a follow-up. Only mark work complete after verification.

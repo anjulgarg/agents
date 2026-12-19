@@ -424,10 +424,7 @@ export default function todoExtension(pi: ExtensionAPI) {
 	let currentCtx: ExtensionContext | undefined;
 	let todoPanel: BottomPanel | undefined;
 	let todoSection: BottomPanelSectionHandle | undefined;
-	let reconciliationQueued = false;
-	let reconciliationTurn = false;
-	let parentTurnAborted = false;
-	let settlementHandled = false;
+	let addFollowUpQueued = false;
 	let lastTodoContextState: string | undefined;
 
 	const cloneTodos = (items: Todo[]): Todo[] => items.map((todo) => ({ ...todo }));
@@ -623,12 +620,12 @@ export default function todoExtension(pi: ExtensionAPI) {
 		return mutationResult(action, `Todo #${todo.id} ${label}`);
 	};
 
-	/** Queue at most one automatic turn to work through the latest open list. */
-	const queueReconciliation = (): void => {
-		if (reconciliationQueued || reconciliationTurn) return;
+	/** Only explicit /todos:add requests can start a turn. Coalesce pending additions. */
+	const queueAddFollowUp = (): void => {
+		if (addFollowUpQueued) return;
 		const checklist = formatActiveChecklist(todos);
 		if (!checklist) return;
-		reconciliationQueued = true;
+		addFollowUpQueued = true;
 		pi.sendMessage(
 			{
 				customType: TODO_RECONCILIATION_TYPE,
@@ -637,14 +634,6 @@ export default function todoExtension(pi: ExtensionAPI) {
 			},
 			{ deliverAs: "followUp", triggerTurn: true },
 		);
-	};
-
-	const resetReconciliationState = (): void => {
-		reconciliationQueued = false;
-		reconciliationTurn = false;
-		parentTurnAborted = false;
-		settlementHandled = false;
-		lastTodoContextState = undefined;
 	};
 
 	/** Rebuild state from the latest todo snapshot on the current branch. */
@@ -668,13 +657,15 @@ export default function todoExtension(pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		currentCtx = ctx;
-		resetReconciliationState();
+		addFollowUpQueued = false;
+		lastTodoContextState = undefined;
 		reconstruct(ctx);
 		updateWidget(ctx);
 	});
 	pi.on("session_tree", async (_event, ctx) => {
 		currentCtx = ctx;
-		resetReconciliationState();
+		addFollowUpQueued = false;
+		lastTodoContextState = undefined;
 		reconstruct(ctx);
 		updateWidget(ctx);
 	});
@@ -687,38 +678,12 @@ export default function todoExtension(pi: ExtensionAPI) {
 	});
 
 	pi.on("before_agent_start", () => {
-		parentTurnAborted = false;
-		reconciliationTurn = reconciliationQueued;
-		reconciliationQueued = false;
-		settlementHandled = false;
+		addFollowUpQueued = false;
 		const state = todoContextState();
 		if (state === lastTodoContextState) return;
 		if (state === EMPTY_TODO_CONTEXT_STATE && lastTodoContextState === undefined) return;
 		lastTodoContextState = state;
 		return { message: todoContextMessage() };
-	});
-
-	pi.on("message_end", (event) => {
-		const message = event.message as { role?: string; stopReason?: string };
-		if (message.role === "assistant" && message.stopReason === "aborted") {
-			parentTurnAborted = true;
-		}
-	});
-
-	pi.on("agent_settled", () => {
-		if (settlementHandled) return;
-		settlementHandled = true;
-		if (parentTurnAborted) {
-			parentTurnAborted = false;
-			reconciliationQueued = false;
-			reconciliationTurn = false;
-			return;
-		}
-		if (reconciliationTurn) {
-			reconciliationTurn = false;
-			return;
-		}
-		queueReconciliation();
 	});
 
 	pi.registerTool({
@@ -729,7 +694,7 @@ export default function todoExtension(pi: ExtensionAPI) {
 			"Manage tasks by ID. Move positions are one-based. Use update for atomic status changes.",
 		promptSnippet: "Track multi-step work",
 		promptGuidelines: [
-			"Replace the list for a new task or approved plan. Start the active step and complete it only after verification.",
+			"Replace the list for a new task or approved plan. Start the active step and complete it only after verification. Continue actionable work before ending the turn; open todos do not restart you.",
 		],
 		parameters: TodoParams,
 		executionMode: "sequential",
@@ -1018,7 +983,7 @@ export default function todoExtension(pi: ExtensionAPI) {
 				return;
 			}
 			const todo = addTodos([text], ctx)[0]!;
-			queueReconciliation();
+			queueAddFollowUp();
 			ctx.ui.notify(`Queued todo #${todo.id}: ${todo.text}`, "info");
 		},
 	});
@@ -1032,8 +997,7 @@ export default function todoExtension(pi: ExtensionAPI) {
 				return;
 			}
 			todos = [];
-			reconciliationQueued = false;
-			reconciliationTurn = false;
+			addFollowUpQueued = false;
 			persist();
 			updateWidget(ctx);
 			ctx.ui.notify(`Cleared ${count} todo${count === 1 ? "" : "s"}`, "info");

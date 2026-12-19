@@ -230,7 +230,7 @@ export default function (pi: ExtensionAPI) {
 		label: "bash",
 		renderShell: "self",
 		description:
-			"Execute a bash command in the current working directory. Always send label first, describing the purpose, then command. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first).",
+			"Execute a bash command in the current working directory. Always send label first, describing the purpose, then command. Prefer issuing independent checks as separate tool calls in the same response. Wait for prerequisites and approvals. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first).",
 		parameters: Type.Object({
 			label: Type.Optional(
 				Type.String({
