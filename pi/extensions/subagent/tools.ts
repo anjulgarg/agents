@@ -547,7 +547,7 @@ export function registerSubagentTools(
 		renderShell: "self",
 		description: [
 			"Spawn one or more full Pi coding subagents with isolated context windows.",
-			"Delegate independent work proactively when parallelism or context isolation is worth the overhead.",
+			"When allowed, delegate substantial independent work or review if worth the overhead.",
 			SELF_CONTAINED_TASK_GUIDANCE,
 			PARALLEL_FILE_OWNERSHIP_GUIDANCE,
 			"Returns immediately with a run handle and sends bounded two-minute progress checkpoints and completion wakes.",
@@ -740,11 +740,11 @@ export function registerSubagentTools(
 						workspace === "worktree" ? await createWorktree(baseCwd, index, spec.task) : undefined;
 					const cwd = worktree?.path ?? baseCwd;
 					const isolationInstructions = worktree
-						? `You are working in the isolated Git worktree ${worktree.path} on branch ${worktree.branch}. Commit all completed changes before finishing. Do not remove the worktree.`
+						? `You are working in the isolated Git worktree ${worktree.path} on branch ${worktree.branch}. Do not remove the worktree.`
 						: "You share the parent workspace. Modify only files assigned by your task and avoid overlapping other parallel agents.";
 					const accessInstructions = readOnly
 						? "This is a read-only task. Do not modify files, Git state, or external systems."
-						: "This is a write task. Modify only the files required by the delegated task.";
+						: "Edit only assigned files. Commit only if the user explicitly requests it.";
 					const systemPrompt = [
 						"You are a full Pi coding subagent operating with an isolated context window.",
 						"Complete the delegated task autonomously, verify your work, and report exact files changed.",

@@ -58,7 +58,7 @@ After every implementation agent has passed its own feature quality gates, the w
 
 - inspects the combined diff and repository status
 - verifies allowed, protected, and unlisted mutation boundaries
-- independently reruns every feature quality command listed for this wave and inspects its result
+- verifies feature evidence, runs mandatory checks and repeats other checks only for missing, stale or conflicting evidence
 - runs every shared integration check listed below:
 
 ```bash
@@ -67,7 +67,7 @@ After every implementation agent has passed its own feature quality gates, the w
 
 Expected result: <observable passing outcome>.
 
-Do not start another wave until the orchestrator has passed every listed feature and wave gate.
+Do not start another wave until the orchestrator verifies that every feature and wave gate passed.
 
 <!-- Repeat the wave and its checkpoint for every later wave. -->
 

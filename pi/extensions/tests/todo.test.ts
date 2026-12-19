@@ -415,7 +415,8 @@ assert(
 		promptContent.includes("active work queue (bounded)") &&
 		promptContent.includes("supersedes all older todo snapshots") &&
 		promptContent.includes("atomic update") &&
-		promptContent.includes("Continue the next unverified item autonomously") &&
+		promptContent.includes("current request and mode") &&
+		promptContent.includes("Pause for required approvals") &&
 		!promptContent.includes("one at a time") &&
 		!promptContent.includes("do not batch completions"),
 	JSON.stringify({ firstPromptEvent, prompt }),
@@ -743,6 +744,7 @@ assert(
 	queuedList.content[0].text === "[ ] #42: First queued task\n[ ] #43: Second queued task" &&
 		entries.at(-1)?.data.todos.length === 2 &&
 		sentMessages.length === messagesBeforeInvalidAdd + 1 &&
+		sentMessages.at(-1)?.message.content.includes("Pause for required approvals") &&
 		sentMessages.at(-1)?.options?.deliverAs === "followUp" &&
 		sentMessages.at(-1)?.options?.triggerTurn === true &&
 		queuedPrompt?.systemPrompt === undefined &&

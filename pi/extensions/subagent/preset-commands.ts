@@ -21,7 +21,7 @@ export function registerPresetCommands(pi: ExtensionAPI, directory?: string): vo
 						[
 							`Use the subagent tool with preset "${id}" for this read-only investigation.`,
 							`Dispatch one self-contained task or up to ${preset.maxParallel} independent tasks in a single batch. Do not override preset settings or substitute another worker.`,
-							"After the completion wake, retrieve each completed task with subagent_result using the runId and taskId from the launch receipt. Do not poll. Synthesize the results with file:line evidence and report any failures.",
+							"After the completion wake, use subagent_result only for missing evidence. Never poll. Summarize findings with file:line evidence and report failures.",
 							`Question: ${args.trim()}`,
 						].join("\n"),
 						{ deliverAs: "followUp" },

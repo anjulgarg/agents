@@ -94,16 +94,16 @@ const planningContext = await handlers.get("before_agent_start")?.(
 	context,
 );
 assert(
-	"plan mode injects the discovered Foreman planning skill",
+	"plan mode keeps the read-only contract without injecting the handoff skill",
 	planningContext?.systemPrompt === undefined &&
 		planningContext?.message?.display === false &&
 		String(planningContext?.message?.content).includes("[PLAN MODE ACTIVE]") &&
-		String(planningContext?.message?.content).includes("## Plan fidelity") &&
+		!String(planningContext?.message?.content).includes("## Plan fidelity") &&
 		String(planningContext?.message?.content).includes(
 			"Never ask separately for permission to draft",
 		) &&
 		String(planningContext?.message?.content).includes("Read-only delivery contract") &&
-		String(planningContext?.message?.content).includes(foremanPlanRoot),
+		!String(planningContext?.message?.content).includes(foremanPlanRoot),
 	JSON.stringify(planningContext),
 );
 const repeatedPlanningContext = await handlers.get("before_agent_start")?.(
@@ -111,7 +111,7 @@ const repeatedPlanningContext = await handlers.get("before_agent_start")?.(
 	context,
 );
 assert(
-	"plan mode injects the full planning skill only once per activation",
+	"plan mode injects guidance only once per activation",
 	repeatedPlanningContext === undefined,
 	JSON.stringify(repeatedPlanningContext),
 );
@@ -284,11 +284,9 @@ function createJobHarness(initialTools: string[]) {
 		harness.context,
 	);
 	assert(
-		"the missing-skill fallback uses the same adaptive approvals and execution control",
+		"approval and execution rules are identical without a planning skill",
 		fallbackPlanningContext?.systemPrompt === undefined &&
-			String(fallbackPlanningContext?.message?.content).includes(
-				"The foreman-plan skill could not be loaded",
-			) &&
+			fallbackPlanningContext?.message?.content === planningContext?.message?.content &&
 			String(fallbackPlanningContext?.message?.content).includes("obtain design approval") &&
 			String(fallbackPlanningContext?.message?.content).includes("The Execute choice approves") &&
 			String(fallbackPlanningContext?.message?.content).includes(

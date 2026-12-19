@@ -1364,7 +1364,7 @@ async function testQueuedCancellationRemovesUnusedWorktree(): Promise<void> {
 			"subagent",
 			{
 				tasks: [
-					{ task: "running", workspace: "worktree", cwd: repo },
+					{ task: "running", workspace: "worktree", access: "read-only", cwd: repo },
 					{ task: "queued", workspace: "worktree", cwd: repo },
 				],
 				maxConcurrency: 1,
@@ -1372,6 +1372,12 @@ async function testQueuedCancellationRemovesUnusedWorktree(): Promise<void> {
 			fakeCtx({ cwd: repo }),
 		);
 		const details = result.details as { runId: string; results: Array<{ taskId: string }> };
+		const prompt = children[0]!.systemPrompt;
+		assert(
+			"read-only worktrees never request commits",
+			prompt.includes("Do not modify files, Git state") && !/commit/i.test(prompt),
+			prompt,
+		);
 		await supervisor.abortTask(details.runId, details.results[1].taskId);
 		let worktrees = "";
 		let branches = "";
@@ -2863,6 +2869,13 @@ async function testPersistentWorktreeRetention(): Promise<void> {
 		const first = spawned.details.results[0];
 		const sessionId = first.sessionId as string;
 		worktree = first.worktree;
+		const prompt = children[0]!.systemPrompt;
+		assert(
+			"worktree commits require user authorization",
+			prompt.includes("Commit only if the user explicitly requests it") &&
+				!prompt.includes("Commit all"),
+			prompt,
+		);
 		await pi.emit("agent_settled", {});
 		children[0]!.settle("first worktree turn");
 		await new Promise((resolve) => setTimeout(resolve, 0));

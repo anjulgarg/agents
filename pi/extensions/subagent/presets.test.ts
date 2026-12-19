@@ -69,7 +69,7 @@ try {
 	model.id = "light";
 	await command.handler("trace config", ctx);
 	assert.match(sent[0]!, /preset "scout".*up to 5.*trace config/s);
-	assert.match(sent[0]!, /completion wake.*subagent_result/);
+	assert.match(sent[0]!, /completion wake.*subagent_result only for missing evidence/);
 	assert.ok(!sent[0]!.includes("Trace callers."));
 } finally {
 	rmSync(dir, { recursive: true, force: true });

@@ -41,7 +41,7 @@ Run `/reload` after adding, removing or renaming files. Each lower-case kebab-ca
 registers `/agent:<id>`. For example, `/agent:scout Trace how settings reach the UI` asks the
 current parent model to split the question into independent briefs and combine the evidence.
 The command checks model availability before sending that request. It does not change the parent
-model. The parent chooses how many workers to launch, not necessarily five.
+model. The parent chooses the worker count and retrieves full results only for missing evidence.
 
 The `subagent` tool accepts `preset: "scout"` for a single task, a whole batch, or an individual
 batch entry. Foreman applies the preset on dispatch, including its Markdown instructions. Presets
@@ -52,7 +52,7 @@ tasks using that preset per batch (1 to 10); the overall supervisor limit is unc
 
 ## Ephemeral and persistent modes
 
-Saved interactive Pi sessions default to **persistent** children. Their conversations are stored on disk, and any dedicated worktree is retained. Unsaved and noninteractive parents default to **ephemeral** children. Set `mode` explicitly for one-shot work that must not create a resumable child session:
+The Foreman Worker skill defaults to ephemeral unless its caller requests persistence. For direct native calls, saved interactive Pi sessions default to **persistent** children. Their conversations are stored on disk, and any dedicated worktree is retained. Unsaved and noninteractive parents default to **ephemeral** children. Set `mode` explicitly for one-shot work that must not create a resumable child session:
 
 ```json
 {
@@ -194,5 +194,7 @@ Before spawning a resumed child, the extension refuses the request when:
 Resume never substitutes a different model, changes tools, lowers the frozen trust setting, or creates a replacement conversation.
 
 ## Worktrees
+
+New worktree workers leave edits uncommitted unless the user explicitly requests a commit. Read-only workers never commit.
 
 A persistent worktree session always resumes in its original retained worktree. Settlement, parent shutdown, and logical close preserve the worktree and branch, including uncommitted changes. If that worktree path is removed externally, resume fails before child creation.

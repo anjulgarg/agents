@@ -13,8 +13,6 @@
  * - Execution ends when the agent settles
  */
 
-import { readFile } from "node:fs/promises";
-
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, TextContent } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -24,21 +22,12 @@ import { extractPlanItems, isPlanToolAllowed } from "./utils.ts";
 export const MODE_EVENT = "agent-mode:change";
 export type AgentMode = "plan" | "auto";
 
-const FOREMAN_PLAN_SKILL = "foreman-plan";
-
-interface PlanningSkill {
-	name: string;
-	filePath: string;
-	baseDir: string;
-}
-
 const BUILD_MODE_GUIDANCE =
 	"[BUILD MODE ACTIVE]\nPlan-mode restrictions are disabled. Full tool access is available; do not claim that a build-mode switch is still required.";
 
 const EXECUTE_PLAN = "Execute the plan (track progress)";
 
-// Applies even when the installed skill is missing or predates adaptive planning.
-const READ_ONLY_DELIVERY_CONTRACT = `Read-only delivery contract. These rules override any conflicting skill instructions.
+const READ_ONLY_DELIVERY_CONTRACT = `Read-only delivery contract:
 - Inspect first. Ask only about material choices. Reuse decisions the user already made.
 - For a simple fix, give one step with verification. For a feature or moderate refactor, give a short plan in chat.
 - For complex or high-risk work, obtain design approval before detailing the plan. During design discussion, omit the execution summary.
@@ -69,8 +58,6 @@ export default function planModeExtension(pi: ExtensionAPI): void {
 	let planModeEnabled = false;
 	let executionMode = false;
 	let toolsBeforePlanMode: string[] | undefined;
-	let cachedPlanningSkill: { filePath: string; content: string } | undefined;
-	let planningSkillWarningShown = false;
 	let planningGuidanceInjected = false;
 	let buildModeGuidancePending = false;
 
@@ -155,48 +142,9 @@ export default function planModeExtension(pi: ExtensionAPI): void {
 		};
 	});
 
-	async function loadPlanningSkill(
-		skills: readonly PlanningSkill[] | undefined,
-	): Promise<{ skill: PlanningSkill; content: string } | undefined> {
-		const skill = skills?.find(({ name }) => name === FOREMAN_PLAN_SKILL);
-		if (!skill) return undefined;
-		if (cachedPlanningSkill?.filePath === skill.filePath) {
-			return { skill, content: cachedPlanningSkill.content };
-		}
-
-		try {
-			const content = await readFile(skill.filePath, "utf8");
-			cachedPlanningSkill = { filePath: skill.filePath, content };
-			planningSkillWarningShown = false;
-			return { skill, content };
-		} catch {
-			return undefined;
-		}
-	}
-
-	// Inject plan/execution context before agent starts as hidden tail messages.
-	pi.on("before_agent_start", async (event, ctx) => {
+	pi.on("before_agent_start", () => {
 		if (planModeEnabled) {
 			if (planningGuidanceInjected) return;
-			const planningSkill = await loadPlanningSkill(event.systemPromptOptions?.skills);
-			if (!planningSkill && !planningSkillWarningShown) {
-				planningSkillWarningShown = true;
-				if (ctx.hasUI) {
-					ctx.ui.notify(
-						"Foreman planning guidance is unavailable; using the safe fallback workflow.",
-						"warning",
-					);
-				}
-			}
-
-			const workflow = planningSkill
-				? `Use the Foreman planning skill subject to the read-only rules below. Resolve relative references from ${planningSkill.skill.baseDir}.
-
-<foreman_plan_skill path=${JSON.stringify(planningSkill.skill.filePath)}>
-${planningSkill.content}
-</foreman_plan_skill>`
-				: "The foreman-plan skill could not be loaded. Follow the planning rules below.";
-
 			planningGuidanceInjected = true;
 			return {
 				message: {
@@ -208,8 +156,6 @@ Use read, grep, find, ls, tool search, questions, web search, LSP queries and st
 Bash accepts simple inspection commands only. Use dedicated tools for complex searches.
 Do not implement changes, rename symbols, write memory, start jobs or delegate while planning.
 Newly discovered tools are subject to the same restrictions.
-
-${workflow}
 
 ${READ_ONLY_DELIVERY_CONTRACT}`,
 					display: false,

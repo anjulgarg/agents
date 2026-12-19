@@ -6,7 +6,7 @@ Read-only exploration mode for safe code analysis.
 
 - **Tool policy**: Checks each action before execution, including deferred tools
 - **Bash allowlist**: Only read-only bash commands are allowed
-- **Foreman planning workflow**: Matches planning depth to risk and adds the active `foreman-plan` skill's plan-writing guidance
+- **Foreman planning workflow**: Matches planning depth to risk without loading a handoff template
 - **Plan extraction**: Extracts the final numbered execution summary from `Plan:` sections
 - **Approved execution handoff**: Returns the complete approved plan to the parent agent with full tool access
 - **Session persistence**: State survives session resume
@@ -43,10 +43,8 @@ Toggling plan mode off restores normal tools without starting the plan.
 - Inspection, discovery, interactive questions, LSP queries, and listing existing tasks and checkpoints remain available
 - Mutations, delegation, job launches, MCP tools, code execution tools and unknown tools are blocked
 - Bash accepts a limited set of inspection commands
-- Active `foreman-plan` guidance is injected from Pi's discovered skill metadata, followed by a Pi-specific read-only delivery contract that keeps the plan in chat and ends it with a numbered `Plan:` summary
+- Use `foreman-plan` only for requested written plans or substantial implementation handoffs. Keep proposals in chat and end ready plans with numbered `Plan:` steps.
 - The current plan/build mode is reasserted as authoritative guidance after transitions and lifecycle boundaries so stale planning history cannot disable execution
-- Missing or unreadable guidance produces a warning and uses a safe approval-gated fallback
-- The plan remains in chat so repository files are not changed
 
 ### Execution Mode
 

@@ -1,6 +1,6 @@
 ---
 name: foreman-plan
-description: Write an implementation plan document or a handoff for subagents. Use only when the user asks for a written plan or when work will be delegated to other agents. Not for deciding whether to plan before implementing.
+description: Use only for an explicitly requested written plan or a substantial implementation handoff. Not for routine planning, investigations or simple delegation.
 ---
 
 # foreman-plan
@@ -8,13 +8,11 @@ description: Write an implementation plan document or a handoff for subagents. U
 Write a plan that another engineer or agent can execute without repeated clarification. Inspect the
 relevant code, constraints and tests first. Reuse decisions and approvals the user already gave.
 
-This skill does not decide when to plan or ask for approval. Follow the planning rules in the active
-instructions. When the user asked you to implement and you will do the work yourself, do not write a
-handoff document; implement and verify.
+Follow active planning, approval and read-only rules. For routine delegation, send the brief directly in the task.
 
 ## Plan documents
 
-Save a file only on request or for a handoff to other agents, and only when writes are allowed.
+Save a file only on request or for a substantial implementation handoff, and only when writes are allowed.
 For a requested small plan, save the concise version without expanding it into a full handoff.
 Follow the repository's conventions or use `docs/plans/YYYY-MM-DD-<topic>.md`.
 When saving a plan, report its path and summarize the scope in one sentence.
@@ -40,7 +38,7 @@ Make each feature independently assignable when safe:
 - Require explicit concurrency and idempotency, security and privacy, observability, rollout and rollback, third-party dependency, documentation, and non-functional impact decisions. Default to `None` with a reason; add mechanisms only when decisions or acceptance criteria require them.
 - State ordered intra-feature implementation steps when migration, compatibility, or delivery safety depends on sequence.
 - Give each implementation agent gate prerequisites, exact quality commands, expected results, and required non-command evidence. If a required command cannot be discovered, record a blocking decision for the orchestrator; never silently omit it.
-- Place an orchestrator verification checkpoint after every wave. Agent gate success permits checkpoint review only; the next wave starts only after the orchestrator independently reruns every listed feature and wave gate and verifies results and boundaries.
+- Before the next wave, independently verify the combined diff, boundaries and feature evidence. Run mandatory checks and integration gates. Repeat other checks only for missing, stale or conflicting evidence.
 - Treat quality commands as minimum evidence, not the complete definition of done. Completion also requires every acceptance criterion and scenario to be satisfied. Worker claims never replace independent verification.
 - Prefer existing patterns and the smallest sufficient design. Reject speculative abstractions, duplicated mechanisms, unrelated refactoring, and premature extensibility.
 

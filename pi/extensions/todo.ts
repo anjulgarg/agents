@@ -69,10 +69,13 @@ interface TodoStatusUpdate {
 	status: TodoStatus;
 }
 
+const TODO_SCOPE =
+	"Continue only authorized work consistent with the current request and mode. Pause for required approvals.";
 const TODO_RECONCILIATION_TYPE = "todo-reconciliation";
 const TODO_RECONCILIATION_GUIDANCE = [
 	"[INTERNAL TODO RECONCILIATION EVENT, NOT USER INPUT]",
-	"Reconcile the open todo queue against verified work and continue autonomously.",
+	"Reconcile the queue against verified work.",
+	TODO_SCOPE,
 	"Use atomic status updates when several items are known; ask only for material user input.",
 	"Do not narrate routine todo management to the user.",
 ].join("\n");
@@ -452,7 +455,7 @@ export default function todoExtension(pi: ExtensionAPI) {
 			"The following todo items are open or in progress and form the active work queue (bounded):",
 			formatBoundedActiveChecklist(todos),
 			"Reflect verified progress with todo status updates, using one atomic update for related changes when useful.",
-			"Continue the next unverified item autonomously unless it conflicts or requires material input.",
+			TODO_SCOPE,
 		].join("\n"),
 		display: false,
 	});
@@ -698,7 +701,7 @@ export default function todoExtension(pi: ExtensionAPI) {
 			"Manage tasks by ID. Move positions are one-based. Use update for atomic status changes.",
 		promptSnippet: "Track multi-step work",
 		promptGuidelines: [
-			"Replace the list for a new task or approved plan. Start the active step and complete it only after verification. Continue actionable work before ending the turn; open todos do not restart you.",
+			"Replace the list for new multi-step work or an approved plan. Start the active step; complete it only after verification. Continue authorized work; open todos do not restart you.",
 		],
 		parameters: TodoParams,
 		executionMode: "sequential",

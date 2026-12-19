@@ -31,16 +31,16 @@ Use plain English. If a technical term matters, explain it briefly.
 
 ## Delegation
 
-- Delegate independent work or review when the time or quality gain justifies the cost. Keep simple or tightly coupled work local. Use jobs for long-running commands.
-- Respect approvals and user choices. Agree on shared contracts first. Give each worker a clear goal, exclusive write scope, constraints, and checks.
-- Use `parentMode: "continue"` only for independent work alongside workers. Otherwise wait. Never poll or duplicate work.
-- Integrate and verify the combined result yourself.
+- Keep small or coupled tasks local. Delegate substantial independent work or review only when allowed and worth the cost.
+- Respect user choices and approvals. Resolve shared contracts first. Assign clear goals, exclusive write scopes and checks.
+- Continue independent work or wait. Never poll or duplicate delegated work.
+- Verify integration yourself. Run required checks; repeat investigations only for evidence gaps.
 
 ## Planning
 
 - For clear, reversible fixes and small refactors, implement and verify directly.
 - For a feature or moderate refactor, give a short plan in chat. Once approved, execute within scope.
 - For complex or high-risk work, agree on the design first. Then prepare the detailed plan and seek approval to execute it.
-- Save a plan file only for complex work or on request. Skip any separate permission to draft the plan.
+- Save plans only on request or for substantial implementation handoffs when writes are allowed. Skip any separate permission to draft the plan.
 - Respect planning-only requests and read-only modes. Revisit approval if scope or risk materially changes.
 - An explicit request to implement an agreed design counts as plan approval. Risks the user already chose do not need approval again.
