@@ -355,7 +355,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		const run = ensureRun(Date.now());
 		const { toolCallId } = event;
 		if (!run.startTool(toolCallId, event.toolName, event.args)) return;
-		if (ctx?.mode === "tui" && toolCallId) {
+		if (ctx?.mode === "tui" && toolCallId && !event.parentToolCallId) {
 			attachTree(toolCallId, event.toolName);
 			actions.start(event);
 		}
@@ -365,7 +365,12 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 
 	pi.on("tool_call", (event, ctx) => {
 		// Pi has mounted the tool by this point, even without streaming deltas.
-		if (ctx.mode === "tui" && anchor && !event.parentToolCallId)
+		if (
+			ctx.mode === "tui" &&
+			anchor &&
+			!event.parentToolCallId &&
+			QUIET_TOOL_NAMES.has(event.toolName)
+		)
 			return actions.waitForFrame(event.toolCallId);
 	});
 
@@ -397,7 +402,11 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.on("message_start", (event, ctx) => {
-		if (event.message.role === "assistant") actions.beginMessage();
+		if (event.message.role === "assistant") {
+			actions.beginMessage();
+			if (activeRun && ctx?.mode === "tui" && Array.isArray(event.message.content))
+				actions.previewMessage(event.message.content, activeRun, undefined, attachTree);
+		}
 		// A queued message is not a boundary until Pi actually delivers it.
 		if (event.message.role !== "user") return;
 		internalWake = false;
@@ -440,6 +449,13 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		}
 		if (!activeRun) return;
 		if (ctx) workingContext = ctx;
+		// Buffered providers may deliver the whole batch only with the final message.
+		if (
+			ctx?.mode === "tui" &&
+			event.message.stopReason === "toolUse" &&
+			Array.isArray(event.message.content)
+		)
+			actions.previewMessage(event.message.content, activeRun, event, attachTree);
 		finishTokens(activeRun.tokens, event.message);
 		if (isTerminalAssistantMessage(event.message)) clearTree();
 		updateWorkingLine();

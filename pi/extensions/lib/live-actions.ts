@@ -69,6 +69,7 @@ type Action = {
 	kind: string;
 	label: string;
 	path?: string;
+	preparing?: boolean;
 	group?: "read" | "search";
 	batch?: BashBatch;
 	command?: string | null; // null hides the child; an empty string is still streaming.
@@ -148,6 +149,7 @@ function describe({ toolName, args }: ToolExecutionStartEvent): Action | undefin
 // The heading carries the verb and children show the actual work.
 function inlineChild(action: Action, single: boolean): string {
 	let detail = action.path || action.label || action.kind;
+	if (action.preparing) return `Preparing ${action.kind}`;
 	if (action.kind === "web") {
 		const count = action.queryCount ?? 0;
 		const queries = count ? `${count} ${count === 1 ? "query" : "queries"}` : "Preparing search";
@@ -225,6 +227,7 @@ export class LiveActions {
 		const only = this.operations.size === 1;
 		const single = only && this.operations.values().next().value === 1 && !(done && this.jobCount);
 		const row = single ? (this.pending.values().next().value ?? this.finished[0]) : undefined;
+		if (row?.preparing) return `Preparing ${row.kind}`;
 		const parts: string[] = [];
 		for (const [kind, n] of this.operations) {
 			const plural = n === 1 ? "" : "s";
@@ -292,6 +295,10 @@ export class LiveActions {
 		return this.pending.size === 0 && this.finished.length > 0;
 	}
 
+	protected hasPending(id: string): boolean {
+		return this.pending.has(id);
+	}
+
 	// With buffered arguments, a local tool can finish before Pi's next frame.
 	// Yield only for a preview not yet drawn. Hidden/expanded views cannot block execution.
 	needsPreview(id: string): boolean {
@@ -300,10 +307,15 @@ export class LiveActions {
 			!!action &&
 			action.command !== null &&
 			!action.painted &&
-			!(action.batch && this.holdingPrevious(action)) &&
-			(action.kind === "write" || action.kind === "edit" || !!action.batch)
+			!(action.batch && this.holdingPrevious(action))
 		);
 	}
+	private markPainted(action: OrderedAction) {
+		action.painted = true;
+		action.onPaint?.();
+		action.onPaint = undefined;
+	}
+
 	waitForFrame(id: string): Promise<void> | undefined {
 		if (!this.needsPreview(id)) return;
 		const action = this.pending.get(id)!;
@@ -347,6 +359,7 @@ export class LiveActions {
 	start(event: ToolExecutionStartEvent, partial = false): boolean {
 		const action = describe(event);
 		if (!action) return false;
+		action.preparing = partial && !action.path && ["read", "write", "edit"].includes(action.kind);
 		if (this.freshBatch) {
 			this.startedAt = undefined;
 			this.freshBatch = false;
@@ -383,7 +396,11 @@ export class LiveActions {
 			...action,
 			order: previous?.order ?? this.sequence++,
 			painted:
-				previous?.label === action.label && previous.command === action.command && previous.painted,
+				previous?.label === action.label &&
+				previous.path === action.path &&
+				previous.queryCount === action.queryCount &&
+				previous.command === action.command &&
+				previous.painted,
 		});
 		return true;
 	}
@@ -467,6 +484,12 @@ export class LiveActions {
 	// queue of stale frames. The existing loader redraws when the hold expires.
 	frame(width: number, theme: Theme, fallback?: string) {
 		const title = this.heading(fallback);
+		if (
+			this.pending.size === 1 &&
+			!this.finished.length &&
+			this.pending.values().next().value?.preparing
+		)
+			return { title, rows: [] };
 		// Only remove a child if the heading already reports this exact success.
 		if (
 			!this.jobCount &&
@@ -513,6 +536,9 @@ export class LiveActions {
 			...running.slice(overflow),
 		];
 		actions.sort((a, b) => a.order - b.order);
+		// Overflow is represented by a shared count. Those calls cannot paint
+		// individually, so never wait for a separate frame for each hidden child.
+		for (let i = 0; i < overflow; i++) this.markPainted(running[i]);
 		const rows = actions.map((action) => {
 			if (heldCommand && action.batch && action.batch === this.batch) return `$ ${heldCommand}`;
 			const line = inlineChild(
@@ -520,11 +546,7 @@ export class LiveActions {
 				action === this.focusedSearch ||
 					(this.operations.size === 1 && this.operations.get("web") === 1),
 			);
-			if (action.failed === undefined) {
-				action.painted = true;
-				action.onPaint?.();
-				action.onPaint = undefined;
-			}
+			if (action.failed === undefined) this.markPainted(action);
 			return line;
 		});
 		if (overflow) {

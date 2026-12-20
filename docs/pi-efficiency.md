@@ -261,9 +261,11 @@ operation and sum actual successful edit diffs. Writes show lines written, not i
 ```
 
 Up to four children are visible, all muted gray. A single child uses `⎿`; multiple children use
-connected `├─` and `└─` branches. Active operations take priority over completed results. Calls appear
-as arguments stream. If a file change or Bash preview has not yet rendered, the tool yields for its
-first frame (up to 40 ms). Only execution results produce `✓` or `✗`. Ctrl+O shows individual calls
+connected `├─` and `└─` branches. Active operations take priority over completed results. The tree
+tracks calls from the first assistant snapshot that includes them, even when several arrive together.
+Paths and labels update in place. Elapsed time includes argument generation, but not earlier thinking.
+If a foreground preview has not yet rendered, the tool yields for its first frame (up to 40 ms).
+Already visible previews do not wait. Only execution results produce `✓` or `✗`. Ctrl+O shows individual calls
 and results instead of the live tree. Toggling details does not add status lines to the transcript.
 
 Bash previews the command as it streams, withholding the unfinished word. Each command, path or other child detail wraps to the terminal width for up to five lines. Only overflow beyond the fifth line is truncated.

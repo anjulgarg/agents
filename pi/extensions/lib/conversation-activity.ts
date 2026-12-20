@@ -292,7 +292,8 @@ export class ActivityRun {
 /** A transient tree can span several tool batches, but not visible commentary. */
 export class ActivityTree extends LiveActions {
 	step?: string;
-	// Providers can coalesce several file calls in one update.
+	// Pi mounts every call in a snapshot, not only the delta's contentIndex.
+	// Refresh sibling paths too, but never replay completed shell arguments as partial.
 	previewMessage(
 		parts: AssistantMessage["content"],
 		run: ActivityRun,
@@ -304,7 +305,8 @@ export class ActivityTree extends LiveActions {
 			if (
 				delta?.contentIndex !== undefined &&
 				delta.contentIndex !== index &&
-				!EDITING_TOOLS.has(part.name)
+				part.name === "bash" &&
+				this.hasPending(part.id)
 			)
 				continue;
 			attach?.(part.id, part.name);
@@ -312,7 +314,8 @@ export class ActivityTree extends LiveActions {
 				part.id,
 				part.name,
 				part.arguments,
-				delta?.type === "toolcall_end" && delta.contentIndex === index,
+				delta?.type === "message_end" ||
+					(delta?.type === "toolcall_end" && delta.contentIndex === index),
 			);
 		}
 	}

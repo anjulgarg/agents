@@ -1,9 +1,10 @@
 import {
 	initTheme,
+	InteractiveMode,
 	ToolExecutionComponent,
 	type ToolRendererResolver,
 } from "@earendil-works/pi-coding-agent";
-import { visibleWidth, type Component } from "@earendil-works/pi-tui";
+import { TuiMainScreen, visibleWidth, type Terminal, type Component } from "@earendil-works/pi-tui";
 import { LiveActions } from "../lib/live-actions.ts";
 import minimalMode from "../minimal-mode.ts";
 import { stripVTControlCharacters } from "node:util";
@@ -1252,7 +1253,7 @@ fire("agent_settled");
 	start("w", "write", { path: "src/new.ts", content: "abc" });
 	assert(
 		"already drawn filenames add no execution delay",
-		emit("tool_call", { toolCallId: "w" }) === undefined,
+		emit("tool_call", { toolCallId: "w", toolName: "write" }) === undefined,
 		text(),
 	);
 	finish("w", "write");
@@ -1277,7 +1278,7 @@ fire("agent_settled");
 	const oldSlot = slot;
 	slot = mount("buffered", "edit");
 	start("buffered", "edit", { path: "src/fast.ts" });
-	const frame = emit("tool_call", { toolCallId: "buffered" });
+	const frame = emit("tool_call", { toolCallId: "buffered", toolName: "edit" });
 	assert(
 		"a buffered edit gets a frame in its own slot after commentary",
 		frame instanceof Promise &&
@@ -1498,7 +1499,7 @@ fire("agent_settled");
 	nextShell("banana");
 	assert(
 		"a coalesced command never waits for a frame",
-		emit("tool_call", { toolCallId: "banana" }) === undefined &&
+		emit("tool_call", { toolCallId: "banana", toolName: "bash" }) === undefined &&
 			text().includes("Checking apple") &&
 			!text().includes("banana"),
 		text(),
@@ -1534,6 +1535,133 @@ fire("agent_settled");
 		assistantMessageEvent: { type: "text_start", contentIndex: 0 },
 	});
 	assert("response start bypasses the hold", !rows().length, text());
+	// Drive Pi's actual message handler and differential terminal renderer. Do not
+	// manually mount or render a tool component: Pi chooses the slot and frame.
+	let output = "";
+	const screen = new TuiMainScreen({
+		columns: 100,
+		rows: 24,
+		hideCursor() {},
+		write(data: string) {
+			output += stripVTControlCharacters(data);
+		},
+	} as Terminal);
+	const host = {
+		handleEvent: (InteractiveMode.prototype as any).handleEvent,
+		isInitialized: true,
+		footer: { invalidate() {} },
+		programStatus: { handleEvent() {} },
+		ui: screen,
+		chatContainer: screen,
+		pendingTools: new Map(),
+		streamingComponent: { updateContent() {} },
+		settingsManager: { getShowImages: () => false, getImageWidthCells: () => 80 },
+		sessionManager: { getCwd: () => process.cwd() },
+		getRegisteredToolDefinition: (name: string) => resolveQuiet(name, () => undefined),
+	};
+	const dispatch = async (type: string, data: object) => {
+		const event = { type, ...data };
+		emit(type, event);
+		await host.handleEvent(event);
+	};
+	const calls: { type: string; id: string; name: string; arguments: Record<string, unknown> }[] = [
+		{ type: "toolCall", id: "scan", name: "read", arguments: { path: "src/input.ts" } },
+		{ type: "toolCall", id: "patch", name: "edit", arguments: {} },
+	];
+	const update = (type: string) =>
+		dispatch("message_update", {
+			message: { role: "assistant", content: calls },
+			assistantMessageEvent: { type, contentIndex: 1 },
+		});
+	await update("toolcall_start");
+	screen.renderNow();
+	assert(
+		"Pi paints every coalesced call before arguments finish",
+		output.includes("src/input.ts") && output.includes("Preparing edit"),
+		output,
+	);
+	output = "";
+	now += 2500;
+	calls[1].arguments = { path: "src/output.ts", edits: [{ newText: "private" }] };
+	await update("toolcall_delta");
+	screen.renderNow();
+	assert(
+		"Pi updates the first slot during argument generation",
+		output.includes("src/output.ts") &&
+			output.includes("2s") &&
+			!output.includes("private") &&
+			host.pendingTools.size === 2,
+		output,
+	);
+	for (const call of calls) {
+		const event = { toolName: call.name, toolCallId: call.id, args: call.arguments };
+		await dispatch("tool_execution_start", event);
+		assert(
+			"painted previews do not delay execution",
+			emit("tool_call", event) === undefined,
+			output,
+		);
+		await dispatch("tool_execution_end", { ...event, result: { content: [] }, isError: false });
+	}
+	screen.renderNow();
+	assert(
+		"Pi completes the same batch including preparation time",
+		output.includes("✓ src/output.ts") && output.includes("made 1 edit") && output.includes("2s"),
+		output,
+	);
+	// A provider can also send all arguments at message_end without any deltas.
+	emit("message_start", { message: { role: "assistant", content: [] } });
+	const edits = ["one.ts", "two.ts", "three.ts", "four.ts"].map((path) => ({
+		type: "toolCall",
+		name: "edit",
+		id: `edit-${path}`,
+		arguments: { path },
+	}));
+	emit("message_end", {
+		type: "message_end",
+		message: { role: "assistant", stopReason: "toolUse", content: edits },
+	});
+	output = "";
+	for (const [index, edit] of edits.entries()) {
+		const event = { toolCallId: edit.id, toolName: edit.name, args: edit.arguments };
+		await dispatch("tool_execution_start", event);
+		await emit("tool_call", event);
+		if (!index) {
+			assert(
+				"the entire buffered edit batch arrives before the first edit runs",
+				output.includes("Making 4 edits") &&
+					edits.every((e) => output.includes(e.arguments.path)) &&
+					!output.includes("✓"),
+				output,
+			);
+			output = "";
+		}
+		await dispatch("tool_execution_end", { ...event, result: { content: [] }, isError: false });
+	}
+	screen.renderNow();
+	assert(
+		"the four edits complete in one tree",
+		output.includes("Made 4 edits") && edits.every((e) => output.includes(`✓ ${e.arguments.path}`)),
+		output,
+	);
+	for (const [toolName, args, expected] of [
+		["read", { path: "file.ts" }, "Reading file.ts"],
+		["grep", { pattern: "FIXME" }, "FIXME"],
+		["find", { pattern: "*.ts" }, "*.ts"],
+		["ls", { path: "src/" }, "src/"],
+		["lsp", { action: "references", path: "src/a.ts" }, "references src/a.ts"],
+		["codex_web_search", { label: "Checking docs" }, "Checking docs"],
+	] as const) {
+		emit("message_start", { message: { role: "assistant", content: [] } });
+		const event = { toolCallId: `fast-${toolName}`, toolName, args };
+		output = "";
+		await dispatch("tool_execution_start", event);
+		// No renderNow: Pi's own scheduled frame must reach the terminal before execution.
+		await emit("tool_call", event);
+		assert(`buffered ${toolName} paints before execution`, output.includes(expected), output);
+		await dispatch("tool_execution_end", { ...event, result: { content: [] }, isError: false });
+	}
+	screen.renderNow();
 	emit("session_shutdown");
 	emit(JOB_FINISHED_EVENT, failedJob);
 	assert(
