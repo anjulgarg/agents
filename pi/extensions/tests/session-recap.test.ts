@@ -148,13 +148,24 @@ assert.deepEqual([...commands.keys()], ["recap"]);
 await manual();
 assert.equal(calls.length, 0);
 assert.match(notes.pop()!, /No conversation/);
-branch = [user("Fix parser"), ...noise, mixed];
+branch = [
+	user("Fix parser"),
+	...noise,
+	mixed,
+	user("How do I see a recap?"),
+	reply("Type /recap and press Enter."),
+];
 enabled = false;
 await manual();
 assert.equal(saved.length, 1);
 assert.equal(calls[0].target, model);
 assert.equal(calls[0].options.onPayload({}).service_tier, "priority");
 assert.doesNotMatch(JSON.stringify(calls[0].body), /SECRET/);
+const request = calls[0].body;
+assert.match(request.messages[0].content, /Updated parser[\s\S]*Type \/recap/);
+assert.match(request.systemPrompt, /not just the last exchange/);
+assert.match(request.systemPrompt, /decisions[\s\S]*next agreed step/);
+assert.match(request.systemPrompt, /Ignore incidental questions/);
 const theme = {
 	fg: (color: string, s: string) => {
 		assert.equal(color, "muted");
