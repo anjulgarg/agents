@@ -7,15 +7,20 @@ function assert(name: string, condition: boolean, details: string): void {
 }
 
 assert(
-	"normalizes AI titles to compact kebab case",
-	normalizeSessionTitle("  Publish Command Extension!  ") === "publish-command-extension",
-	normalizeSessionTitle("  Publish Command Extension!  "),
+	"normalizes AI titles to readable Title Case",
+	normalizeSessionTitle('  "publish command-extension!"  ') === "Publish Command Extension",
+	normalizeSessionTitle('  "publish command-extension!"  '),
 );
 assert(
-	"limits AI titles to three words",
-	normalizeSessionTitle("Improve Automatic Session Title Generation") ===
-		"improve-automatic-session",
-	normalizeSessionTitle("Improve Automatic Session Title Generation"),
+	"limits AI titles to five words",
+	normalizeSessionTitle("Improve automatic session title generation logic") ===
+		"Improve Automatic Session Title Generation",
+	normalizeSessionTitle("Improve automatic session title generation logic"),
+);
+assert(
+	"keeps acronyms and names as written",
+	normalizeSessionTitle("Fix MCP config in Node.js") === "Fix MCP Config in Node.js",
+	normalizeSessionTitle("Fix MCP config in Node.js"),
 );
 assert(
 	"extracts only textual model output",
@@ -81,7 +86,7 @@ await new Promise((resolve) => setImmediate(resolve));
 before(prompt, ctx);
 assert(
 	"child names itself once without sending handoffs",
-	title === "review-account-permissions" && count === 1 && sent === "Review access rules",
+	title === "Review Account Permissions" && count === 1 && sent === "Review access rules",
 	String(title),
 );
 

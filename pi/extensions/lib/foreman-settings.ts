@@ -29,6 +29,13 @@ import {
 } from "./compaction-model.ts";
 import { FAST_CREDIT_WARNING } from "./codex-fast.ts";
 import { summaryTarget } from "./output-summary.ts";
+import {
+	REPLY_STYLE_DESCRIPTIONS,
+	REPLY_STYLE_LABELS,
+	REPLY_STYLES,
+	currentReplyStyle,
+	type ReplyStyleStore,
+} from "./reply-style.ts";
 
 const rows = [
 	[
@@ -56,6 +63,7 @@ const rows = [
 		"Compaction strategy",
 		"Controls how this session compacts history. Resets to adaptive on reload.",
 	],
+	["reply", "Reply style", "How Pi writes its replies to you."],
 ] as const;
 type Option = { label: string; choose: () => void; help?: string; keywords?: string };
 const reference = (m: { provider: string; id: string }) => `${m.provider}/${m.id}`;
@@ -77,10 +85,11 @@ export async function openForemanSettings(
 	utility: ModelPreferenceStore,
 	titles: ModelPreferenceStore,
 	actions: ReturnType<typeof registerCompactionModel>,
+	replyStyle: ReplyStyleStore,
 ) {
 	await ctx.ui.custom<void>(
 		(tui, theme, kb, done) => {
-			let active: Exclude<(typeof rows)[number][0], "strategy"> = "utility";
+			let active: Exclude<(typeof rows)[number][0], "strategy" | "reply"> = "utility";
 			let picker: SelectList | undefined;
 			const filter = new Input();
 			let prompt = "",
@@ -105,6 +114,10 @@ export async function openForemanSettings(
 			}
 			function display(row: (typeof rows)[number][0]) {
 				if (row === "strategy") return actions.strategy;
+				if (row === "reply")
+					return replyStyle.read().status === "invalid"
+						? "Invalid settings"
+						: REPLY_STYLE_LABELS[currentReplyStyle(replyStyle)];
 				const state = snapshot[row];
 				if (state.status === "invalid") return "Invalid settings";
 				const model = value(state);
@@ -144,9 +157,17 @@ export async function openForemanSettings(
 						const strategy = STRATEGIES.find((s) => s === next);
 						if (strategy) actions.setStrategy(strategy);
 						refresh();
+					} else if (id === "reply") {
+						const invalid = replyStyle.read().status === "invalid";
+						const style = REPLY_STYLES.find((s) => REPLY_STYLE_LABELS[s] === next);
+						if (style && !invalid) replyStyle.write(style);
+						refresh();
+						if (invalid)
+							items.find((item) => item.id === "reply")!.description =
+								"Invalid reply style file. Preserving it unchanged.";
 					} else {
 						const selected = rows.find(([key]) => key === id);
-						if (selected && selected[0] !== "strategy") {
+						if (selected && selected[0] !== "strategy" && selected[0] !== "reply") {
 							active = selected[0];
 							edit();
 						}
@@ -161,11 +182,18 @@ export async function openForemanSettings(
 					const item = items[index];
 					item.currentValue = display(id);
 					// Fixed choices cycle natively. Model rows keep their value until the inline picker commits.
-					item.values = id === "strategy" ? [...STRATEGIES] : [item.currentValue];
+					item.values =
+						id === "strategy"
+							? [...STRATEGIES]
+							: id === "reply"
+								? REPLY_STYLES.map((s) => REPLY_STYLE_LABELS[s])
+								: [item.currentValue];
 					item.description =
 						id === "strategy"
 							? `${description} ${STRATEGY_DESCRIPTIONS[actions.strategy]}`
-							: description;
+							: id === "reply"
+								? `${description} ${REPLY_STYLE_DESCRIPTIONS[currentReplyStyle(replyStyle)]}`
+								: description;
 				}
 			}
 			refresh();

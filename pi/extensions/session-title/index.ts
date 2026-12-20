@@ -15,7 +15,7 @@ export { extractTitleText, normalizeSessionTitle } from "./core.ts";
 
 const SYSTEM_PROMPT = `Create a concise title for a coding-agent session.
 Infer the session's primary task from the conversation. Ignore acknowledgements, greetings, and trivial follow-up messages.
-Output only a descriptive title containing at most three words. Do not add quotes, punctuation, commentary, or a prefix.`;
+Output only a short, readable title of two to five words in Title Case. Keep acronyms and proper nouns as written. Do not add quotes, dashes, punctuation, commentary, or a prefix.`;
 const MAX_CONTEXT_LENGTH = 6_000;
 
 function messageText(entry: unknown): string | undefined {
