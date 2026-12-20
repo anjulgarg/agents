@@ -1,150 +1,109 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import {
-	boundSessionEvidence,
-	extractSessionEvidence,
-	type SessionEvidenceEvent,
-} from "../lib/session-evidence.ts";
+import { boundSessionEvidence, type SessionEvidenceEvent } from "../lib/session-evidence.ts";
 
 export const RECAP_ENTRY_TYPE = "session-recap";
-const MAX_EVENT_CHARS = 4_000;
-const MAX_SOURCE_CHARS = 32_000;
-const MAX_PREVIOUS_RECAP_CHARS = 6_000;
+const MAX_SOURCE = 6000;
+export const MAX_RECAP = 400;
+export const AWAY_MS = 5 * 60_000;
 
-export interface RecapUsage {
-	input: number;
-	output: number;
-	cacheRead: number;
-	cacheWrite: number;
-	cost: number;
-	model?: string;
-	effort?: string;
-}
-
+// Only v2 was generated from filtered conversation text. Never display or feed
+// legacy Markdown (which could include tool activity) into the next recap.
 export interface RecapState {
-	v: 1;
+	v: 2;
 	recap: string;
 	cursorEntryId: string;
 	generatedAt: number;
-	usage?: RecapUsage;
 }
-
-/** Recap-facing alias for shared session evidence events. */
-export type RecapEvent = SessionEvidenceEvent;
-
-export interface RecapPreparation {
-	previous?: RecapState;
-	cursorEntryId?: string;
-	events: RecapEvent[];
-}
-
-function truncateMiddle(value: string, limit = MAX_EVENT_CHARS): string {
-	if (value.length <= limit) return value;
-	const suffixLength = Math.floor(limit / 4);
-	const prefixLength = limit - suffixLength - 3;
-	return `${value.slice(0, prefixLength)}...${value.slice(-suffixLength)}`;
-}
-
-function isUsage(data: unknown): data is RecapUsage {
-	const usage = data as Partial<RecapUsage> | undefined;
+export function validSummary(text: unknown): text is string {
 	return (
-		!!usage &&
-		[usage.input, usage.output, usage.cacheRead, usage.cacheWrite, usage.cost].every(
-			(value) => typeof value === "number" && Number.isFinite(value) && value >= 0,
-		) &&
-		(usage.model === undefined || typeof usage.model === "string") &&
-		(usage.effort === undefined || typeof usage.effort === "string")
+		typeof text === "string" &&
+		!!text.trim() &&
+		[...text].length <= MAX_RECAP &&
+		!/[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/.test(text)
 	);
 }
-
-const RECAP_SECTIONS = [
-	"Started With",
-	"Evolution",
-	"Current Focus",
-	"Progress",
-	"Remaining",
-] as const;
-
-function headingLabel(line: string): string | undefined {
-	const match = line.trim().match(/^#{1,6}\s+(.+?)\s*#*$/);
-	return match?.[1]?.trim();
+export function isRecap(data: unknown): data is RecapState {
+	const s = data as Partial<RecapState> | undefined;
+	return (
+		s?.v === 2 &&
+		validSummary(s.recap) &&
+		typeof s.cursorEntryId === "string" &&
+		!!s.cursorEntryId &&
+		Number.isFinite(s.generatedAt)
+	);
 }
-
-/** Reject provider echoes and malformed generations before they can become recap state. */
-export function isValidRecapMarkdown(value: unknown): value is string {
-	if (typeof value !== "string") return false;
-	const lines = value.trim().split(/\r?\n/);
-	if (headingLabel(lines[0] ?? "") !== "Session Recap") return false;
-
-	let previousIndex = 0;
-	for (const section of RECAP_SECTIONS) {
-		const index = lines.findIndex(
-			(line, candidateIndex) => candidateIndex > previousIndex && headingLabel(line) === section,
-		);
-		if (index < 0) return false;
-		const nextHeading = lines.findIndex(
-			(line, candidateIndex) => candidateIndex > index && headingLabel(line) !== undefined,
-		);
-		const sectionEnd = nextHeading < 0 ? lines.length : nextHeading;
-		if (!lines.slice(index + 1, sectionEnd).some((line) => line.trim().length > 0)) return false;
-		previousIndex = index;
+function commentary(signature?: string) {
+	if (!signature?.startsWith("{")) return false;
+	try {
+		return JSON.parse(signature)?.phase === "commentary";
+	} catch {
+		return false;
 	}
-	return true;
 }
-
-function isRecapState(data: unknown): data is RecapState {
-	const state = data as Partial<RecapState> | undefined;
-	return (
-		state?.v === 1 &&
-		isValidRecapMarkdown(state.recap) &&
-		typeof state.cursorEntryId === "string" &&
-		typeof state.generatedAt === "number" &&
-		(state.usage === undefined || isUsage(state.usage))
-	);
+function clip(text: string) {
+	const compact = text.replace(/\s+/g, " ").trim();
+	return compact.length <= 2200 ? compact : `${compact.slice(0, 1200)} … ${compact.slice(-990)}`;
 }
-
-export function findLatestRecap(entries: SessionEntry[]): RecapState | undefined {
-	for (let index = entries.length - 1; index >= 0; index--) {
-		const entry = entries[index];
-		if (
-			entry.type === "custom" &&
-			entry.customType === RECAP_ENTRY_TYPE &&
-			isRecapState(entry.data)
-		) {
-			return entry.data;
+export function prepareRecap(branch: readonly SessionEntry[]) {
+	const messages: SessionEvidenceEvent[] = [];
+	let previous: RecapState | undefined;
+	let turns = 0,
+		recapped = 0,
+		lastFinished = 0;
+	let awaitingReply = false;
+	for (const entry of branch) {
+		if (entry.type === "custom" && entry.customType === RECAP_ENTRY_TYPE && isRecap(entry.data)) {
+			if (entry.data.cursorEntryId === messages.at(-1)?.entryId) {
+				previous = entry.data;
+				recapped = turns;
+				messages.length = 0;
+			}
+			continue;
 		}
+		if (entry.type !== "message") continue;
+		const message = entry.message;
+		if (message.role !== "user" && message.role !== "assistant") continue;
+		if (
+			message.role === "assistant" &&
+			(message.stopReason !== "stop" ||
+				message.endTurn === false ||
+				message.content.some((p) => p.type === "toolCall"))
+		)
+			continue;
+		const text = clip(
+			typeof message.content === "string"
+				? message.content
+				: message.content
+						.flatMap((part) =>
+							part.type === "text" && !commentary(part.textSignature) ? [part.text] : [],
+						)
+						.join(" "),
+		);
+		if (!text) continue;
+		if (message.role === "user") awaitingReply = true;
+		else if (awaitingReply) {
+			turns++;
+			awaitingReply = false;
+			lastFinished = Date.parse(entry.timestamp);
+		}
+		messages.push({
+			entryId: entry.id,
+			text: `${message.role === "user" ? "USER" : "ASSISTANT"}: ${text}`,
+		});
 	}
-	return undefined;
-}
-
-/** @deprecated Prefer the neutral extractSessionEvidence helper for new consumers. */
-export function extractRecapEvents(entries: SessionEntry[]): RecapEvent[] {
-	return extractSessionEvidence(entries, { maxEventChars: MAX_EVENT_CHARS });
-}
-
-function evidenceFor(entries: SessionEntry[]): RecapEvent[] {
-	return extractRecapEvents(entries);
-}
-
-export function prepareRecap(entries: SessionEntry[]): RecapPreparation {
-	const cursorEntryId = entries.at(-1)?.id;
-	const previous = findLatestRecap(entries);
-	if (!previous) return { cursorEntryId, events: evidenceFor(entries) };
-	const cursorIndex = entries.findIndex((entry) => entry.id === previous.cursorEntryId);
-	if (cursorIndex < 0) return { cursorEntryId, events: evidenceFor(entries) };
+	const cursorEntryId = messages.at(-1)?.entryId;
+	const prefix = previous ? `PREVIOUS RECAP: ${previous.recap}\n` : "";
 	return {
 		previous,
 		cursorEntryId,
-		events: evidenceFor(entries.slice(cursorIndex + 1)),
+		source: prefix + boundSessionEvidence(messages, MAX_SOURCE - prefix.length),
+		lastFinished,
+		eligible:
+			!!cursorEntryId &&
+			!awaitingReply &&
+			turns >= 3 &&
+			turns - recapped >= 2 &&
+			Number.isFinite(lastFinished) &&
+			lastFinished > 0,
 	};
-}
-
-export function buildRecapInput(preparation: RecapPreparation): string {
-	const source = boundSessionEvidence(preparation.events, MAX_SOURCE_CHARS);
-	if (!preparation.previous) return `SESSION EVENTS\n${source}`;
-	return [
-		"PREVIOUS RECAP",
-		truncateMiddle(preparation.previous.recap, MAX_PREVIOUS_RECAP_CHARS),
-		"NEW SESSION EVENTS",
-		source,
-	].join("\n");
 }

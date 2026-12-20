@@ -119,6 +119,9 @@ It does not delete transcript entries or prune the text Pi uses for summarizatio
 [architecture](architecture.md) for thresholds. Choose **Compaction strategy → native** in `/foreman:settings` to disable all
 optimizations for this session without clearing the model preference. Reload restores `adaptive`.
 
+The compaction receipt shows the saved summary above the token, time and cost metrics.
+With `Ctrl+O`, Pi shows the summary and the receipt adds diagnostics instead.
+
 With a compaction model set, adaptive mode also prepares a checkpoint while idle.
 With a 272,000-token window and the default reserve, preparation can start at 239,232 tokens. Pi
 still automatically compacts above 255,616. A ready checkpoint keeps **only** messages after the
@@ -215,10 +218,12 @@ current thinking level. Totals cover all requests in this run. While streaming, 
 comes from context usage and output is estimated from new text, thinking and tool arguments.
 Provider totals replace estimates when available. Cached input counts toward `↑`. Token counters use `k` for thousands and `M` for millions.
 
-Once operations finish, the tree folds into `✻ Worked for 8s · done 3:34 PM` as the response starts,
-before text appears. More tool calls after commentary open a new tree. Only the terminal response
-saves the summary, and only if a tool ran. Text-only replies and notification-only turns keep the
-live indicator but leave no receipt. Old zero-tool receipts are hidden on replay. The local clock and elapsed time stay fixed while the answer streams and on replay. `Ctrl+O` reveals file, tool and token counts.
+The tree clears as text starts. More tools after commentary open a new tree. After a tool-backed
+answer finishes, `✻ Worked for 8s · done 3:34 PM` appears below it. Time includes the streamed
+answer, excludes time waiting for dialogs and stays fixed on replay. Child threads use the same
+clock and `Ctrl+O` counts. A focused child paints fast command previews before showing results.
+Text-only replies and notification-only turns leave no receipt.
+Old zero-tool receipts stay hidden. `Ctrl+O` reveals file, tool and token counts.
 New turns no longer add a horizontal divider. Resumed sessions hide old dividers too.
 Hidden job, todo and subagent turns that finish without a visible answer leave no receipt, even
 when they use tools. Replay also hides those old receipts. A visible answer after tool work keeps

@@ -1,3 +1,4 @@
+import { automaticRecapStore, RECAP_SETTING_CHANGED } from "../lib/automatic-recaps.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -70,6 +71,10 @@ const utility = createModelPreferenceStore(file);
 const titles = createModelPreferenceStore(join(dir, "title.json"));
 const compact = createModelPreferenceStore(join(dir, "compact.json"));
 const summaries = createModelPreferenceStore(join(dir, "summaries.json"));
+const suggestions = createModelPreferenceStore(join(dir, "suggestions.json"));
+const recapFile = join(dir, "automatic-recaps.json");
+const recaps = automaticRecapStore(recapFile);
+const events: string[] = [];
 const replyFile = join(dir, "reply-style.json");
 const replyStyle = createReplyStyleStore(replyFile);
 const commands = new Map<string, any>();
@@ -116,12 +121,18 @@ function render(width = 80) {
 }
 try {
 	install(
-		{ on() {}, registerCommand: (name: string, cmd: any) => commands.set(name, cmd) } as any,
+		{
+			events: { emit: (event: string) => events.push(event) },
+			on() {},
+			registerCommand: (name: string, cmd: any) => commands.set(name, cmd),
+		} as any,
 		utility,
 		titles,
 		compact,
 		summaries,
+		suggestions,
 		replyStyle,
+		recaps,
 	);
 	assert.deepEqual([...commands.keys()], ["foreman:settings"]);
 	const open = () => commands.get("foreman:settings").handler("", ctx);
@@ -227,6 +238,18 @@ try {
 	assert.match(render(), /Tool summaries +alt\/demo/);
 	press(enter, enter);
 	assert.match(render(), /Tool summaries +Off/);
+	press(down);
+	assert.match(render(), /Prompt suggestions +Off/);
+	press(enter, down, enter);
+	assert.match(render(), /unsent drafts/);
+	press(enter);
+	assert.equal(suggestions.read().status, "missing");
+	press(enter, down, enter, down, enter);
+	assert.deepEqual(suggestions.read(), { status: "configured", model: null, inherit: true });
+	press(enter, "codex", enter, enter, down, enter, down, enter);
+	assert.match(render(), /Prompt suggestions .*fast/);
+	press(enter, enter);
+	assert.deepEqual(suggestions.read(), { status: "configured", model: null });
 	press(down, " ");
 	assert.match(render(), /Compaction strategy +native/);
 	press(enter);
@@ -249,7 +272,24 @@ try {
 	press(enter);
 	assert.match(render(), /Preserving/);
 	assert.equal(readFileSync(file, "utf8"), '{"version":2}');
-	press(up);
+	press(up, up);
+	assert.match(render(), /Automatic recaps +On/);
+	press(enter);
+	assert.match(render(), /Automatic recaps +Off/);
+	assert.equal(recaps.read(), false);
+	assert.equal(events.at(-1), RECAP_SETTING_CHANGED);
+	writeFileSync(recapFile, '{"version":1,"enabled":false,"extra":123}');
+	press(" ");
+	assert.deepEqual(JSON.parse(readFileSync(recapFile, "utf8")), {
+		version: 1,
+		enabled: true,
+		extra: 123,
+	});
+	writeFileSync(recapFile, '{"version":2}');
+	press(enter);
+	assert.match(render(), /preserved/);
+	assert.equal(readFileSync(recapFile, "utf8"), '{"version":2}');
+	press(down);
 	assert.match(render(40), /Compaction strategy/);
 	assert.match(render(), /Reply style +Off/);
 	assert.match(render(), /default replies/);

@@ -89,6 +89,9 @@ process.stdin.on("data", (chunk) => {
   for (const line of lines) {
     if (!line.trim()) continue;
     const command = JSON.parse(line);
+    if(command.type === "extension_ui_response" && command.id === "prompt1" && command.cancelled){
+      console.log(JSON.stringify({type:"agent_settled"}));continue;
+    }
     if (command.type !== "prompt") continue;
     console.log(JSON.stringify({ type: "response", id: command.id, command: "prompt", success: true }));
     if (command.message === "crash") {
@@ -106,7 +109,7 @@ process.stdin.on("data", (chunk) => {
       console.log(JSON.stringify({ type: "extension_ui_request", id: "ui-2", method: "setWidget", widgetKey: "queue", widgetLines: ["2 remaining"], widgetPlacement: "belowEditor" }));
       console.log(JSON.stringify({ type: "extension_ui_request", id: "ui-3", method: "notify", message: "Cache miss", notifyType: "warning" }));
       console.log(JSON.stringify({ type: "extension_ui_request", id: "ui-4", method: "setStatus", statusKey: "owner", statusText: process.env.PI_SUBAGENT_OWNER_TOKEN }));
-      console.log(JSON.stringify({ type: "agent_settled" }));
+      console.log(JSON.stringify({ type: "extension_ui_request", method:"confirm", id:"prompt1", title:"Proceed?" }));
     }, 10);
   }
 });
@@ -115,8 +118,15 @@ process.stdin.on("data", (chunk) => {
 );
 
 let livePanel = "";
+let dialogRun: import("../lib/conversation-activity.ts").ActivityRun | undefined;
+let paused = false;
 const child = track(
 	new RpcChild({
+		onDialog: () => {
+			dialogRun = child.activity.run;
+			paused = dialogRun.paused;
+			throw new Error("dialog closed");
+		},
 		onEvent: ({ type }) => {
 			if (type === "tool_execution_end") {
 				livePanel = [
@@ -143,6 +153,10 @@ try {
 	await child.prompt("test");
 	await child.settled();
 	const ui = child.uiSnapshot();
+	check(
+		"RPC dialog pauses activity and resumes after cancellation",
+		paused && dialogRun?.paused === false,
+	);
 	check(
 		"real RPC events drive the shared live panel until settlement",
 		livePanel.includes("Reading files") &&

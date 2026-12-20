@@ -294,16 +294,19 @@ export class LiveActions {
 
 	// With buffered arguments, a local tool can finish before Pi's next frame.
 	// Yield only for a preview not yet drawn. Hidden/expanded views cannot block execution.
-	waitForFrame(id: string): Promise<void> | undefined {
+	needsPreview(id: string): boolean {
 		const action = this.pending.get(id);
-		if (
-			!action ||
-			action.command === null ||
-			action.painted ||
-			(action.batch && this.holdingPrevious(action)) ||
-			(action.kind !== "write" && action.kind !== "edit" && !action.batch)
-		)
-			return;
+		return (
+			!!action &&
+			action.command !== null &&
+			!action.painted &&
+			!(action.batch && this.holdingPrevious(action)) &&
+			(action.kind === "write" || action.kind === "edit" || !!action.batch)
+		);
+	}
+	waitForFrame(id: string): Promise<void> | undefined {
+		if (!this.needsPreview(id)) return;
+		const action = this.pending.get(id)!;
 		return new Promise<void>((resolve) => {
 			const timeout = setTimeout(resolve, 40);
 			action.onPaint = () => {

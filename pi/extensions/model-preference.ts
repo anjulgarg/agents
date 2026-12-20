@@ -160,7 +160,9 @@ export function createModelPreferenceStore(path: string): ModelPreferenceStore {
 	};
 }
 
-export function featureStore(name: "session-title" | "tool-summary" | "compaction") {
+export function featureStore(
+	name: "session-title" | "tool-summary" | "compaction" | "prompt-suggestions",
+) {
 	return createModelPreferenceStore(join(getAgentDir(), "state", `${name}-model.json`));
 }
 

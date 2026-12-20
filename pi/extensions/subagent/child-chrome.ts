@@ -7,7 +7,7 @@ import {
 	WORKING_PHASE,
 	workingDetails,
 	createTokenCounters,
-} from "../announce-step.ts";
+} from "../lib/conversation-activity.ts";
 import {
 	applyForemanEditorChrome,
 	foremanStatusSegments,
@@ -102,7 +102,7 @@ export function childActivityLines(
 	startedAt: number,
 	activity?: ChildActivity,
 ): string[] {
-	if (result.done) return [];
+	if (result.done || activity?.run.paused) return [];
 	const phase =
 		result.status === "queued"
 			? "Queued"
@@ -115,7 +115,7 @@ export function childActivityLines(
 	const animation = theme.fg("accent", WORKING_FRAMES[frame % WORKING_FRAMES.length]!);
 	const details = workingDetails(
 		activity?.tokens ?? createTokenCounters(),
-		Date.now() - (activity?.startedAt ?? startedAt),
+		activity?.startedAt !== undefined ? activity.run.elapsed() : Date.now() - startedAt,
 		activity?.model?.thinking ?? result.thinking,
 	);
 	const line = truncateToWidth(

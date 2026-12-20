@@ -532,11 +532,15 @@ export class RpcChild {
 
 	private async answerDialog(request: DialogRequest): Promise<void> {
 		if (!DIALOG_METHODS.has(request.method)) return;
+		const run = this.activity.run;
+		run.pause();
 		let response: DialogResponse;
 		try {
 			response = await this.onDialog(request);
 		} catch {
 			response = { cancelled: true };
+		} finally {
+			run.resume();
 		}
 		this.write({ type: "extension_ui_response", id: request.id, ...response });
 	}
@@ -550,7 +554,13 @@ export class RpcChild {
 		if (event.type !== "message_end") return;
 		const message = event.message as Message | undefined;
 		if (!message) return;
-		this.messages.push(message);
+		// Preserve dialog time on the display copy only, never on the provider message.
+		const paused = this.activity.run.promptDuration;
+		this.messages.push(
+			message.role === "assistant" && paused
+				? Object.assign({ ...message }, { foremanPausedMs: paused })
+				: message,
+		);
 		if (message.role !== "assistant") return;
 		this.usage.turns++;
 		this.usage.input += message.usage?.input ?? 0;

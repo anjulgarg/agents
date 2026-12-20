@@ -29,6 +29,11 @@ import {
 	type CodexQuota,
 } from "./lib/codex-usage.ts";
 import { FAST_CREDIT_WARNING, priorityPayload, supportsCodexFast } from "./lib/codex-fast.ts";
+import {
+	PromptSuggestions,
+	renderSuggestion,
+	SUGGESTIONS_CHANGED,
+} from "./lib/prompt-suggestions.ts";
 import { JOB_STATUS_KEY } from "./jobs/contracts.ts";
 import { getActivityList } from "./lib/active-activity.ts";
 import {
@@ -348,15 +353,25 @@ function createHeader(theme: Theme, ctx: ExtensionContext): Component {
 	};
 }
 
-class PiEditor extends CustomEditor {
+export class PiEditor extends CustomEditor {
+	readonly suggestions: PromptSuggestions;
 	constructor(
 		tui: TUI,
 		theme: EditorTheme,
 		private readonly appKeybindings: KeybindingsManager,
 		private readonly getSessionTitle: () => string | undefined,
 		private readonly getContextRailPercent: () => number | undefined,
+		ctx: ExtensionContext,
+		createSuggestions = (draft: () => string | undefined) =>
+			new PromptSuggestions(ctx, draft, () => tui.requestRender()),
 	) {
 		super(tui, theme, appKeybindings, { paddingX: 0 });
+		this.suggestions = createSuggestions(() => {
+			if (!this.focused || this.isShowingAutocomplete()) return;
+			const { line, col } = this.getCursor();
+			const text = this.getText();
+			return line === 0 && col === text.length ? text : undefined;
+		});
 	}
 
 	private textBeforeCursor(): string {
@@ -372,6 +387,19 @@ class PiEditor extends CustomEditor {
 	}
 
 	handleInput(data: string): void {
+		const suffix = this.suggestions.suffix;
+		this.suggestions.cancel();
+		if (suffix && this.appKeybindings.matches(data, "tui.input.tab")) {
+			this.insertTextAtCursor(suffix);
+			return;
+		}
+		if (suffix && matchesKey(data, "escape")) return;
+		const before = this.getText();
+		this.handleEditorInput(data);
+		if (this.getText() !== before && this.getText() && !data.includes("\x1b[200~"))
+			this.suggestions.schedule();
+	}
+	private handleEditorInput(data: string) {
 		const editor = this as unknown as { autocompletePrefix?: string };
 		const acceptingCommandName =
 			this.isShowingAutocomplete() && isSlashCommandNamePrefix(editor.autocompletePrefix);
@@ -420,8 +448,11 @@ class PiEditor extends CustomEditor {
 	}
 
 	render(width: number): string[] {
+		const lines = super.render(width);
+		const suffix = this.suggestions.suffix;
+		if (suffix) renderSuggestion(lines, width, suffix, (text) => `\x1b[2m${text}\x1b[22m`);
 		return applyForemanEditorChrome(
-			super.render(width),
+			lines,
 			width,
 			this.borderColor,
 			this.getSessionTitle(),
@@ -474,6 +505,10 @@ export function createFooter(
 }
 
 export default function (pi: ExtensionAPI) {
+	let editor: PiEditor | undefined;
+	pi.events.on(SUGGESTIONS_CHANGED, () => editor?.suggestions.schedule());
+	pi.on("agent_start", () => editor?.suggestions.cancel());
+	pi.on("session_tree", () => editor?.suggestions.schedule());
 	let fastMode = loadFastMode();
 	let linkedWorktree = false;
 	let codexQuota: CodexQuota | undefined;
@@ -595,7 +630,8 @@ export default function (pi: ExtensionAPI) {
 		void refreshCodexQuota(ctx);
 	});
 
-	pi.on("agent_settled", (_event, ctx) => {
+	pi.on("agent_settled", (event, ctx) => {
+		if (!event.aborted) editor?.suggestions.schedule();
 		invalidateFrameCaches(ctx);
 	});
 
@@ -626,6 +662,7 @@ export default function (pi: ExtensionAPI) {
 		ctx.ui.setStatus(CHILD_ACCOUNT_STATUS, codexAccountFingerprint(account));
 	});
 	pi.on("model_select", (_event, ctx) => {
+		editor?.suggestions.cancel();
 		childModelStatus(ctx);
 		if (ctx.mode === "rpc" && process.env.PI_SUBAGENT_CHILD === "1")
 			ctx.ui.setStatus(CHILD_ACCOUNT_STATUS, undefined);
@@ -635,6 +672,8 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", () => {
+		editor?.suggestions.cancel();
+		editor = undefined;
 		stopSharingQuota?.();
 		if (usagePollTimer) clearInterval(usagePollTimer);
 		usagePollTimer = undefined;
@@ -657,16 +696,22 @@ export default function (pi: ExtensionAPI) {
 		ctx.ui.setHeader((_tui, theme) => createHeader(theme, ctx));
 		footerCtx = ctx;
 		installFooter(ctx);
-		ctx.ui.setEditorComponent(
-			(tui, theme, keybindings) =>
-				new PiEditor(
-					tui,
-					theme,
-					keybindings,
-					() => getMemoizedSessionName(() => pi.getSessionName()),
-					() => contextRailPercent(ctx),
-				),
-		);
+		ctx.ui.setEditorComponent((tui, theme, keybindings) => {
+			editor?.suggestions.cancel();
+			editor = new PiEditor(
+				tui,
+				theme,
+				keybindings,
+				() => getMemoizedSessionName(() => pi.getSessionName()),
+				() => contextRailPercent(ctx),
+				ctx,
+			);
+			const installed = editor;
+			queueMicrotask(() => {
+				if (editor === installed) installed.suggestions.schedule();
+			});
+			return editor;
+		});
 		void refreshCodexQuota(ctx);
 	});
 }

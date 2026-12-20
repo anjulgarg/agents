@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { initTheme, SessionManager } from "@earendil-works/pi-coding-agent";
 import {
 	CHECKPOINT_INSTRUCTIONS,
 	checkpointTail,
@@ -860,7 +860,14 @@ async function adaptiveTests(): Promise<void> {
 		handlers
 			.get(saved.customType)(saved, { expanded }, { fg: (_: string, text: string) => text })
 			.render(width) as string[];
-	assert.match(render(false, 100).join("\n"), /adaptive · checkpoint reused/);
+	initTheme("dark");
+	actx.sessionManager = reopened;
+	assert.match(
+		render(false, 100).join("\n"),
+		/adaptive · checkpoint reused[\s\S]*CHECKPOINT SUMMARY[\s\S]*123.5k/,
+	);
+	assert.doesNotMatch(render(true, 100).join("\n"), /CHECKPOINT SUMMARY/);
+	assert.ok(render(false, 28).every((line) => visibleWidth(line) <= 28));
 	assert.match(render(false, 100).join("\n"), /123.5k → ~\d+ tokens .*\$0.00 now/);
 	assert.match(render(false, 100).join("\n"), /generated in \d+\.\ds · ~\$0.0100/);
 	assert.match(
@@ -869,6 +876,7 @@ async function adaptiveTests(): Promise<void> {
 	);
 	assert.ok(render(true, 28).every((line) => visibleWidth(line) <= 28));
 	assert.ok(!JSON.stringify(saved).includes("CHECKPOINT SUMMARY"));
+	actx.sessionManager = manager;
 	assert.deepEqual(
 		(manager.buildSessionProjection().messages as any[]).map((x) => x.role),
 		["compactionSummary"],

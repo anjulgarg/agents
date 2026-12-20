@@ -1,32 +1,49 @@
 import {
 	estimateTokens,
+	getMarkdownTheme,
 	type CompactionEntry,
 	type ExtensionAPI,
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
+import { Container, Markdown, Text } from "@earendil-works/pi-tui";
 
 const TYPE = "foreman-compaction-receipt";
 interface Receipt {
+	compactionId?: string;
 	status: string;
 	metrics: string;
 	note?: string;
 	details: string;
 }
 
-export function registerCompactionReceipt(pi: ExtensionAPI): void {
-	pi.registerEntryRenderer?.<Receipt>(TYPE, ({ data }, { expanded }, theme) => {
+export function registerCompactionReceipt(
+	pi: ExtensionAPI,
+	getSession: () => ExtensionContext["sessionManager"] | undefined,
+): void {
+	pi.registerEntryRenderer?.<Receipt>(TYPE, ({ data, parentId }, { expanded }, theme) => {
 		if (!data || typeof data.status !== "string" || typeof data.metrics !== "string") return;
-		const color = data.status.includes("reused")
-			? "success"
-			: data.status.includes("fallback")
-				? "warning"
-				: "muted";
-		const rows = [theme.fg(color, `◆ Compacted · ${data.status}`)];
+		const receipt = new Container();
+		let header = theme.fg("accent", "◆ Compacted");
+		for (const part of data.status.split(" · ")) {
+			const color = part.includes("reused")
+				? "success"
+				: part.includes("fallback")
+					? "warning"
+					: "muted";
+			header += theme.fg("muted", " · ") + theme.fg(color, part);
+		}
+		receipt.addChild(new Text(header, 1, 0));
+		// Pi already shows the summary when Ctrl+O expands the transcript.
+		const id = data.compactionId ?? parentId;
+		const entry = !expanded && id ? getSession()?.getEntry(id) : undefined;
+		if (entry?.type === "compaction" && entry.summary)
+			receipt.addChild(new Markdown(entry.summary, 3, 1, getMarkdownTheme()));
+		const rows: string[] = [];
 		for (const line of [data.metrics, data.note, expanded && data.details]) {
 			if (typeof line === "string" && line) rows.push(theme.fg("muted", `  ${line}`));
 		}
-		return new Text(rows.join("\n"), 1, 0);
+		receipt.addChild(new Text(rows.join("\n"), 1, 0));
+		return receipt;
 	});
 }
 
@@ -67,6 +84,7 @@ export function appendCompactionReceipt(
 				? "adaptive · checkpoint miss"
 				: info.strategy;
 	pi.appendEntry(TYPE, {
+		compactionId: entry.id,
 		status,
 		metrics: `${tokens(before)} → ~${tokens(after)} tokens${change} · ${info.elapsed}s · ${reused ? "$0.00 now" : price}`,
 		note:

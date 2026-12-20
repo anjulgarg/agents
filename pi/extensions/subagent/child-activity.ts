@@ -1,17 +1,17 @@
-import { parseStreamingJson, type AssistantMessage } from "@earendil-works/pi-ai";
+import { parseStreamingJson, type AssistantMessage, type Message } from "@earendil-works/pi-ai";
 import {
-	createTokenCounters,
+	ActivityRun,
+	ActivityTree,
 	updateTokens,
 	finishTokens,
-	renderActivityTree,
-} from "../announce-step.ts";
+} from "../lib/conversation-activity.ts";
 import type {
 	JsonAgentSessionEvent,
 	Theme,
 	ToolExecutionEndEvent,
 	ToolExecutionStartEvent,
 } from "@earendil-works/pi-coding-agent";
-import { activityLabel, LiveActions } from "../lib/live-actions.ts";
+
 import { CHILD_ACCOUNT_STATUS, CHILD_MODEL_STATUS } from "../lib/foreman-quota.ts";
 import type { RpcEvent } from "./rpc-client.ts";
 
@@ -19,35 +19,53 @@ type ChildModel = { provider: string; id: string; name: string; thinking: string
 
 /** Display-only observations from the running RPC process, never persisted or published as task details. */
 export class ChildActivity {
-	private actions = new LiveActions();
+	run = new ActivityRun(Date.now());
+	private readonly clock = () => this.run.elapsed();
+	private actions = new ActivityTree(this.clock);
 	private args = new Map<number, string>();
-	tokens = createTokenCounters();
+	get tokens() {
+		return this.run.tokens;
+	}
+	get step() {
+		return this.actions.step;
+	}
 	startedAt?: number;
-	step?: string;
+	// RPC execution cannot wait for the parent. Paint an unseen fast tool before consuming its result.
+	paintPreview?: () => void;
 	account?: string;
 	model?: ChildModel;
 	partialAssistant?: AssistantMessage;
 
 	observe(event: RpcEvent, now = Date.now()): void {
-		const message = event.message as AssistantMessage | undefined;
+		const message = event.message as Message | undefined;
 		if (event.type === "agent_start" || event.type === "agent_settled") {
 			this.startedAt = event.type === "agent_start" ? now : undefined;
-			this.tokens = createTokenCounters();
+			this.run = new ActivityRun(now);
+			this.clearTree();
+			this.partialAssistant = undefined;
+		} else if (
+			event.type === "message_start" &&
+			message?.role === "user" &&
+			(this.run.toolCount || this.actions.hasRows)
+		) {
+			this.startedAt = now;
+			this.run = new ActivityRun(now);
 			this.clearTree();
 			this.partialAssistant = undefined;
 		} else if (event.type === "message_start" && message?.role === "assistant") {
 			this.partialAssistant = message;
-			if (this.actions.allFinished) {
-				this.actions.beginMessage();
-				this.step = undefined;
-			}
+			this.actions.beginMessage();
 		} else if (event.type === "message_update") {
 			const delta = event.assistantMessageEvent as
 				| Extract<JsonAgentSessionEvent, { type: "message_update" }>["assistantMessageEvent"]
 				| undefined;
 			updateTokens(this.tokens, message ?? event, delta);
-			if (message?.role === "assistant") this.partialAssistant = message;
-			else if (delta && this.partialAssistant && "contentIndex" in delta) {
+			if (message?.role === "assistant") {
+				this.partialAssistant = message;
+				this.actions.previewMessage(message.content, this.run, delta);
+				if (this.actions.yieldsToText(message.content, delta?.type === "text_start"))
+					this.clearTree();
+			} else if (delta && this.partialAssistant && "contentIndex" in delta) {
 				// RPC sends deltas, not the cumulative snapshots used by the parent.
 				const index = delta.contentIndex;
 				// A replacement snapshot invalidates the transcript cache even on equal-length edits.
@@ -82,12 +100,13 @@ export class ChildActivity {
 					parts[index] = { ...part, arguments: parseStreamingJson(next) };
 				}
 				const call = parts[index];
-				if (call?.type === "toolCall") {
-					if (call.name === "announce_step")
-						this.step = activityLabel(call.arguments?.step) || this.step;
-					else
-						this.actions.preview(call.id, call.name, call.arguments, delta.type === "toolcall_end");
-				}
+				if (call?.type === "toolCall")
+					this.actions.previewCall(
+						call.id,
+						call.name,
+						call.arguments,
+						delta.type === "toolcall_end",
+					);
 			}
 		} else if (event.type === "message_end" && message?.role === "assistant") {
 			finishTokens(this.tokens, message);
@@ -98,17 +117,25 @@ export class ChildActivity {
 			if (event.type === "tool_execution_start") {
 				const start = event as unknown as ToolExecutionStartEvent;
 				if (start.toolName === "announce_step")
-					this.step = activityLabel(start.args?.step) || this.step;
-				else this.actions.start(start);
+					this.actions.previewCall(start.toolCallId, start.toolName, start.args, true);
+				else if (this.run.startTool(start.toolCallId, start.toolName, start.args))
+					this.actions.start(start);
 			} else if (event.type === "tool_execution_end" && typeof event.isError === "boolean") {
+				if (this.paintPreview && !this.run.paused && this.actions.needsPreview(event.toolCallId)) {
+					try {
+						this.paintPreview();
+					} catch {
+						/* Rendering must never interrupt the RPC stream. */
+					}
+				}
+				this.run.endTool(event.toolCallId, event.isError);
 				this.actions.end(event as unknown as ToolExecutionEndEvent);
 			}
 		}
 	}
 
 	private clearTree() {
-		this.step = undefined;
-		this.actions = new LiveActions();
+		this.actions = new ActivityTree(this.clock);
 		this.args.clear();
 	}
 
@@ -141,6 +168,6 @@ export class ChildActivity {
 	}
 
 	renderActions(width: number, theme: Theme): string[] {
-		return renderActivityTree(this.actions, width, theme, this.step);
+		return this.run.paused ? [] : this.actions.renderTree(width, theme);
 	}
 }

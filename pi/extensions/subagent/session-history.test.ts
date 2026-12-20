@@ -10,6 +10,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { Message, Usage } from "@earendil-works/pi-ai";
 
+import { ACTIVITY_ENTRY_TYPE, TranscriptActivity } from "../lib/conversation-activity.ts";
 import { getActivityList, type ActivityRow } from "../lib/active-activity.ts";
 import type { SubagentUpdate } from "./contracts.ts";
 import { emptyUsage } from "./rpc-client.ts";
@@ -194,6 +195,13 @@ try {
 		manager.appendMessage(message);
 	}
 
+	manager.appendCustomEntry(ACTIVITY_ENTRY_TYPE, {
+		durationMs: 123,
+		status: "completed",
+		toolCount: 1,
+		changedFiles: ["a.ts"],
+		receivedTokens: 4,
+	});
 	manager.appendSessionInfo("inspect-auth");
 	const history = await loadPersistentThreadHistory({ sessionId, sessionDir });
 	check("retains the child session name on resume", history?.sessionName === "inspect-auth");
@@ -204,6 +212,12 @@ try {
 			history.messages[0].content === "first prompt" &&
 			history.messages.at(-1)?.role === "assistant",
 		JSON.stringify(history?.messages.map((message) => message.role)),
+	);
+	const replay = new TranscriptActivity(0);
+	const receipt = history?.messages.map((message) => replay.observe(message)).at(-1);
+	check(
+		"replay uses saved active time and counts without adding messages",
+		receipt?.durationMs === 123 && receipt.changedFiles.length === 1 && !!receipt.completedAt,
 	);
 	const cumulative = cumulativePersistentUsage(history?.messages ?? []);
 	check(

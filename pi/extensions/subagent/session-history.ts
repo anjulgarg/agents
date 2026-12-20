@@ -2,6 +2,11 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { Message } from "@earendil-works/pi-ai";
 
 import type { PersistentChildSession, UsageStats } from "./contracts.ts";
+import {
+	ACTIVITY_ENTRY_TYPE,
+	activityEntryData,
+	isTerminalAssistantMessage,
+} from "../lib/conversation-activity.ts";
 import { emptyUsage } from "./rpc-client.ts";
 
 type SessionEntry = ReturnType<SessionManager["getBranch"]>[number];
@@ -48,6 +53,22 @@ function historyFromEntries(entries: readonly SessionEntry[]): PersistentThreadH
 		if (entry.type === "message") {
 			if (isRenderableMessage(entry.message)) messages.push(entry.message);
 			continue;
+		}
+		if (entry.type === "custom" && entry.customType === ACTIVITY_ENTRY_TYPE) {
+			const last = messages.at(-1);
+			const data = activityEntryData(entry);
+			// Only new, post-answer entries belong to the preceding assistant message.
+			if (
+				last?.role === "assistant" &&
+				isTerminalAssistantMessage(last) &&
+				data?.status === "completed" &&
+				!data.completedAt
+			) {
+				messages[messages.length - 1] = Object.assign(
+					{ ...last },
+					{ foremanReceipt: { ...data, completedAt: entry.timestamp } },
+				);
+			}
 		}
 		if (entry.type === "compaction" || entry.type === "branch_summary") {
 			absorbUsage(nonMessageUsage, entry.usage);

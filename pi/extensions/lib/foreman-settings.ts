@@ -1,3 +1,4 @@
+import type { automaticRecapStore } from "./automatic-recaps.ts";
 import {
 	clampThinkingLevel,
 	getSupportedThinkingLevels,
@@ -59,9 +60,19 @@ const rows = [
 		"Sends requested Bash and job output to an approved model. Off by default.",
 	],
 	[
+		"suggestions",
+		"Prompt suggestions",
+		"Predicts the next prompt or completes your draft. Sends unsent text and recent messages to the selected model. Tab accepts, Esc dismisses.",
+	],
+	[
 		"strategy",
 		"Compaction strategy",
 		"Controls how this session compacts history. Resets to adaptive on reload.",
+	],
+	[
+		"recaps",
+		"Automatic recaps",
+		"Show a short recap after five minutes away or on resuming an older conversation. Uses the utility model. /recap always works.",
 	],
 	["reply", "Reply style", "How Pi writes its replies to you."],
 ] as const;
@@ -84,12 +95,14 @@ export async function openForemanSettings(
 	ctx: ExtensionContext,
 	utility: ModelPreferenceStore,
 	titles: ModelPreferenceStore,
+	suggestions: ModelPreferenceStore,
 	actions: ReturnType<typeof registerCompactionModel>,
 	replyStyle: ReplyStyleStore,
+	recaps: ReturnType<typeof automaticRecapStore>,
 ) {
 	await ctx.ui.custom<void>(
 		(tui, theme, kb, done) => {
-			let active: Exclude<(typeof rows)[number][0], "strategy" | "reply"> = "utility";
+			let active: Exclude<(typeof rows)[number][0], "strategy" | "reply" | "recaps"> = "utility";
 			let picker: SelectList | undefined;
 			const filter = new Input();
 			let prompt = "",
@@ -99,6 +112,7 @@ export async function openForemanSettings(
 				utility: utility.read(),
 				compact: actions.store.read(),
 				title: titles.read(),
+				suggestions: suggestions.read(),
 				summary: actions.summaries.read(),
 			});
 			let snapshot: ReturnType<typeof read>;
@@ -113,6 +127,10 @@ export async function openForemanSettings(
 				}
 			}
 			function display(row: (typeof rows)[number][0]) {
+				if (row === "recaps") {
+					const enabled = recaps.read();
+					return enabled === undefined ? "Invalid settings" : enabled ? "On" : "Off";
+				}
 				if (row === "strategy") return actions.strategy;
 				if (row === "reply")
 					return replyStyle.read().status === "invalid"
@@ -131,6 +149,8 @@ export async function openForemanSettings(
 					return model ? reference(model) : "Compaction model";
 				}
 				if (!model) {
+					if (row === "suggestions")
+						return state.status === "configured" && state.inherit ? "Utility model" : "Off";
 					if (row === "title")
 						return state.status === "missing" || state.inherit ? "Utility model" : "Off";
 					return row === "utility" ? "Active model" : "Native";
@@ -157,6 +177,15 @@ export async function openForemanSettings(
 						const strategy = STRATEGIES.find((s) => s === next);
 						if (strategy) actions.setStrategy(strategy);
 						refresh();
+					} else if (id === "recaps") {
+						try {
+							recaps.write(next === "On");
+							refresh();
+						} catch {
+							refresh();
+							items.find((item) => item.id === "recaps")!.description =
+								"Could not save automatic recap settings. Existing file preserved.";
+						}
 					} else if (id === "reply") {
 						const invalid = replyStyle.read().status === "invalid";
 						const style = REPLY_STYLES.find((s) => REPLY_STYLE_LABELS[s] === next);
@@ -167,7 +196,12 @@ export async function openForemanSettings(
 								"Invalid reply style file. Preserving it unchanged.";
 					} else {
 						const selected = rows.find(([key]) => key === id);
-						if (selected && selected[0] !== "strategy" && selected[0] !== "reply") {
+						if (
+							selected &&
+							selected[0] !== "strategy" &&
+							selected[0] !== "reply" &&
+							selected[0] !== "recaps"
+						) {
 							active = selected[0];
 							edit();
 						}
@@ -183,11 +217,13 @@ export async function openForemanSettings(
 					item.currentValue = display(id);
 					// Fixed choices cycle natively. Model rows keep their value until the inline picker commits.
 					item.values =
-						id === "strategy"
-							? [...STRATEGIES]
-							: id === "reply"
-								? REPLY_STYLES.map((s) => REPLY_STYLE_LABELS[s])
-								: [item.currentValue];
+						id === "recaps"
+							? ["On", "Off"]
+							: id === "strategy"
+								? [...STRATEGIES]
+								: id === "reply"
+									? REPLY_STYLES.map((s) => REPLY_STYLE_LABELS[s])
+									: [item.currentValue];
 					item.description =
 						id === "strategy"
 							? `${description} ${STRATEGY_DESCRIPTIONS[actions.strategy]}`
@@ -244,6 +280,20 @@ export async function openForemanSettings(
 					{ label: "Allow", help: warning, choose: () => save(action, hash) },
 				]);
 			}
+			function enableSuggestions(model: ModelPreferenceState | null) {
+				const target = model
+					? reference(model)
+					: "the utility model (or the active model if unavailable)";
+				const warning = `Send unsent drafts and recent conversation text to ${target} across sessions? This can use extra credits.`;
+				pick("Allow suggestions?", [
+					{ label: "Cancel", help: warning, choose: close },
+					{
+						label: "Allow",
+						help: warning,
+						choose: () => save(() => suggestions.write(model, model ? undefined : true)),
+					},
+				]);
+			}
 			function select(model: Model<Api>) {
 				const row = active;
 				function commit(state: ModelPreferenceState) {
@@ -256,6 +306,7 @@ export async function openForemanSettings(
 					)
 						throw new Error("Model or thinking level unavailable.");
 					if (row === "compact") save((hash) => actions.save(ctx, state, hash));
+					else if (row === "suggestions") enableSuggestions(state);
 					else if (row === "summary") save((hash) => actions.setSummary(ctx, state, hash));
 					else save(() => (row === "title" ? titles : utility).write(state));
 				}
@@ -271,7 +322,10 @@ export async function openForemanSettings(
 						help: `Thinking level for ${reference(model)}.`,
 						choose: () => {
 							const state = { provider, id, thinkingLevel };
-							if ((row === "compact" || row === "utility") && provider === "openai-codex")
+							if (
+								(row === "compact" || row === "utility" || row === "suggestions") &&
+								provider === "openai-codex"
+							)
 								pick("Speed", [
 									{
 										label: "standard",
@@ -299,6 +353,11 @@ export async function openForemanSettings(
 					choices.push({ label: "Active model", choose: () => save(() => utility.write(null)) });
 				if (row === "compact")
 					choices.push({ label: "Native", choose: () => save(() => actions.save(ctx, null)) });
+				if (row === "suggestions")
+					choices.push(
+						{ label: "Off", choose: () => save(() => suggestions.write(null)) },
+						{ label: "Utility model", choose: () => enableSuggestions(null) },
+					);
 				if (row === "title")
 					choices.push(
 						{ label: "Utility model", choose: () => save(() => titles.write(null, true)) },

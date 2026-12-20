@@ -248,6 +248,7 @@ harness.emit(
 	},
 	tui.context,
 );
+harness.emit("turn_end", { message: { role: "assistant", stopReason: "toolUse" } });
 assert(
 	"tool-use assistant messages do not append the final receipt early",
 	harness.appended.length === 0,
@@ -346,6 +347,7 @@ harness.emit(
 	tui.context,
 );
 
+harness.emit("turn_end", { message: { role: "assistant", stopReason: "stop" } });
 const completedActivity = harness.appended.at(-1);
 assert(
 	"final assistant completion appends the ordered receipt before settlement",
@@ -517,6 +519,7 @@ wakeHarness.emit(
 	},
 	wakeContext.context,
 );
+wakeHarness.emit("turn_end", { message: { role: "assistant", stopReason: "stop" } });
 assert(
 	"silent subagent maintenance with tools leaves no receipt",
 	wakeHarness.appended.length === 0,
@@ -547,6 +550,7 @@ for (const customType of ["job-wake", "todo-reconciliation"]) {
 	);
 	const message = { role: "assistant", content: [], stopReason: "stop" };
 	maintenance.emit("message_end", { message }, ctx);
+	maintenance.emit("turn_end", { message }, ctx);
 	assert("internal bookkeeping leaves no receipt", maintenance.appended.length === 0, customType);
 	maintenance.emit("agent_settled", {}, ctx);
 	const receipt = {
@@ -581,6 +585,7 @@ for (const customType of ["job-wake", "todo-reconciliation"]) {
 		{ message: { ...message, content: [{ type: "text", text: "The build failed." }] } },
 		ctx,
 	);
+	maintenance.emit("turn_end", { message }, ctx);
 	assert(
 		"visible answers to wakes retain their tool receipt",
 		maintenance.appended.length === 1,
@@ -612,6 +617,7 @@ const lateWakeReplacement = lateWakeHarness.emit(
 	},
 	lateWakeContext.context,
 ) as { message?: { content?: unknown[] } } | undefined;
+lateWakeHarness.emit("turn_end", { message: { role: "assistant", stopReason: "stop" } });
 assert(
 	"message-end filtering removes no-op wake receipts when agent-start state was stale",
 	lateWakeHarness.appended.length === 0 && lateWakeReplacement?.message?.content?.length === 0,
@@ -637,6 +643,7 @@ editHarness.emit(
 	{ message: { role: "assistant", stopReason: "stop", usage: { output: 10 } } },
 	tui.context,
 );
+editHarness.emit("turn_end", { message: { role: "assistant", stopReason: "stop" } });
 const editData = editHarness.appended.at(-1)?.data;
 const editSummary = editHarness.renderers
 	.get(ACTIVITY_ENTRY_TYPE)?.({ data: editData }, {}, theme)
@@ -662,6 +669,7 @@ noToolHarness.emit(
 	},
 	noToolContext.context,
 );
+noToolHarness.emit("turn_end", { message: { role: "assistant", stopReason: "stop" } });
 assert(
 	"text-only turns keep the live indicator but never append a receipt",
 	noToolHarness.appended.length === 0 &&
@@ -754,6 +762,7 @@ failureHarness.emit(
 	},
 	failureContext.context,
 );
+failureHarness.emit("turn_end", { message: { role: "assistant", stopReason: "aborted" } });
 assert(
 	"abort state does not appear in the live status",
 	failureContext.workingMessages.at(-1)?.includes("aborted") !== true,
@@ -812,6 +821,7 @@ printHarness.emit(
 	},
 	print.context,
 );
+printHarness.emit("turn_end", { message: { role: "assistant", stopReason: "stop" } });
 printHarness.emit("agent_settled", { type: "agent_settled" }, print.context);
 assert(
 	"print mode avoids UI operations while retaining one ordered receipt",
@@ -909,6 +919,7 @@ assert(
 	JSON.stringify(live.workingMessages),
 );
 fire("message_end", { message: { role: "assistant", stopReason: "stop", usage: { output: 5 } } });
+fire("turn_end", { message: { role: "assistant", stopReason: "stop" } });
 assert(
 	"receipts exclude progress calls and labels",
 	progress.appended[0]?.data.toolCount === 1 &&
@@ -1214,11 +1225,7 @@ fire("agent_settled");
 		message: { role: "assistant", content: [] },
 		assistantMessageEvent: { type: "text_start", contentIndex: 0 },
 	});
-	assert(
-		"the first response frame replaces both outcomes with one receipt",
-		rows().length === 1 && text().includes("Worked for"),
-		text(),
-	);
+	assert("the first response frame clears both outcomes without a receipt", !rows().length, text());
 	emit("agent_settled");
 	emit("agent_start");
 	slot = mount("new", "grep");
@@ -1263,7 +1270,7 @@ fire("agent_settled");
 	answer("");
 	assert(
 		"tree collapses before the first answer character without writing a premature receipt",
-		rows().length === 1 && text().includes("✻ Worked for") && panel.appended.length === beforeText,
+		!rows().length && panel.appended.length === beforeText,
 		text(),
 	);
 	answer("I’ll check one more thing.");
@@ -1305,21 +1312,24 @@ fire("agent_settled");
 	emit(JOB_ACTIVITY_EVENT, { ids: ["first", "second"] });
 	now += 2500;
 	answer("The answer");
-	const frozen = text().trim();
+	const streamingRows = rows();
 	now += 65000;
 	answer("The answer is ready.");
 	assert(
-		"response generation never moves the summary or advances the work clock",
-		frozen.includes("Worked for 2s") &&
-			frozen.includes("2 jobs running") &&
-			text().trim() === frozen &&
-			panel.appended.length === beforeText,
+		"no temporary receipt during response generation",
+		!streamingRows.length && !rows().length && panel.appended.length === beforeText,
 		text(),
 	);
 	const done = { message: { role: "assistant", stopReason: "stop", usage: { output: 5 } } };
 	emit("message_end", done);
 	assert(
-		"receipt replaces the tree with no residual spacer",
+		"no receipt before the answer is persisted",
+		panel.appended.length === beforeText,
+		JSON.stringify(panel.appended),
+	);
+	emit("turn_end", done);
+	assert(
+		"one footer includes streaming time and active jobs after the answer",
 		!slot.render(80).length &&
 			panel.appended.at(-1)?.data.toolCount === 4 &&
 			panel.appended.length === beforeText + 1 &&
@@ -1331,7 +1341,8 @@ fire("agent_settled");
 				)
 				.render(80)
 				.join("")
-				.trim() === frozen,
+				.trim()
+				.match(/^✻ Worked for 1m 7s .*2 jobs running$/) !== null,
 		text(),
 	);
 	const receipt = panel.renderers.get(ACTIVITY_ENTRY_TYPE)?.(
@@ -1354,6 +1365,7 @@ fire("agent_settled");
 	const beforeFollowup = panel.appended.length;
 	emit("message_start", { message: { role: "user", content: "follow-up" } });
 	emit("message_end", done);
+	emit("turn_end", done);
 	assert(
 		"text-only queued follow-ups do not inherit the prior tool count",
 		panel.appended.length === beforeFollowup,
@@ -1521,11 +1533,7 @@ fire("agent_settled");
 		message: { role: "assistant", content: [] },
 		assistantMessageEvent: { type: "text_start", contentIndex: 0 },
 	});
-	assert(
-		"response start bypasses the hold",
-		text().includes("Worked for") && !text().includes("cherry"),
-		text(),
-	);
+	assert("response start bypasses the hold", !rows().length, text());
 	emit("session_shutdown");
 	emit(JOB_FINISHED_EVENT, failedJob);
 	assert(

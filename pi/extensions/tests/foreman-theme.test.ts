@@ -1,3 +1,4 @@
+import check from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -758,3 +759,166 @@ assert(
 	emptyUsageLine,
 );
 emptyUsageFooter.dispose();
+
+// Real editor input and rendering, with no live provider or settings access.
+{
+	const { getKeybindings, CURSOR_MARKER } = await import("@earendil-works/pi-tui");
+	const { stripVTControlCharacters } = await import("node:util");
+	const { PiEditor } = await import("../foreman-theme.ts");
+	const { PromptSuggestions } = await import("../lib/prompt-suggestions.ts");
+	const model = { provider: "openai-codex", id: "quick", reasoning: false };
+	const pref = {
+		provider: model.provider,
+		id: model.id,
+		thinkingLevel: "off" as const,
+		speed: "fast" as const,
+	};
+	let setting: import("../model-preference.ts").ModelPreferenceStoreReadResult = {
+		status: "missing",
+	};
+	const store = { read: () => setting, write: noop };
+	const utility = { read: () => ({ status: "configured" as const, model: pref }), write: noop };
+	const branch: any[] = [];
+	const calls: any[] = [];
+	let reply = "Run the tests";
+	let delayed: Promise<void> | undefined;
+	let busy = false;
+	const mock = {
+		model,
+		sessionManager: { getBranch: () => branch },
+		isIdle: () => !busy,
+		hasPendingMessages: () => false,
+		modelRegistry: {
+			find: (_: string, id: string) => (id === model.id ? model : undefined),
+			complete: async (target: any, body: any, options: any) => {
+				calls.push({ target, body, options });
+				const text = reply;
+				await delayed;
+				return { stopReason: "stop", content: [{ type: "text", text }] };
+			},
+		},
+	} as any;
+	const editor = new PiEditor(
+		{ terminal: { rows: 24 }, requestRender: noop } as any,
+		{ borderColor: (s: string) => s, selectList: {} as any },
+		getKeybindings() as any,
+		() => undefined,
+		() => undefined,
+		mock,
+		(draft) => new PromptSuggestions(mock, draft, noop, store, utility, 5),
+	);
+	editor.focused = true;
+	const submitted: string[] = [];
+	editor.onSubmit = (text) => submitted.push(text);
+	const wait = () => new Promise((resolve) => setTimeout(resolve, 20));
+	const suggest = async () => {
+		editor.suggestions.schedule();
+		await wait();
+	};
+	const type = (text: string) => {
+		for (const c of text) editor.handleInput(c);
+	};
+	const visible = (width = 80) => {
+		const lines = editor.render(width);
+		check(lines.every((line) => visibleWidth(line) <= width));
+		return stripVTControlCharacters(
+			lines
+				.slice(1, -1)
+				.join("")
+				.replaceAll(CURSOR_MARKER, "")
+				.replace(/\x1b_pi:\/?fc\x07/g, ""),
+		).trimEnd();
+	};
+	await suggest();
+	check.equal(calls.length, 0);
+	setting = { status: "configured", model: null, inherit: true };
+	await suggest();
+	check.equal(calls.length, 0, "no empty-session prediction");
+	branch.push(
+		{ type: "message", message: { role: "user", content: "Fix parser" } },
+		{ type: "message", message: { role: "toolResult", content: "SECRET_TOOL" } },
+		{
+			type: "message",
+			message: {
+				role: "assistant",
+				content: [
+					{ type: "thinking", thinking: "SECRET_THINKING" },
+					{ type: "text", text: "Fixed parser" },
+				],
+			},
+		},
+	);
+	editor.suggestions.schedule();
+	check.equal(calls.length, 1, "empty editor requests a prediction without a timer");
+	await wait();
+	check.equal(calls[0].options.onPayload({}).service_tier, "priority");
+	check.doesNotMatch(JSON.stringify(calls[0].body), /SECRET/);
+	check.equal(editor.getText(), "");
+	check.equal(visible(), reply);
+	check.equal(visible(7), reply);
+	editor.handleInput("\t");
+	check.equal(editor.getText(), reply);
+	check.deepEqual(submitted, []);
+	editor.handleInput("\r");
+	check.deepEqual(submitted, [reply]);
+	reply = "Review these changes";
+	type("Review");
+	check.equal(calls.length, 1, "typing still waits for a pause");
+	await wait();
+	check.equal(calls.length, 2, "debounce edits");
+	check.equal(visible(), reply);
+	editor.handleInput("\r");
+	check.equal(submitted.at(-1), "Review", "Enter excludes ghost text");
+	type("Review");
+	await wait();
+	editor.handleInput("\x1b");
+	check.equal(visible(), "Review");
+	type(" t");
+	await wait();
+	editor.handleInput("\t");
+	check.equal(editor.getText(), reply);
+	check.equal(submitted.length, 2);
+	editor.setText("");
+	const previous = calls.length;
+	for (const input of ["/help", "!ls", "check @file", "read ./file", "line\nbreak"]) {
+		editor.setText(input);
+		await suggest();
+	}
+	check.equal(calls.length, previous);
+	editor.setText("");
+	busy = true;
+	await suggest();
+	busy = false;
+	check.equal(calls.length, previous);
+	let finish!: () => void;
+	delayed = new Promise<void>((resolve) => {
+		finish = resolve;
+	});
+	type("R");
+	await wait();
+	const pending = calls.at(-1);
+	type("x");
+	check(pending.options.signal.aborted);
+	finish();
+	delayed = undefined;
+	await wait();
+	check.equal(editor.suggestions.suffix, undefined, "ignore stale or mismatching text");
+	editor.setText("");
+	reply = "!run something";
+	await suggest();
+	check.equal(editor.suggestions.suffix, undefined);
+	reply = "Run\nnext";
+	await suggest();
+	check.equal(editor.suggestions.suffix, undefined);
+	setting = { status: "configured", model: { ...pref, id: "missing" } };
+	const count = calls.length;
+	await suggest();
+	check.equal(calls.length, count, "no draft fallback for a missing model");
+	setting = { status: "configured", model: pref };
+	reply = "Check tests";
+	await suggest();
+	check.equal(visible(), reply);
+	editor.suggestions.cancel();
+	check.equal(visible(), "");
+	console.log("PASS: prompt suggestions, debounce, rejection, Tab and Enter");
+}

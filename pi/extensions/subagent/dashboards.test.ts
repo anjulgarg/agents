@@ -641,6 +641,50 @@ function testSubagentDashboard(): void {
 		JSON.stringify(mixedActiveGroups),
 	);
 
+	const fast = new ChildActivity();
+	fast.observe({ type: "agent_start" }, 100);
+	fast.run.pause(200);
+	fast.run.pause(300);
+	fast.run.resume(500);
+	check(
+		"nested prompts keep the working clock frozen",
+		fast.run.paused && fast.run.elapsed(800) === 100,
+	);
+	fast.run.resume(900);
+	check("overlapping prompts are excluded only once", fast.run.elapsed(1000) === 200);
+	const frames: string[] = [];
+	const fastView = makeThread([subagentTask({})], {
+		tui: {
+			...fakeTui,
+			renderNow() {
+				frames.push(fastView.render(120).join("\n"));
+			},
+		},
+		interaction: { activity: () => fast },
+	});
+	fastView.focused = true;
+	fastView.render(120);
+	const fastCall = (toolCallId: string) => {
+		fast.observe({
+			type: "tool_execution_start",
+			toolCallId,
+			toolName: "bash",
+			args: { command: "echo quick-preview" },
+		});
+		fast.observe({ type: "tool_execution_end", toolCallId, toolName: "bash", isError: false });
+	};
+	fastCall("quick");
+	check(
+		"focused child paints a buffered command before completion",
+		frames.length === 1 && frames[0]!.includes("quick-preview"),
+		frames.join("\n"),
+	);
+	fast.run.pause();
+	check("dialog hides child working line", !fastView.render(120).join("\n").includes("Working…"));
+	fast.run.resume();
+	fastView.dispose();
+	fastCall("hidden");
+	check("disposed child leaves no preview callback", !fast.paintPreview && frames.length === 1);
 	const activity = new ChildActivity();
 	activity.observe({ type: "agent_start" }, Date.now() - 12_000);
 	activity.observe({
@@ -864,7 +908,12 @@ function testSubagentDashboard(): void {
 		toolResultMessage("g6", "grep", "NO MATCHES", true),
 		toolResultMessage("g7", "bash", "tests passed"),
 		toolResultMessage("g8", "write", "Wrote 3 lines"),
-		{ ...assistantMessage([{ type: "text", text: "Finished." }], 3001), stopReason: "stop" },
+		{
+			...assistantMessage([{ type: "text", text: "Finished." }], 2001),
+			foremanPausedMs: 1000,
+			durationMs: 2000,
+			stopReason: "stop",
+		},
 	];
 	const groupingView = makeThread([subagentTask({ messages: groupingMessages })], { tui: tallTui });
 	const groupedCollapsed = groupingView
@@ -874,7 +923,7 @@ function testSubagentDashboard(): void {
 	check(
 		"thread: quiet transcript retains prose and compact errors without tool receipts",
 		groupedCollapsed.includes("Visible prose separates tool waves.") &&
-			groupedCollapsed.includes("✻ Worked for 3s") &&
+			/Finished\.[\s\S]*✻ Worked for 3s/.test(groupedCollapsed) &&
 			groupedCollapsed.includes("× grep /tmp · NO MATCHES") &&
 			!/one\.ts|two\.ts|npm test|out\.ts|announce_step|ONE_CONTENT|foo:1/.test(groupedCollapsed),
 		groupedCollapsed,
@@ -886,12 +935,13 @@ function testSubagentDashboard(): void {
 		.join("\n");
 	check(
 		"thread: ctrl+o reveals per-call read output",
-		groupedExpanded.includes("ONE_CONTENT") &&
+		groupedExpanded.includes("Working... (3s · 7 tools · 1 file · ↓ 4 tokens)") &&
+			groupedExpanded.includes("ONE_CONTENT") &&
 			groupedExpanded.includes("TWO_CONTENT") &&
 			groupedExpanded.includes("THREE_CONTENT") &&
 			groupedExpanded.includes("npm test") &&
 			!groupedExpanded.includes("Step announced"),
-		JSON.stringify(groupedExpanded.slice(0, 400)),
+		JSON.stringify(groupedExpanded.slice(-650)),
 	);
 
 	// ---------- thread: repeated renders never duplicate topology ----------

@@ -115,8 +115,8 @@ export function registerCompactionModel(
 	store: ModelPreferenceStore = featureStore("compaction"),
 	summaries: ModelPreferenceStore = featureStore("tool-summary"),
 ) {
-	registerCompactionReceipt(pi);
 	let session: ExtensionContext | undefined;
+	registerCompactionReceipt(pi, () => session?.sessionManager);
 	let stopSummaries: (() => void) | undefined;
 	function summaryModel(ctx: ExtensionContext) {
 		try {

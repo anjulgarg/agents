@@ -47,7 +47,7 @@ import {
 	compactActivityModel,
 	layoutActivityText,
 } from "../lib/active-activity.ts";
-import { completionLabel } from "../announce-step.ts";
+import { TranscriptActivity, receiptLabel } from "../lib/conversation-activity.ts";
 import { wrapFooterSegments, type GitContext } from "../lib/foreman-chrome.ts";
 import type { CodexQuota } from "../lib/codex-usage.ts";
 import type { ChildActivity } from "./child-activity.ts";
@@ -532,6 +532,17 @@ export class SubagentThreadView implements Component {
 	private readonly selectedByGroup = new Map<string, number>();
 	private spinnerFrame = 0;
 	private visibleRunning = false;
+	private previewOwner?: ChildActivity;
+	private readonly paintPreview = () => {
+		if (this.focused && !this.expanded) this.tui.renderNow();
+	};
+	private watchPreviews(activity?: ChildActivity) {
+		if (this.previewOwner === activity) return;
+		if (this.previewOwner?.paintPreview === this.paintPreview)
+			this.previewOwner.paintPreview = undefined;
+		this.previewOwner = activity;
+		if (activity) activity.paintPreview = this.paintPreview;
+	}
 	private readonly unsubscribeAnimation: () => void;
 	private readonly unsubscribe: () => void;
 	private cachedTranscript?: {
@@ -678,37 +689,14 @@ export class SubagentThreadView implements Component {
 		if (messages[0]?.role !== "user")
 			components.push(new UserMessageComponent(item.result.task, markdownTheme, pad));
 
-		let startedAt = item.startedAt;
-		let hadTools = false;
+		const history = new TranscriptActivity(item.startedAt);
 		for (const message of messages) {
+			const receipt = history.observe(message);
 			if (message.role === "user") {
-				startedAt = message.timestamp;
-				hadTools = false;
 				components.push(new UserMessageComponent(messageText(message), markdownTheme, pad));
 				continue;
 			}
 			if (message.role === "assistant") {
-				if (
-					hadTools &&
-					!this.expanded &&
-					(message.stopReason === "stop" || message.stopReason === "length") &&
-					message.timestamp >= startedAt
-				) {
-					components.push(
-						new Text(
-							this.theme.fg(
-								"muted",
-								completionLabel(
-									message.timestamp - startedAt,
-									new Date(message.timestamp).toISOString(),
-								),
-							),
-							pad,
-							0,
-						),
-					);
-					hadTools = false;
-				}
 				components.push(
 					new AssistantMessageComponent(
 						message,
@@ -718,9 +706,12 @@ export class SubagentThreadView implements Component {
 						pad,
 					),
 				);
+				if (receipt)
+					components.push(
+						new Text(this.theme.fg("muted", receiptLabel(receipt, this.expanded)), pad, 0),
+					);
 				for (const part of message.content) {
 					if (part.type !== "toolCall" || part.name === "announce_step") continue;
-					hadTools = true;
 					const tool = new ToolExecutionComponent(
 						part.name,
 						part.id,
@@ -816,6 +807,7 @@ export class SubagentThreadView implements Component {
 		const height = Math.max(1, this.tui.terminal.rows);
 		if (!current) {
 			this.visibleRunning = false;
+			this.watchPreviews();
 			return renderFullscreenScreen({
 				width,
 				height,
@@ -832,6 +824,7 @@ export class SubagentThreadView implements Component {
 		const siblings = groups.flatMap((group) => group.items);
 		const activity = this.interaction.activity?.(item);
 		this.visibleRunning = !result.done;
+		this.watchPreviews(result.done ? undefined : activity);
 		const position = `Subagent ${siblings.indexOf(item) + 1}/${siblings.length}`;
 		const { preset, title: sessionTitle } = activityTitleParts(
 			result.presetName,
@@ -1056,6 +1049,7 @@ export class SubagentThreadView implements Component {
 	}
 
 	dispose(): void {
+		this.watchPreviews();
 		this.unsubscribeAnimation();
 		this.unsubscribe();
 		this.cachedTranscript = undefined;
