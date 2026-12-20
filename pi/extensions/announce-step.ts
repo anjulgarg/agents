@@ -37,6 +37,7 @@ import {
 } from "./jobs/contracts.ts";
 import {
 	activityLabel,
+	progressLabel,
 	INLINE_ACTIVITY_EVENT,
 	QUIET_TOOL_NAMES,
 	type InlineActivity,
@@ -159,7 +160,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 	let internalWake = false;
 
 	const runClock = () => (activeRun ? activeRun.elapsed() : 0);
-	let actions = new ActivityTree(runClock);
+	let actions = new ActivityTree(runClock, "generic");
 	let anchor: string | undefined;
 	let idleTree: BottomPanelSectionHandle | undefined;
 	const removeIdleTree = () => {
@@ -195,7 +196,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		removeIdleTree();
 		if (anchor) pi.events.emit(INLINE_ACTIVITY_EVENT, undefined);
 		anchor = undefined;
-		actions = new ActivityTree(runClock);
+		actions = new ActivityTree(runClock, "generic");
 	};
 
 	const previewAssistant = (
@@ -229,7 +230,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		if (!activeRun || activeRun.paused) return;
 		if (workingContext?.mode === "tui") {
 			const total = activeRun.elapsed(now);
-			const tool = actions.status(!showsInlineTree(workingContext), actions.step);
+			const tool = actions.status(actions.step);
 			const elapsed = tool?.elapsed ?? (modelActivity ? total - modelActivity.since : total);
 			const state =
 				tool?.label ??
@@ -253,10 +254,10 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 			label: "Progress",
 			exposure: "model-only",
 			description:
-				"Set an optional 2-5 word fallback label for the activity display. This does not post a chat message. Batch with real work in the same response, never call alone.",
-			parameters: Type.Object({ step: Type.String({ maxLength: 64 }) }),
+				"Set an optional fallback activity label. Strongly prefer 2–4 words, ideally within 30 characters, e.g. Checking login tests. This does not post a chat message. Batch with real work in the same response, never call alone.",
+			parameters: Type.Object({ step: Type.String() }),
 			async execute(_id, { step }, signal) {
-				const label = activityLabel(step);
+				const label = progressLabel(step);
 				if (activeRun && label && !signal?.aborted) {
 					actions.step = label;
 					updateWorkingLine();

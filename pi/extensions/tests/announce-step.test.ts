@@ -1041,7 +1041,7 @@ fire("agent_settled");
 	assert(
 		"buffered commentary and its tools open a new tree in the same response",
 		inline?.toolCallId === "lint" &&
-			tree().includes("Checking lint · preparing") &&
+			tree().includes("Preparing shell command") &&
 			!tree().includes("echo report"),
 		tree(),
 	);
@@ -1050,9 +1050,22 @@ fire("agent_settled");
 	emit("tool_execution_update", { ...lint, partialResult: { content: [] } });
 	assert(
 		"announce_step can fill in for an unlabeled command but does not count as chat",
-		working().startsWith("Checking lint… (<0.1s · 1m 0s total") && !foreground.appended.length,
+		working().startsWith("Checking lint… (<0.1s · 1m 0s total") &&
+			tree().includes("Running shell command") &&
+			!tree().includes("Checking lint") &&
+			!foreground.appended.length,
 		working(),
 	);
+	const read = { toolCallId: "config", toolName: "read", args: { path: "eslint.config.js" } };
+	emit("tool_execution_start", read);
+	assert(
+		"concurrent tools share the phase on the fixed line, not in the tree",
+		working().startsWith("Checking lint…") &&
+			tree().includes("eslint.config.js") &&
+			!tree().includes("Checking lint"),
+		`${working()}\n${tree()}`,
+	);
+	emit("tool_execution_end", { ...read, isError: false, result: {} });
 	emit("tool_execution_end", { ...lint, isError: false, result: {} });
 	emit("agent_settled");
 	assert(
@@ -1142,12 +1155,18 @@ fire("agent_settled");
 			workingMessages.at(-1) ===
 				"Preparing tools… (<0.1s · ↓ 0 tokens · ↑ 0 tokens · medium effort)" &&
 			rows().length === 2 &&
-			rows()[0]?.includes("● Reading auth.ts… · <0.1s") &&
+			rows()[0]?.includes("● Reading file… · <0.1s") &&
 			rows()[1]?.includes("⎿"),
 		text(),
 	);
 	assert("the file path sits below the operation", text().includes("⎿ src/auth.ts"), text());
 	start("a", "read", { path: "src/auth.ts" });
+	assert(
+		"the fixed line names the active file",
+		workingMessages.at(-1)?.startsWith("Reading auth.ts…") === true &&
+			text().includes("● Reading file…"),
+		text(),
+	);
 	finish("a", "read");
 	slot.updateResult({ content: [{ type: "text", text: "private file" }], isError: false });
 	slot.setExpanded(true);
@@ -1384,7 +1403,7 @@ fire("agent_settled");
 		"delivered steering owns a new tree before execution, without content or duplicates",
 		prior.render(80).length === 0 &&
 			rows().length === 2 &&
-			text().includes("● Writing new.ts") &&
+			text().includes("● Writing file") &&
 			!text().includes("private"),
 		text(),
 	);
@@ -1421,7 +1440,7 @@ fire("agent_settled");
 		"a buffered edit gets a frame in its own slot after commentary",
 		frame instanceof Promise &&
 			oldSlot.render(80).length === 0 &&
-			text().includes("● Editing fast.ts"),
+			text().includes("● Editing file"),
 		text(),
 	);
 	await frame;
@@ -1547,7 +1566,7 @@ fire("agent_settled");
 			.slice(0, -1)
 			.map((line) => line.trim())
 			.join(" ")
-			.includes("Running authentication tests… · 0.2s") &&
+			.includes("Running shell command… · 0.2s") &&
 			narrow.every((line) => visibleWidth(line) <= 24),
 		JSON.stringify(narrow),
 	);
@@ -1555,10 +1574,11 @@ fire("agent_settled");
 	const dim = slot.render(80)[1];
 	now += 1500;
 	assert(
-		"dot pulses independently while the single command uses its complete intent",
+		"the fixed line names the activity while the tree shows the tool and command",
 		bright !== dim &&
 			slot.render(80)[1] !== dim &&
-			text().trim() === "● Running authentication tests… · 2s\n ⎿ $ npm test -- auth.test.ts",
+			workingMessages.at(-1)?.startsWith("Running authentication tests…") === true &&
+			text().trim() === "● Running shell command… · 2s\n ⎿ $ npm test -- auth.test.ts",
 		JSON.stringify({ bright, dim, rows: rows() }),
 	);
 	emit("ui_prompt_start");
@@ -1566,6 +1586,13 @@ fire("agent_settled");
 	emit("ui_prompt_end");
 	assert("batch timer excludes blocking prompts", rows()[0]?.includes("· 2s") === true, text());
 	finish("test-command", "bash");
+	assert(
+		"the completed tree never takes over the fixed activity label",
+		text().includes("● Ran shell command · 2s") &&
+			!text().includes("Running authentication tests") &&
+			!workingMessages.at(-1)?.includes("Running authentication tests"),
+		JSON.stringify({ tree: text(), status: workingMessages.at(-1) }),
+	);
 	const quiet = slot.render(80)[1];
 	now += 1500;
 	assert(
@@ -1631,7 +1658,8 @@ fire("agent_settled");
 	bashOutput("apple");
 	assert(
 		"first label and command appear immediately",
-		text().includes("Checking apple") && text().includes("$ echo apple"),
+		workingMessages.at(-1)?.startsWith("Checking apple…") === true &&
+			text().includes("$ echo apple"),
 		text(),
 	);
 	finish("apple", "bash");
@@ -1640,7 +1668,7 @@ fire("agent_settled");
 	assert(
 		"a coalesced command never waits for a frame",
 		emit("tool_call", { toolCallId: "banana", toolName: "bash" }) === undefined &&
-			text().includes("Checking apple") &&
+			text().includes("Ran shell command") &&
 			!text().includes("banana"),
 		text(),
 	);
@@ -1650,7 +1678,7 @@ fire("agent_settled");
 	nextShell("cherry");
 	assert(
 		"the first command stays paired with its heading through 999ms",
-		text().includes("Checking apple") &&
+		text().includes("Ran shell command") &&
 			text().includes("$ echo apple") &&
 			!text().includes("cherry"),
 		text(),
@@ -1658,7 +1686,7 @@ fire("agent_settled");
 	now++;
 	assert(
 		"at one second the newest command replaces both without replay",
-		text().includes("Checking cherry") &&
+		text().includes("Queued shell command") &&
 			text().includes("$ echo cherry") &&
 			!text().includes("banana"),
 		text(),
@@ -1815,12 +1843,12 @@ fire("agent_settled");
 	host.toolOutputExpanded = false;
 	context.ui.setToolsExpanded(false);
 	for (const [toolName, args, expected] of [
-		["read", { path: "file.ts" }, "Reading file.ts"],
+		["read", { path: "file.ts" }, "Reading file"],
 		["grep", { pattern: "FIXME" }, "FIXME"],
 		["find", { pattern: "*.ts" }, "*.ts"],
 		["ls", { path: "src/" }, "src/"],
 		["lsp", { action: "references", path: "src/a.ts" }, "references src/a.ts"],
-		["codex_web_search", { label: "Checking docs" }, "Checking docs"],
+		["codex_web_search", { label: "Checking docs" }, "Searching the web"],
 	] as const) {
 		emit("message_start", { message: { role: "assistant", content: [] } });
 		const event = { toolCallId: `fast-${toolName}`, toolName, args };
@@ -1933,7 +1961,9 @@ for (const toolName of ["bash", "codex_web_search", "ollama_web_search"]) {
 	});
 	assert(
 		`${toolName} clips long progress labels for display`,
-		heading.startsWith("Checking") && visibleWidth(heading) <= 48 && actions.heading() === heading,
+		heading === "Checking the latest browser compatibility…" &&
+			visibleWidth(heading) <= 48 &&
+			actions.heading() === heading,
 		heading,
 	);
 }

@@ -236,7 +236,7 @@ export default function (pi: ExtensionAPI) {
 			label: Type.Optional(
 				Type.String({
 					description:
-						"Short display label. Send before command, e.g. Running authentication tests.",
+						"Send before command. Strongly prefer 2–4 words, ideally within 30 characters, e.g. Running login tests.",
 				}),
 			),
 			...summaryParams,

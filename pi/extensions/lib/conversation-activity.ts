@@ -1,7 +1,7 @@
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import { estimateTokens, type Theme } from "@earendil-works/pi-coding-agent";
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { activityLabel, LiveActions } from "./live-actions.ts";
+import { progressLabel, LiveActions } from "./live-actions.ts";
 
 export const ACTIVITY_ENTRY_TYPE = "announce-step-activity";
 export const CHAT_PADDING = 1;
@@ -337,7 +337,7 @@ export class ActivityTree extends LiveActions {
 		}
 	}
 	previewCall(id: string, name: string, args: Record<string, unknown>, complete: boolean) {
-		if (name === "announce_step") this.step = activityLabel(args?.step) || this.step;
+		if (name === "announce_step") this.step = progressLabel(args?.step) || this.step;
 		else this.preview(id, name, args, complete);
 	}
 	renderTree(width: number, theme: Theme) {

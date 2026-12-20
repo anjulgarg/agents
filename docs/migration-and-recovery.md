@@ -136,7 +136,7 @@ With thinking hidden (`Ctrl+T`), the placeholder disappears too.
 The animated line above the editor distinguishes waiting for the model from preparing or running
 tools. It shows elapsed time, generated and input token counts (estimated until usage arrives), and
 thinking effort. Bash logs stay in the expanded tool view. The inline dot pulses while the current
-batch runs. Headings use a Bash label, a filename, or counts and actual edit statistics. The
+batch runs. The fixed line names the activity while live tree headings show tool states and counts. The
 `announce_step` tool can supply a fallback phase label. Pi keeps these calls in session data but
 hides them even with `Ctrl+O`. No additional model is used.
 

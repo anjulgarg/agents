@@ -46,7 +46,8 @@ type FetchResponse = {
 
 const searchLabel = Type.Optional(
 	Type.String({
-		description: "Short display label for the search purpose. Send before queries.",
+		description:
+			"Send the search purpose before queries. Strongly prefer 2–4 words, ideally within 30 characters, e.g. Checking API docs.",
 	}),
 );
 

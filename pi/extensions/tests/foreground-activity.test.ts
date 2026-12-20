@@ -16,6 +16,7 @@ import { Type } from "typebox";
 import announceStep from "../announce-step.ts";
 
 const preamble = "I’ll check formatting and types.";
+const longStep = "Checking the latest browser compatibility information for the release candidate";
 const checks = [
 	{ label: "Checking formatting", command: "npm run format:check" },
 	{ label: "Checking types", command: "npm run typecheck" },
@@ -25,7 +26,7 @@ const api = "progress-test-api";
 const modelId = "scripted-progress";
 const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
-function response(request: number, narrate: boolean) {
+function response(request: number, narrate: boolean, announce: boolean) {
 	const stream = createAssistantMessageEventStream();
 	const partial: AssistantMessage = {
 		role: "assistant",
@@ -74,6 +75,13 @@ function response(request: number, narrate: boolean) {
 			});
 			content.push(text);
 		}
+		if (announce)
+			content.push({
+				type: "toolCall",
+				id: `step-${request}`,
+				name: "announce_step",
+				arguments: { step: longStep },
+			});
 		for (const [index, args] of checks.entries())
 			content.push({
 				type: "toolCall",
@@ -106,6 +114,7 @@ try {
 	const errors: unknown[] = [];
 	let requests = 0;
 	let narrate = true;
+	let announce = false;
 	const modelRuntime = await ModelRuntime.create({
 		authPath: join(root, "auth.json"),
 		modelsPath: null,
@@ -127,7 +136,7 @@ try {
 		],
 		streamSimple() {
 			trace.push("request");
-			return response(++requests, narrate);
+			return response(++requests, narrate, announce);
 		},
 	});
 	const model = modelRuntime.getModel(provider, modelId);
@@ -186,7 +195,7 @@ try {
 		sessionManager: SessionManager.inMemory(root),
 		settingsManager,
 		resourceLoader,
-		tools: ["bash", "test_boundary"],
+		tools: ["bash", "test_boundary", "announce_step"],
 	});
 	try {
 		await session.bindExtensions({
@@ -205,15 +214,22 @@ try {
 		session.subscribe((event) => {
 			if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta")
 				trace.push(event.assistantMessageEvent.delta);
+			if (event.type === "tool_execution_end" && event.toolName === "announce_step")
+				trace.push(event.isError ? JSON.stringify(event.result) : "step accepted");
 			if (event.type === "agent_settled") trace.push("settled");
 		});
-		for (narrate of [true, false]) {
+		for ([narrate, announce] of [
+			[false, false],
+			[true, false],
+			[true, true],
+		] as const) {
 			trace.length = 0;
 			status.length = 0;
 			await session.prompt("Run the two checks.");
 			assert.deepEqual(trace, [
 				"request",
 				...(narrate ? [preamble] : []),
+				...(announce ? ["step accepted"] : []),
 				...checks.map(({ command }) => command),
 				"boundary",
 				"request",
@@ -238,7 +254,7 @@ try {
 			assert.equal(status.at(-1), undefined);
 			assert.deepEqual(errors, []);
 			console.log(
-				`PASS: real Pi runs the same tool batch without extra requests ${narrate ? "with" : "without"} narration`,
+				`PASS: real Pi runs the same tool batch without extra requests ${narrate ? "with" : "without"} narration${announce ? " and a long label" : ""}`,
 			);
 		}
 	} finally {
