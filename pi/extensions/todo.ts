@@ -850,20 +850,6 @@ export default function todoExtension(pi: ExtensionAPI) {
 						const error = "replace requires at least one non-empty item";
 						return toolResult("replace", `Error: ${error}`, error);
 					}
-					if (todos.some(isActiveTodo)) {
-						if (ctx.hasUI === false || typeof ctx.ui?.confirm !== "function") {
-							const error = "replace requires interactive confirmation while open todos remain";
-							return toolResult("replace", `Error: ${error}`, error);
-						}
-						const confirmed = await ctx.ui.confirm(
-							"Replace todo list?",
-							"Open todos will be discarded and replaced with the requested items.",
-						);
-						if (!confirmed) {
-							const error = "replace cancelled; current todos were kept";
-							return toolResult("replace", `Error: ${error}`, error);
-						}
-					}
 					const replacement = texts.map((text) => ({
 						id: nextId++,
 						text,

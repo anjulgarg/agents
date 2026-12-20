@@ -560,14 +560,13 @@ assert(
 );
 
 const firstReplacementId = noConfirmReplace.details.todos[0].id;
-confirmAnswer = true;
 const replacementResult = await run("replace", {
 	items: ["Open replacement", "Another replacement"],
 });
 const replaced = await run("list");
 assert(
-	"replace confirms open-list replacement, auto-starts its first item, and allocates IDs monotonically",
-	confirmCalls === 1 &&
+	"replace discards open todos without confirmation, auto-starts its first item, and allocates IDs monotonically",
+	confirmCalls === 0 &&
 		firstReplacementId === 4 &&
 		replacementResult.content[0].text === "Replaced todo list with 2 todos; active #5" &&
 		replacementResult.details.todos[0].status === "in_progress" &&
@@ -584,20 +583,18 @@ assert(
 	JSON.stringify(advancedReplacement),
 );
 
-const callsBeforeEmptyReplace = confirmCalls;
 const emptyReplace = await run("replace", { items: [" "] });
 assert(
 	"replace rejects an empty replacement without discarding or prompting",
 	emptyReplace.details.error?.includes("at least one non-empty item") &&
-		confirmCalls === callsBeforeEmptyReplace &&
+		confirmCalls === 0 &&
 		(await run("list")).content[0].text.includes("#5: Open replacement"),
 	JSON.stringify(emptyReplace),
 );
 
-const callsBeforeNoUiReplace = confirmCalls;
 const noUiReplace = await run(
 	"replace",
-	{ items: ["Should not replace"] },
+	{ items: ["Headless replacement"] },
 	{
 		mode: "non-tui",
 		hasUI: false,
@@ -609,20 +606,11 @@ const noUiReplace = await run(
 	},
 );
 assert(
-	"replace rejects safely without TUI or confirmation",
-	confirmCalls === callsBeforeNoUiReplace &&
-		noUiReplace.details.error?.includes("requires interactive confirmation") &&
-		(await run("list")).content[0].text.includes("#5: Open replacement"),
+	"replace works without a UI while open todos remain",
+	confirmCalls === 0 &&
+		noUiReplace.details.error === undefined &&
+		(await run("list")).content[0].text === "[~] #7: Headless replacement",
 	JSON.stringify(noUiReplace),
-);
-
-confirmAnswer = false;
-const cancelledOpenReplace = await run("replace", { items: ["Still not replaced"] });
-assert(
-	"replace confirmation cancellation preserves open todos",
-	cancelledOpenReplace.details.error?.includes("cancelled") &&
-		(await run("list")).content[0].text.includes("#5: Open replacement"),
-	JSON.stringify(cancelledOpenReplace),
 );
 
 const reconstructedBranch = [
