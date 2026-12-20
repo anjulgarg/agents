@@ -315,7 +315,7 @@ function testRegistrationAndSchemas(): void {
 				line.includes("Never poll job_status in a loop"),
 			) &&
 			job.promptGuidelines.some((line: string) =>
-				line.includes("continue useful work or end the turn"),
+				line.includes("Never call the work done while a job it depends on is still running"),
 			) &&
 			job.promptGuidelines.some(
 				(line: string) =>

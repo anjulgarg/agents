@@ -418,7 +418,9 @@ export function registerJobTools(
 		description: "Run a long or parallel shell command in the background. " + JOB_ASYNC_GUIDANCE,
 		promptSnippet: "Run background commands",
 		promptGuidelines: [
-			"Keep short commands on bash. After starting a job, continue useful work or end the turn.",
+			"Use bash for short commands and for checks your report depends on; bash waits for them. Set a bash timeout for long checks.",
+			"Use a job only for work you will not wait on, such as watchers or servers, or to keep working while it runs.",
+			"Never call the work done while a job it depends on is still running. If you end the turn first, say it is still running.",
 			"Never poll job_status in a loop. Use the completion wake for exit status and reported counts. Call job_result only for missing evidence.",
 		],
 		parameters: JobParams,
@@ -454,7 +456,7 @@ export function registerJobTools(
 				`command: ${oneLine(job.command)}`,
 				`cwd: ${job.cwd} · timeout: ${Math.round(job.timeoutMs / 1000)}s`,
 				"The job runs in the background. You will be WOKEN when it completes; do not poll.",
-				"Continue useful work or end the turn.",
+				"Continue useful work, or end the turn saying this job is still running. Do not report the work as done yet.",
 			].join("\n");
 			return textResult(text, details);
 		},
