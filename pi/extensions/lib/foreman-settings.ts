@@ -30,13 +30,6 @@ import {
 } from "./compaction-model.ts";
 import { FAST_CREDIT_WARNING } from "./codex-fast.ts";
 import { summaryTarget } from "./output-summary.ts";
-import {
-	REPLY_STYLE_DESCRIPTIONS,
-	REPLY_STYLE_LABELS,
-	REPLY_STYLES,
-	currentReplyStyle,
-	type ReplyStyleStore,
-} from "./reply-style.ts";
 
 const rows = [
 	[
@@ -74,7 +67,6 @@ const rows = [
 		"Automatic recaps",
 		"Show a short recap after five minutes away or on resuming an older conversation. Uses the utility model. /recap always works.",
 	],
-	["reply", "Reply style", "How Pi writes its replies to you."],
 ] as const;
 type Option = { label: string; choose: () => void; help?: string; keywords?: string };
 const reference = (m: { provider: string; id: string }) => `${m.provider}/${m.id}`;
@@ -97,12 +89,11 @@ export async function openForemanSettings(
 	titles: ModelPreferenceStore,
 	suggestions: ModelPreferenceStore,
 	actions: ReturnType<typeof registerCompactionModel>,
-	replyStyle: ReplyStyleStore,
 	recaps: ReturnType<typeof automaticRecapStore>,
 ) {
 	await ctx.ui.custom<void>(
 		(tui, theme, kb, done) => {
-			let active: Exclude<(typeof rows)[number][0], "strategy" | "reply" | "recaps"> = "utility";
+			let active: Exclude<(typeof rows)[number][0], "strategy" | "recaps"> = "utility";
 			let picker: SelectList | undefined;
 			const filter = new Input();
 			let prompt = "",
@@ -132,10 +123,6 @@ export async function openForemanSettings(
 					return enabled === undefined ? "Invalid settings" : enabled ? "On" : "Off";
 				}
 				if (row === "strategy") return actions.strategy;
-				if (row === "reply")
-					return replyStyle.read().status === "invalid"
-						? "Invalid settings"
-						: REPLY_STYLE_LABELS[currentReplyStyle(replyStyle)];
 				const state = snapshot[row];
 				if (state.status === "invalid") return "Invalid settings";
 				const model = value(state);
@@ -186,22 +173,9 @@ export async function openForemanSettings(
 							items.find((item) => item.id === "recaps")!.description =
 								"Could not save automatic recap settings. Existing file preserved.";
 						}
-					} else if (id === "reply") {
-						const invalid = replyStyle.read().status === "invalid";
-						const style = REPLY_STYLES.find((s) => REPLY_STYLE_LABELS[s] === next);
-						if (style && !invalid) replyStyle.write(style);
-						refresh();
-						if (invalid)
-							items.find((item) => item.id === "reply")!.description =
-								"Invalid reply style file. Preserving it unchanged.";
 					} else {
 						const selected = rows.find(([key]) => key === id);
-						if (
-							selected &&
-							selected[0] !== "strategy" &&
-							selected[0] !== "reply" &&
-							selected[0] !== "recaps"
-						) {
+						if (selected && selected[0] !== "strategy" && selected[0] !== "recaps") {
 							active = selected[0];
 							edit();
 						}
@@ -221,15 +195,11 @@ export async function openForemanSettings(
 							? ["On", "Off"]
 							: id === "strategy"
 								? [...STRATEGIES]
-								: id === "reply"
-									? REPLY_STYLES.map((s) => REPLY_STYLE_LABELS[s])
-									: [item.currentValue];
+								: [item.currentValue];
 					item.description =
 						id === "strategy"
 							? `${description} ${STRATEGY_DESCRIPTIONS[actions.strategy]}`
-							: id === "reply"
-								? `${description} ${REPLY_STYLE_DESCRIPTIONS[currentReplyStyle(replyStyle)]}`
-								: description;
+							: description;
 				}
 			}
 			refresh();

@@ -13,7 +13,6 @@ import {
 	resolvePreferredUtilityModel,
 } from "../model-preference.ts";
 import install from "../utility-model.ts";
-import { createReplyStyleStore } from "../lib/reply-style.ts";
 
 const configuredModel = {
 	provider: "utility-provider",
@@ -75,8 +74,6 @@ const suggestions = createModelPreferenceStore(join(dir, "suggestions.json"));
 const recapFile = join(dir, "automatic-recaps.json");
 const recaps = automaticRecapStore(recapFile);
 const events: string[] = [];
-const replyFile = join(dir, "reply-style.json");
-const replyStyle = createReplyStyleStore(replyFile);
 const commands = new Map<string, any>();
 const codex = {
 	provider: "openai-codex",
@@ -131,7 +128,6 @@ try {
 		compact,
 		summaries,
 		suggestions,
-		replyStyle,
 		recaps,
 	);
 	assert.deepEqual([...commands.keys()], ["foreman:settings"]);
@@ -272,7 +268,7 @@ try {
 	press(enter);
 	assert.match(render(), /Preserving/);
 	assert.equal(readFileSync(file, "utf8"), '{"version":2}');
-	press(up, up);
+	press(up);
 	assert.match(render(), /Automatic recaps +On/);
 	press(enter);
 	assert.match(render(), /Automatic recaps +Off/);
@@ -291,17 +287,6 @@ try {
 	assert.equal(readFileSync(recapFile, "utf8"), '{"version":2}');
 	press(down);
 	assert.match(render(40), /Compaction strategy/);
-	assert.match(render(), /Reply style +Off/);
-	assert.match(render(), /default replies/);
-	press(enter);
-	assert.match(render(), /Reply style +Conversational/);
-	assert.deepEqual(replyStyle.read(), { status: "configured", style: "conversational" });
-	press(" ");
-	assert.deepEqual(replyStyle.read(), { status: "configured", style: "off" });
-	writeFileSync(replyFile, '{"version":9}');
-	press(enter);
-	assert.match(render(), /Preserving/);
-	assert.equal(readFileSync(replyFile, "utf8"), '{"version":9}');
 	closed = false;
 	press("\x03");
 	assert(closed);
