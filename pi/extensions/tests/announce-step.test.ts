@@ -1621,6 +1621,24 @@ fire("agent_settled");
 		local.heading(),
 	);
 }
+for (const toolName of ["bash", "codex_web_search", "ollama_web_search"]) {
+	const actions = new LiveActions(() => 0);
+	const label = "Checking the latest browser compatibility information";
+	actions.preview("long-label", toolName, { label });
+	const heading = actions.heading();
+	actions.end({
+		type: "tool_execution_end",
+		toolCallId: "long-label",
+		toolName,
+		isError: false,
+		result: { content: [] },
+	});
+	assert(
+		`${toolName} clips long progress labels for display`,
+		heading.startsWith("Checking") && visibleWidth(heading) <= 48 && actions.heading() === heading,
+		heading,
+	);
+}
 {
 	const bash = new LiveActions(() => 0);
 	const label = "Verifying the production build";

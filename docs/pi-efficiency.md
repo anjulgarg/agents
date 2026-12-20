@@ -30,6 +30,9 @@ MCP uses Pi's built-in support. Configure servers in `~/.pi/agent/mcp.json` or a
 `.pi/mcp.json`, and manage them with `/mcp` or `pi mcp`. Pi connects enabled servers in the background
 and controls their tool exposure through `codemode`, `tool_search`, or direct tools.
 
+Bash and web search accept optional progress labels. Keep them brief for readability. The activity
+view clips long labels to fit without rejecting the tool call.
+
 ## Cache-stable parent context
 
 For the first-party parent, the system prompt is immutable after the first provider request. Changes to

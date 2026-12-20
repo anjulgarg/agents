@@ -1,3 +1,4 @@
+import { validateToolArguments } from "@earendil-works/pi-ai";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import codexWebSearch, { normalizeSearchQueries } from "../codex-web-search.ts";
 
@@ -33,6 +34,21 @@ function emit(event: string, payload: any = {}, ctx: any = {}): void {
 const codexTool = tools.get("codex_web_search");
 const ollamaSearch = tools.get("ollama_web_search");
 const ollamaFetch = tools.get("ollama_web_fetch");
+
+for (const tool of [codexTool, ollamaSearch]) {
+	const label = "Checking the latest browser compatibility information";
+	const args = validateToolArguments(tool, {
+		type: "toolCall",
+		id: "long-search-label",
+		name: tool.name,
+		arguments: { label, query: "browser compatibility" },
+	});
+	assert(
+		`${tool.name} accepts a long display label without changing the query`,
+		args.label === label && args.query === "browser compatibility",
+		JSON.stringify(args),
+	);
+}
 
 emit("session_start", {}, { model: { provider: "openai-codex" } });
 assert(

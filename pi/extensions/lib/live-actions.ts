@@ -109,7 +109,7 @@ function describe({ toolName, args }: ToolExecutionStartEvent): Action | undefin
 		case "ollama_web_search":
 			return {
 				kind: "web",
-				label: cleanLabel(args?.label),
+				label,
 				queryCount: normalizeSearchQueries(args ?? {}).length,
 			};
 		case "lsp": {
@@ -232,7 +232,7 @@ export class LiveActions {
 			switch (kind) {
 				case "bash":
 					if (row) {
-						const intent = row.label || fallback;
+						const intent = (done ? row.label : activityLabel(row.label)) || fallback;
 						if (!done) return intent || "Running shell command";
 						if (row.batch && row.batch.total > 1) return `Ran ${row.batch.total} shell commands`;
 						if (!row.failed && intent) return intent;
@@ -399,6 +399,7 @@ export class LiveActions {
 			this.displayed = undefined;
 		}
 		if (action.batch) {
+			action.label = activityLabel(action.label);
 			const savings = event.result?.details?.summarySavings;
 			if (typeof savings === "string")
 				action.label = `${action.label || "Shell command"} · ${savings}`;

@@ -1,3 +1,4 @@
+import { validateToolArguments } from "@earendil-works/pi-ai";
 import {
 	InteractiveMode,
 	createEventBus,
@@ -29,8 +30,9 @@ type EventHandler = (event?: any, ctx?: any) => unknown | Promise<unknown>;
 const handlers = new Map<string, EventHandler[]>();
 const registered: Array<{
 	name: string;
+	description: string;
 	renderShell?: string;
-	parameters?: { properties?: Record<string, unknown> };
+	parameters: { properties?: Record<string, unknown> };
 	execute?: (...args: any[]) => Promise<any>;
 	renderCall?: (args: any, theme: any, context: any) => { render(width: number): string[] };
 	renderResult?: (
@@ -603,9 +605,18 @@ assert(
 );
 
 const persistedToolCallId = "bash-persisted-duration";
+const persistedArgs = validateToolArguments(bashTool, {
+	type: "toolCall",
+	id: persistedToolCallId,
+	name: "bash",
+	arguments: {
+		command: "sleep 0.12",
+		label: "Checking shell execution with a longer progress label",
+	},
+});
 const persistedResult = await bashTool.execute?.(
 	persistedToolCallId,
-	{ command: "sleep 0.12", label: "Timing check" },
+	persistedArgs,
 	undefined,
 	undefined,
 	{ cwd: process.cwd() },
