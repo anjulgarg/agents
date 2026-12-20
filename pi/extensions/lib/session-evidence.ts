@@ -1,4 +1,5 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { finalFollowUpCall, NEXT_PROMPT_TOOL } from "./next-prompt-message.ts";
 
 const ANNOUNCEMENT_UPDATE_ENTRY_TYPE = "announce-step-duration-update";
 const ACTIVITY_ENTRY_TYPE = "announce-step-activity";
@@ -133,11 +134,15 @@ export function extractSessionEvidence(
 
 		if (entry.type === "message" && entry.message.role === "assistant") {
 			for (const part of entry.message.content) {
-				if (part.type !== "toolCall") continue;
+				if (part.type !== "toolCall" || part.name === NEXT_PROMPT_TOOL) continue;
 				pendingTools.set(part.name, (pendingTools.get(part.name) ?? 0) + 1);
 				pendingToolEntryId = entry.id;
 			}
-			if (entry.message.stopReason === "stop" || entry.message.stopReason === "length") {
+			if (
+				entry.message.stopReason === "stop" ||
+				entry.message.stopReason === "length" ||
+				finalFollowUpCall(entry.message)
+			) {
 				flushTools(entry.id);
 				const text = messageText(entry.message.content);
 				if (text) pushEvent(entry.id, `AGENT: ${text}`);

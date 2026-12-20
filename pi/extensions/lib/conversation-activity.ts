@@ -2,6 +2,7 @@ import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import { estimateTokens, type Theme } from "@earendil-works/pi-coding-agent";
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { progressLabel, LiveActions } from "./live-actions.ts";
+import { finalFollowUpCall, NEXT_PROMPT_TOOL } from "./next-prompt-message.ts";
 
 export const ACTIVITY_ENTRY_TYPE = "announce-step-activity";
 export const CHAT_PADDING = 1;
@@ -207,7 +208,9 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function isTerminalAssistantMessage(message: unknown): boolean {
 	if (!isRecord(message)) return false;
-	return message.stopReason === "stop" || message.stopReason === "length";
+	return (
+		message.stopReason === "stop" || message.stopReason === "length" || !!finalFollowUpCall(message)
+	);
 }
 
 export function activityEntryData(entry: unknown): ActivityEntry | undefined {
@@ -270,7 +273,8 @@ export class ActivityRun {
 		return Math.max(0, (this.paused ? this.pauseStarted : now) - this.startedAt - this.pausedMs);
 	}
 	startTool(id: string, name: string, args: unknown) {
-		if (name === "announce_step" || (id && this.seenToolIds.has(id))) return false;
+		if (name === "announce_step" || name === NEXT_PROMPT_TOOL || (id && this.seenToolIds.has(id)))
+			return false;
 		if (id) this.seenToolIds.add(id);
 		this.toolCount = Math.min(MAX_TOOL_COUNT, this.toolCount + 1);
 		const path = pathFromToolEvent(name, args);
@@ -306,7 +310,13 @@ export class ActivityTree extends LiveActions {
 		attach?: (id: string, name: string) => void,
 	) {
 		for (const [index, part] of parts.entries()) {
-			if (part?.type !== "toolCall" || !part.id || run.seenToolIds.has(part.id)) continue;
+			if (
+				part?.type !== "toolCall" ||
+				part.name === NEXT_PROMPT_TOOL ||
+				!part.id ||
+				run.seenToolIds.has(part.id)
+			)
+				continue;
 			if (
 				delta?.contentIndex !== undefined &&
 				delta.contentIndex !== index &&

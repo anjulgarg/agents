@@ -4,7 +4,6 @@ import {
 	type Model,
 	type ModelThinkingLevel,
 } from "@earendil-works/pi-ai";
-import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -36,33 +35,21 @@ export type ModelPreferenceStoreReadResult =
 			status: "configured";
 			model: ModelPreferenceState | null;
 			inherit?: true;
-			promptHistoryTarget?: string;
+			followUpsOnly?: true;
 	  }
 	| { status: "missing" }
 	| { status: "invalid" };
 
 export interface ModelPreferenceStore {
 	read(): ModelPreferenceStoreReadResult;
-	/** Pass null to revoke prompt history approval; omit to preserve unowned fields. */
-	write(
-		state: ModelPreferenceState | null,
-		inherit?: true,
-		promptHistoryTarget?: string | null,
-	): void;
+	write(state: ModelPreferenceState | null, inherit?: true, followUpsOnly?: true): void;
 }
 
 interface PersistedModelPreference {
 	inherit?: true;
 	version: 1;
 	model: ModelPreferenceState | null;
-	promptHistoryTarget?: string;
-}
-
-/** Bind expanded history approval to the selected model and URL without storing its URL. */
-export function promptHistoryTarget(model: Model<Api>): string {
-	return createHash("sha256")
-		.update(JSON.stringify([model.provider, model.id, model.api, model.baseUrl]))
-		.digest("hex");
+	followUpsOnly?: true;
 }
 
 export interface ModelPreferenceChoice {
@@ -130,7 +117,9 @@ export function createModelPreferenceStore(path: string): ModelPreferenceStore {
 		if (
 			data?.version !== 1 ||
 			(data.model !== null && !isModelPreferenceState(data.model)) ||
-			(data.inherit !== undefined && (data.inherit !== true || data.model !== null))
+			(data.inherit !== undefined && (data.inherit !== true || data.model !== null)) ||
+			(data.followUpsOnly !== undefined &&
+				(data.followUpsOnly !== true || data.model !== null || data.inherit !== undefined))
 		)
 			throw new Error("Invalid model preference");
 		return data;
@@ -144,16 +133,13 @@ export function createModelPreferenceStore(path: string): ModelPreferenceStore {
 					status: "configured",
 					model: data.model,
 					...(data.inherit ? { inherit: true as const } : {}),
-					...(typeof data.promptHistoryTarget === "string" &&
-					/^[a-f0-9]{64}$/.test(data.promptHistoryTarget)
-						? { promptHistoryTarget: data.promptHistoryTarget }
-						: {}),
+					...(data.followUpsOnly ? { followUpsOnly: true as const } : {}),
 				};
 			} catch {
 				return { status: "invalid" };
 			}
 		},
-		write(state, inherit, promptHistoryTarget) {
+		write(state, inherit, followUpsOnly) {
 			const data = load();
 			if (state && data?.model) {
 				const unknownFields: Partial<ModelPreferenceState> = { ...data.model };
@@ -167,9 +153,13 @@ export function createModelPreferenceStore(path: string): ModelPreferenceStore {
 					delete unknownFields[key];
 				state = { ...unknownFields, ...state };
 			}
-			const next: PersistedModelPreference = { ...data, version: 1, model: state, inherit };
-			if (promptHistoryTarget !== undefined)
-				next.promptHistoryTarget = promptHistoryTarget ?? undefined;
+			const next: PersistedModelPreference = {
+				...data,
+				version: 1,
+				model: state,
+				inherit,
+				followUpsOnly,
+			};
 			mkdirSync(dirname(path), { recursive: true });
 			const temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
 			try {

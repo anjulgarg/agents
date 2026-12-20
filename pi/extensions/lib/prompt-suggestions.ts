@@ -4,17 +4,25 @@ import {
 	createGlobalUtilityModelStore,
 	featureStore,
 	preferenceRequestOptions,
-	promptHistoryTarget,
 	resolvePreferredModel,
 	type ModelPreferenceStore,
+	type ModelPreferenceStoreReadResult,
 } from "../model-preference.ts";
-import { completeDirectRequest, withCancellation } from "./direct-completion.ts";
+import { completeDirectRequest } from "./direct-completion.ts";
 import {
 	buildPromptSuggestionContext,
 	promptSuggestionSuffix,
 } from "./prompt-suggestion-context.ts";
 
 export const SUGGESTIONS_CHANGED = "foreman:prompt-suggestions-changed";
+
+export function promptSuggestionsEnabled(setting: ModelPreferenceStoreReadResult) {
+	return (
+		setting.status === "missing" ||
+		(setting.status === "configured" &&
+			!!(setting.followUpsOnly || setting.inherit || setting.model))
+	);
+}
 
 export function canSuggest(text: string) {
 	return (
@@ -56,15 +64,22 @@ export class PromptSuggestions {
 		const draft = this.draft();
 		if (draft === undefined || !canSuggest(draft)) return;
 		if (draft === "") {
-			if (!draftEdit) void this.predict(draft);
-			else if (this.emptySuffix && this.ctx.isIdle() && !this.ctx.hasPendingMessages()) {
-				this.show(draft, this.emptySuffix);
-			}
+			if (draftEdit && this.emptySuffix) this.showFollowUp(this.emptySuffix);
 			return;
 		}
+		if (!draft.trim()) return;
 		this.timer = setTimeout(() => {
 			void this.predict(draft);
 		}, this.typingDelayMs);
+	}
+	showFollowUp(prompt: string) {
+		if (
+			this.draft() === "" &&
+			this.ctx.isIdle() &&
+			!this.ctx.hasPendingMessages() &&
+			promptSuggestionsEnabled(this.store.read())
+		)
+			this.show("", prompt);
 	}
 	private show(draft: string, suffix: string) {
 		if (draft === "") this.emptySuffix = suffix;
@@ -95,49 +110,18 @@ export class PromptSuggestions {
 				this.draft() === draft &&
 				this.ctx.isIdle() &&
 				!this.ctx.hasPendingMessages();
-			const { model } = preferred;
-			const approval = setting.promptHistoryTarget;
-			const stillApproved = () => {
-				const current = this.store.read();
-				return (
-					current.status === "configured" &&
-					(current.model || current.inherit) &&
-					current.promptHistoryTarget === approval
-				);
-			};
-			const branch = this.ctx.sessionManager.getBranch();
-			let withHistory = draft === "" && !!approval && promptHistoryTarget(model) === approval;
-			let context = buildPromptSuggestionContext(branch, draft, withHistory);
-			if (!context) return;
-			if (withHistory) {
-				const auth = await withCancellation(
-					this.ctx.modelRegistry.getApiKeyAndHeaders(model),
+			const context = buildPromptSuggestionContext(this.ctx.sessionManager.getBranch(), draft);
+			const response = await completeDirectRequest(
+				this.ctx.modelRegistry,
+				preferred.model,
+				context,
+				{
+					...preferenceRequestOptions(preferred),
 					signal,
-				);
-				if (!stillCurrent() || !stillApproved() || !auth.ok) return;
-				// Request-time authentication may override the model's configured endpoint.
-				if (auth.baseUrl && auth.baseUrl !== model.baseUrl) {
-					withHistory = false;
-					context = buildPromptSuggestionContext(branch, draft);
-					if (!context) return;
-				}
-			}
-			const options = preferenceRequestOptions(preferred);
-			const response = await completeDirectRequest(this.ctx.modelRegistry, model, context, {
-				...options,
-				signal,
-				maxRetries: 0,
-				maxTokens: 256,
-				...(withHistory
-					? {
-							onPayload: (payload, destination) => {
-								if (promptHistoryTarget(destination) !== approval || !stillApproved())
-									throw new Error("Prompt history approval or destination changed");
-								return options.onPayload?.(payload);
-							},
-						}
-					: {}),
-			});
+					maxRetries: 0,
+					maxTokens: 256,
+				},
+			);
 			if (!stillCurrent()) return;
 			const suffix = promptSuggestionSuffix(response, draft);
 			if (suffix) this.show(draft, suffix);

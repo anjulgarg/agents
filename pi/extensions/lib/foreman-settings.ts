@@ -19,8 +19,6 @@ import {
 	truncateToWidth,
 } from "@earendil-works/pi-tui";
 import {
-	promptHistoryTarget,
-	resolvePreferredModel,
 	type ModelPreferenceStore,
 	type ModelPreferenceState,
 	type ModelPreferenceStoreReadResult,
@@ -57,7 +55,7 @@ const rows = [
 	[
 		"suggestions",
 		"Prompt suggestions",
-		"Predicts the next prompt or completes your draft. Sends unsent text and recent messages to the selected model. Tab accepts, Esc dismisses.",
+		"On by default: the conversation model can suggest a follow-up. Draft completion is opt-in. Tab accepts, Esc dismisses.",
 	],
 	[
 		"strategy",
@@ -137,19 +135,11 @@ export async function openForemanSettings(
 							: "Off";
 					return model ? reference(model) : "Compaction model";
 				}
-				let history = "";
-				if (row === "suggestions" && state.status === "configured" && state.promptHistoryTarget) {
-					const target = suggestionModel(model);
-					history =
-						target && promptHistoryTarget(target) === state.promptHistoryTarget
-							? " · history"
-							: " · history paused";
-				}
 				if (!model) {
-					if (row === "suggestions")
-						return state.status === "configured" && state.inherit
-							? `Utility model${history}`
-							: "Off";
+					if (row === "suggestions") {
+						if (state.status === "missing" || state.followUpsOnly) return "On · follow-ups only";
+						return state.inherit ? "Utility model · drafts" : "Off";
+					}
 					if (row === "title")
 						return state.status === "missing" || state.inherit ? "Utility model" : "Off";
 					return row === "utility" ? "Active model" : "Native";
@@ -157,7 +147,7 @@ export async function openForemanSettings(
 				const available = models(row === "compact").find((m) => reference(m) === reference(model));
 				if (!available || !getSupportedThinkingLevels(available).includes(model.thinkingLevel))
 					return `Unavailable: ${reference(model)}`;
-				return `${reference(model)} · ${model.thinkingLevel}${model.speed === "fast" ? " · fast" : ""}${history}`;
+				return `${reference(model)} · ${model.thinkingLevel}${model.speed === "fast" ? " · fast" : ""}${row === "suggestions" ? " · drafts" : ""}`;
 			}
 			const border = new DynamicBorder((text) => theme.fg("border", text));
 			const listTheme = getSettingsListTheme();
@@ -262,46 +252,19 @@ export async function openForemanSettings(
 					{ label: "Allow", help: warning, choose: () => save(action, hash) },
 				]);
 			}
-			function suggestionModel(preference: ModelPreferenceState | null) {
-				try {
-					const model = preference
-						? ctx.modelRegistry.find(preference.provider, preference.id)
-						: resolvePreferredModel(ctx, utility).preferred?.model;
-					return model && model.api !== "pi-virtual" ? model : undefined;
-				} catch {
-					return undefined;
-				}
-			}
-			function enableSuggestions(model: ModelPreferenceState | null) {
+			function enableDraftCompletion(model: ModelPreferenceState | null) {
 				const target = model
 					? reference(model)
 					: "the utility model (or the active model if unavailable)";
 				const warning = `Send unsent drafts and recent conversation text to ${target} across sessions? This can use extra credits.`;
-				const inherit = model ? undefined : true;
-				const choices: Option[] = [
+				pick("Allow draft completion?", [
 					{ label: "Cancel", help: warning, choose: close },
 					{
 						label: "Allow",
 						help: warning,
-						choose: () => save(() => suggestions.write(model, inherit, null)),
+						choose: () => save(() => suggestions.write(model, model ? undefined : true)),
 					},
-				];
-				const historyModel = suggestionModel(model);
-				if (historyModel) {
-					const approval = promptHistoryTarget(historyModel);
-					choices.push({
-						label: "Allow with history",
-						help: `${warning} When the editor is empty, also send the latest exchange and up to 10 earlier reply/follow-up pairs from the active branch to ${destination(historyModel, approval)}. These may contain sensitive text.`,
-						choose: () =>
-							save(() => {
-								const current = suggestionModel(model);
-								if (!current || promptHistoryTarget(current) !== approval)
-									throw new Error("Suggestion destination changed. Choose the model again.");
-								suggestions.write(model, inherit, approval);
-							}),
-					});
-				}
-				pick("Allow suggestions?", choices);
+				]);
 			}
 			function select(model: Model<Api>) {
 				const row = active;
@@ -315,7 +278,7 @@ export async function openForemanSettings(
 					)
 						throw new Error("Model or thinking level unavailable.");
 					if (row === "compact") save((hash) => actions.save(ctx, state, hash));
-					else if (row === "suggestions") enableSuggestions(state);
+					else if (row === "suggestions") enableDraftCompletion(state);
 					else if (row === "summary") save((hash) => actions.setSummary(ctx, state, hash));
 					else save(() => (row === "title" ? titles : utility).write(state));
 				}
@@ -364,8 +327,13 @@ export async function openForemanSettings(
 					choices.push({ label: "Native", choose: () => save(() => actions.save(ctx, null)) });
 				if (row === "suggestions")
 					choices.push(
-						{ label: "Off", choose: () => save(() => suggestions.write(null, undefined, null)) },
-						{ label: "Utility model", choose: () => enableSuggestions(null) },
+						{
+							label: "Follow-ups only",
+							help: "Suggest follow-ups without sending unsent drafts.",
+							choose: () => save(() => suggestions.write(null, undefined, true)),
+						},
+						{ label: "Utility model", choose: () => enableDraftCompletion(null) },
+						{ label: "Off", choose: () => save(() => suggestions.write(null)) },
 					);
 				if (row === "title")
 					choices.push(

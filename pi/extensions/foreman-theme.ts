@@ -34,6 +34,8 @@ import {
 	renderSuggestion,
 	SUGGESTIONS_CHANGED,
 } from "./lib/prompt-suggestions.ts";
+import { registerNextPromptTool } from "./lib/next-prompt-tool.ts";
+import { featureStore } from "./model-preference.ts";
 import { JOB_STATUS_KEY } from "./jobs/contracts.ts";
 import { getActivityList } from "./lib/active-activity.ts";
 import {
@@ -515,9 +517,7 @@ export function createFooter(
 
 export default function (pi: ExtensionAPI) {
 	let editor: PiEditor | undefined;
-	pi.events.on(SUGGESTIONS_CHANGED, () => editor?.suggestions.schedule());
 	pi.on("agent_start", () => editor?.suggestions.cancel());
-	pi.on("session_tree", () => editor?.suggestions.schedule());
 	let fastMode = loadFastMode();
 	let linkedWorktree = false;
 	let codexQuota: CodexQuota | undefined;
@@ -526,6 +526,23 @@ export default function (pi: ExtensionAPI) {
 	let usagePollAbort: AbortController | undefined;
 	let usagePollInFlight = false;
 	let agentMode = "auto";
+	const resetNextPrompt = registerNextPromptTool(
+		pi,
+		featureStore("prompt-suggestions"),
+		() => !!editor && agentMode !== "plan",
+		(prompt) => {
+			editor?.suggestions.schedule();
+			if (prompt) editor?.suggestions.showFollowUp(prompt);
+		},
+	);
+	pi.events.on(SUGGESTIONS_CHANGED, () => {
+		resetNextPrompt();
+		editor?.suggestions.schedule();
+	});
+	pi.on("session_tree", () => {
+		resetNextPrompt();
+		editor?.suggestions.schedule();
+	});
 	let footerCtx: ExtensionContext | undefined;
 	const stopSharingQuota = serveSharedQuota(pi, () =>
 		codexQuota && quotaAccount && footerCtx?.model?.provider === "openai-codex"
@@ -557,6 +574,10 @@ export default function (pi: ExtensionAPI) {
 		const mode = (data as { mode?: string }).mode;
 		if (typeof mode !== "string" || mode === agentMode) return;
 		agentMode = mode;
+		if (mode === "plan") {
+			resetNextPrompt();
+			editor?.suggestions.cancel();
+		}
 		if (footerCtx) installFooter(footerCtx);
 	});
 
@@ -639,10 +660,7 @@ export default function (pi: ExtensionAPI) {
 		void refreshCodexQuota(ctx);
 	});
 
-	pi.on("agent_settled", (event, ctx) => {
-		if (!event.aborted) editor?.suggestions.schedule();
-		invalidateFrameCaches(ctx);
-	});
+	pi.on("agent_settled", (_event, ctx) => invalidateFrameCaches(ctx));
 
 	pi.on("session_compact", (_event, ctx) => {
 		editor?.suggestions.cancel();
@@ -672,6 +690,7 @@ export default function (pi: ExtensionAPI) {
 		ctx.ui.setStatus(CHILD_ACCOUNT_STATUS, codexAccountFingerprint(account));
 	});
 	pi.on("model_select", (_event, ctx) => {
+		resetNextPrompt();
 		editor?.suggestions.cancel();
 		childModelStatus(ctx);
 		if (ctx.mode === "rpc" && process.env.PI_SUBAGENT_CHILD === "1")
@@ -682,6 +701,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", () => {
+		resetNextPrompt();
 		editor?.suggestions.cancel();
 		editor = undefined;
 		stopSharingQuota?.();

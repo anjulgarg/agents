@@ -1,5 +1,6 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { boundSessionEvidence, type SessionEvidenceEvent } from "../lib/session-evidence.ts";
+import { finalFollowUpCall } from "../lib/next-prompt-message.ts";
 
 export const RECAP_ENTRY_TYPE = "session-recap";
 const MAX_SOURCE = 6000;
@@ -63,7 +64,9 @@ export function prepareRecap(branch: readonly SessionEntry[]) {
 		if (entry.type !== "message") continue;
 		const message = entry.message;
 		if (message.role !== "user" && message.role !== "assistant") continue;
+		const hasFollowUp = !!finalFollowUpCall(message);
 		if (
+			!hasFollowUp &&
 			message.role === "assistant" &&
 			(message.stopReason !== "stop" ||
 				message.endTurn === false ||
@@ -75,7 +78,9 @@ export function prepareRecap(branch: readonly SessionEntry[]) {
 				? message.content
 				: message.content
 						.flatMap((part) =>
-							part.type === "text" && !commentary(part.textSignature) ? [part.text] : [],
+							part.type === "text" && (hasFollowUp || !commentary(part.textSignature))
+								? [part.text]
+								: [],
 						)
 						.join(" "),
 		);

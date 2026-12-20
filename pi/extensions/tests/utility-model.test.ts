@@ -10,7 +10,6 @@ import {
 	createModelPreferenceStore,
 	createGlobalUtilityModelStore,
 	preferenceRequestOptions,
-	promptHistoryTarget,
 	resolvePreferredUtilityModel,
 } from "../model-preference.ts";
 import install from "../utility-model.ts";
@@ -241,40 +240,22 @@ try {
 	press(enter, enter);
 	assert.match(render(), /Tool summaries +Off/);
 	press(down);
-	assert.match(render(), /Prompt suggestions +Off/);
+	assert.match(render(), /Prompt suggestions +On · follow-ups only/);
 	press(enter, down, enter);
 	assert.match(render(), /unsent drafts/);
 	press(enter);
 	assert.equal(suggestions.read().status, "missing");
 	press(enter, down, enter, down, enter);
 	assert.deepEqual(suggestions.read(), { status: "configured", model: null, inherit: true });
-	press(enter, down, enter, down, down);
-	assert.match(render(), /Allow with history/);
-	assert.match(render(), /earlier\s+reply\/follow-up/);
-	const originalUrl = other.baseUrl;
-	other.baseUrl = "https://unconfirmed.example.com";
-	press(enter);
-	assert.match(render(), /Suggestion destination changed/);
-	assert.deepEqual(suggestions.read(), { status: "configured", model: null, inherit: true });
-	other.baseUrl = originalUrl;
-	press(enter, down, enter, down, down, enter);
-	assert.deepEqual(suggestions.read(), {
-		status: "configured",
-		model: null,
-		inherit: true,
-		promptHistoryTarget: promptHistoryTarget(other as any),
-	});
-	assert.match(render(), /Prompt suggestions +Utility model · history/);
-	other.baseUrl = "https://changed.example.com";
-	press(enter, esc);
-	assert.match(render(), /Utility model · history paused/);
-	other.baseUrl = originalUrl;
-	press(enter, down, enter, down, enter);
-	assert.deepEqual(suggestions.read(), { status: "configured", model: null, inherit: true });
+	assert.match(render(), /Prompt suggestions +Utility model · drafts/);
 	press(enter, "codex", enter, enter, down, enter, down, enter);
 	assert.match(render(), /Prompt suggestions .*fast/);
-	press(enter, enter);
+	press(enter, down, down, enter);
+	assert.match(render(), /Prompt suggestions +Off/);
 	assert.deepEqual(suggestions.read(), { status: "configured", model: null });
+	press(enter, enter);
+	assert.match(render(), /Prompt suggestions +On · follow-ups only/);
+	assert.deepEqual(suggestions.read(), { status: "configured", model: null, followUpsOnly: true });
 	press(down, " ");
 	assert.match(render(), /Compaction strategy +native/);
 	press(enter);

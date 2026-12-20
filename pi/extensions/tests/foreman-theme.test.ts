@@ -309,6 +309,7 @@ foremanTheme({
 		handlers.set(event, handler);
 	},
 	registerCommand: () => {},
+	registerTool: () => {},
 	getThinkingLevel: () => "medium",
 } as any);
 const invalidationEvents = [
@@ -783,11 +784,12 @@ emptyUsageFooter.dispose();
 	let reply = "Run the tests";
 	let delayed: Promise<void> | undefined;
 	let busy = false;
+	let queued = false;
 	const mock = {
 		model,
 		sessionManager: { getBranch: () => branch },
 		isIdle: () => !busy,
-		hasPendingMessages: () => false,
+		hasPendingMessages: () => queued,
 		modelRegistry: {
 			find: (_: string, id: string) => (id === model.id ? model : undefined),
 			complete: async (target: any, body: any, options: any) => {
@@ -831,9 +833,19 @@ emptyUsageFooter.dispose();
 	};
 	await suggest();
 	check.equal(calls.length, 0);
+	type("Unapproved draft");
+	await wait();
+	check.equal(calls.length, 0, "default-on follow-ups do not imply consent for unsent drafts");
+	editor.setText("");
+	queued = true;
+	editor.suggestions.showFollowUp(reply);
+	check.equal(visible(), "", "queued messages prevent display");
+	queued = false;
+	editor.suggestions.showFollowUp(reply);
+	check.equal(visible(), reply, "default-on follow-ups need no utility model");
 	setting = { status: "configured", model: null, inherit: true };
 	await suggest();
-	check.equal(calls.length, 0, "no empty-session prediction");
+	check.equal(calls.length, 0, "an empty session makes no prediction request");
 	branch.push(
 		{ type: "message", message: { role: "user", content: "Fix parser" } },
 		{ type: "message", message: { role: "toolResult", content: "SECRET_TOOL" } },
@@ -848,11 +860,9 @@ emptyUsageFooter.dispose();
 			},
 		},
 	);
-	editor.suggestions.schedule();
-	check.equal(calls.length, 1, "empty editor requests a prediction without a timer");
-	await wait();
-	check.equal(calls[0].options.onPayload({}).service_tier, "priority");
-	check.doesNotMatch(JSON.stringify(calls[0].body), /SECRET/);
+	await suggest();
+	check.equal(calls.length, 0, "an existing session makes no empty-editor request either");
+	editor.suggestions.showFollowUp(reply);
 	check.equal(editor.getText(), "");
 	check.equal(visible(), reply);
 	check.equal(visible(7), reply);
@@ -862,7 +872,7 @@ emptyUsageFooter.dispose();
 	check.equal(editor.getText(), "");
 	check.equal(visible(), reply, "deleting a draft immediately restores the same suggestion");
 	await wait();
-	check.equal(calls.length, 1, "restoring a suggestion needs no new model request");
+	check.equal(calls.length, 0, "restoring a suggestion needs no new model request");
 	editor.handleInput("\t");
 	check.equal(editor.getText(), reply);
 	check.deepEqual(submitted, []);
@@ -870,9 +880,11 @@ emptyUsageFooter.dispose();
 	check.deepEqual(submitted, [reply]);
 	reply = "Review these changes";
 	type("Review");
-	check.equal(calls.length, 1, "typing still waits for a pause");
+	check.equal(calls.length, 0, "typing still waits for a pause");
 	await wait();
-	check.equal(calls.length, 2, "debounce edits");
+	check.equal(calls.length, 1, "debounce edits");
+	check.equal(calls[0].options.onPayload({}).service_tier, "priority");
+	check.doesNotMatch(JSON.stringify(calls[0].body), /SECRET/);
 	check.equal(visible(), reply);
 	editor.handleInput("\r");
 	check.equal(submitted.at(-1), "Review", "Enter excludes ghost text");
@@ -911,19 +923,17 @@ emptyUsageFooter.dispose();
 	await wait();
 	check.equal(editor.suggestions.suffix, undefined, "ignore stale or mismatching text");
 	editor.setText("");
-	reply = "!run something";
-	await suggest();
-	check.equal(editor.suggestions.suffix, undefined);
-	reply = "Run\nnext";
-	await suggest();
-	check.equal(editor.suggestions.suffix, undefined);
 	setting = { status: "configured", model: { ...pref, id: "missing" } };
 	const count = calls.length;
-	await suggest();
+	type("Check");
+	await wait();
 	check.equal(calls.length, count, "no draft fallback for a missing model");
+	editor.suggestions.showFollowUp("Check tests");
+	check.equal(editor.suggestions.suffix, undefined, "drafts take priority over a follow-up");
+	editor.setText("");
 	setting = { status: "configured", model: pref };
 	reply = "Check tests";
-	await suggest();
+	editor.suggestions.showFollowUp(reply);
 	check.equal(visible(), reply);
 	const emptyReply = reply;
 	const callsBeforeEditing = calls.length;
@@ -947,16 +957,16 @@ emptyUsageFooter.dispose();
 	type("x");
 	editor.handleInput("\x7f");
 	check.equal(visible(), "", "an explicitly dismissed suggestion stays dismissed");
-	await suggest();
+	editor.suggestions.showFollowUp(emptyReply);
 	editor.handleInput("\t");
 	editor.handleInput("\x15");
 	check.equal(visible(), "", "an accepted empty-editor suggestion is not replayed");
-	await suggest();
+	editor.suggestions.showFollowUp(emptyReply);
 	type("x");
 	editor.handleInput("\r");
 	check.equal(submitted.at(-1), "x");
 	check.equal(visible(), "", "submission does not restore the previous suggestion");
-	await suggest();
+	editor.suggestions.showFollowUp(emptyReply);
 	type("x");
 	editor.suggestions.schedule(); // Conversation or model settings changed.
 	editor.handleInput("\x7f");
