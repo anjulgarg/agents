@@ -231,10 +231,9 @@ The flower shows elapsed activity and, when different, total active time alongsi
 streaming, Pi estimates input from context usage and output from new text, thinking and tool
 arguments. Provider totals replace estimates when available. Cached input counts toward `↑`.
 
-While foreground Bash runs, the status line reports `no output yet` or the age of the last observed
-output, not the output itself or an estimate of completion. Use `Ctrl+O` to see the logs. These
-updates do not run a model. For substantial work, the instructions ask for short visible commentary
-before the tool batch in the same assistant response, not a separate narration turn.
+Bash logs stay out of the fixed status line. Use `Ctrl+O` to see them. Live status updates do not run a
+model. For substantial work, the instructions ask for short visible commentary before the tool batch
+in the same assistant response, not a separate narration turn.
 
 The tree clears as text starts. More tools after commentary open a new tree. After a tool-backed
 answer finishes, `✻ Worked for 8s · done 3:34 PM` appears below it. Time includes the streamed
@@ -259,7 +258,7 @@ flower remains independent of the inline tree.
   ⎿  $ npm test -- auth.test.ts
 
  Steering: Include the sign-out flow too.
- ✽ Running shell command… (2s · no output yet · 12s total · ↓ 302 tokens · ↑ 5k tokens · medium effort)
+ ✽ Running shell command… (2s · 12s total · ↓ 302 tokens · ↑ 5k tokens · medium effort)
 ```
 
 Elapsed times start at `<0.1s`, use tenths during the first second, then show whole seconds.

@@ -3,7 +3,6 @@ import type {
 	Theme,
 	ToolExecutionStartEvent,
 	ToolExecutionEndEvent,
-	ToolExecutionUpdateEvent,
 } from "@earendil-works/pi-coding-agent";
 import { sliceByColumn, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { stripVTControlCharacters } from "node:util";
@@ -230,7 +229,6 @@ type OrderedAction = Action & {
 	order: number;
 	stage?: ActionStage;
 	activeAt?: number;
-	lastOutputAt?: number;
 	painted?: boolean;
 	onPaint?: () => void;
 };
@@ -317,24 +315,18 @@ export class LiveActions {
 		const pending = [...this.pending.values()];
 		const active = pending.filter((row) => row.stage === "active");
 		if (active.length) {
-			const shell = active.filter((row) => row.kind === "bash");
-			const lastOutputAt = Math.max(0, ...shell.map((row) => row.lastOutputAt ?? 0));
 			return {
 				label:
 					active.length === 1
 						? activeToolLabel(active[0], detailed, fallback)
 						: `Running ${active.length} tools`,
 				elapsed: this.clock() - Math.min(...active.map((row) => row.activeAt ?? this.clock())),
-				watchingOutput: shell.length > 0,
-				lastOutputAt: lastOutputAt || undefined,
 			};
 		}
 		const preparing = pending.some((row) => row.stage === "preparing");
 		return {
 			label: preparing ? "Preparing tools" : "Waiting to run tools",
 			elapsed: this.elapsed,
-			watchingOutput: false,
-			lastOutputAt: undefined,
 		};
 	}
 
@@ -537,7 +529,6 @@ export class LiveActions {
 			order: previous?.order ?? this.sequence++,
 			stage,
 			activeAt: stage === "active" ? (previous?.activeAt ?? now) : undefined,
-			lastOutputAt: previous?.lastOutputAt,
 			painted:
 				previous?.label === action.label &&
 				previous.path === action.path &&
@@ -548,28 +539,13 @@ export class LiveActions {
 		return true;
 	}
 
-	updateBash(
-		event: Pick<ToolExecutionUpdateEvent, "toolCallId" | "toolName" | "partialResult">,
-	): boolean {
-		if (event.toolName !== "bash") return false;
-		const action = this.pending.get(event.toolCallId);
-		if (!action || action.kind !== "bash") return false;
+	markBashRunning(toolCallId: string): boolean {
+		const action = this.pending.get(toolCallId);
+		if (action?.kind !== "bash" || action.stage === "active") return false;
 		// Pi emits an empty update from inside Bash.execute, before any stdout/stderr.
-		const starting = action.stage !== "active";
-		if (starting) {
-			action.stage = "active";
-			action.activeAt = this.clock();
-		}
-		const firstOutput = action.lastOutputAt === undefined;
-		const content: unknown = event.partialResult?.content;
-		const hasOutput =
-			Array.isArray(content) &&
-			content.some(
-				(part) => part?.type === "text" && typeof part.text === "string" && part.text.length > 0,
-			);
-		if (hasOutput) action.lastOutputAt = Date.now();
-		// Refresh immediately for transitions; the working clock covers subsequent chunks.
-		return starting || (firstOutput && hasOutput);
+		action.stage = "active";
+		action.activeAt = this.clock();
+		return true;
 	}
 
 	end(event: ToolExecutionEndEvent): boolean {

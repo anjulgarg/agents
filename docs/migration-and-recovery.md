@@ -135,10 +135,10 @@ With thinking hidden (`Ctrl+T`), the placeholder disappears too.
 
 The animated line above the editor distinguishes waiting for the model from preparing or running
 tools. It shows elapsed time, generated and input token counts (estimated until usage arrives), and
-thinking effort. A running Bash command can show the age of its last output without copying the
-logs. The inline dot pulses while the current batch runs. Headings use a Bash label, a filename, or
-counts and actual edit statistics. The `announce_step` tool can supply a fallback phase label. Pi
-keeps these calls in session data but hides them even with `Ctrl+O`. No additional model is used.
+thinking effort. Bash logs stay in the expanded tool view. The inline dot pulses while the current
+batch runs. Headings use a Bash label, a filename, or counts and actual edit statistics. The
+`announce_step` tool can supply a fallback phase label. Pi keeps these calls in session data but
+hides them even with `Ctrl+O`. No additional model is used.
 
 Only turns that ran tools show elapsed time and local finish time in a completion line. `Ctrl+O`
 shows the details, counting each successfully edited or written path once. Shell commands are not

@@ -999,7 +999,7 @@ fire("agent_settled");
 		tree().includes("$ npm run test:e2e") &&
 			!tree().includes("$ echo report") &&
 			tree().includes("Running 1 shell command, queued 1 shell command") &&
-			working().startsWith("Running integration tests… (<0.1s · no output yet"),
+			working().startsWith("Running integration tests… (<0.1s · 18s total"),
 		`${working()}\n${tree()}`,
 	);
 	now += 24_000;
@@ -1008,12 +1008,10 @@ fire("agent_settled");
 		partialResult: { content: [{ type: "text", text: "PRIVATE_TEST_LOG" }] },
 	});
 	now += 18_000;
-	// Empty updates must not reset the last-output age and no further activity is needed to repaint.
-	emit("tool_execution_update", { ...events[0], partialResult: { content: [] } });
 	await new Promise((resolve) => setTimeout(resolve, 1_100));
 	assert(
-		"a long-running command reports actual last output without including any log text",
-		working().startsWith("Running integration tests… (42s · last output 18s ago · 1m 0s total") &&
+		"a long-running command keeps its elapsed timer without reporting output",
+		working().startsWith("Running integration tests… (42s · 1m 0s total") &&
 			!workingMessages.some((message) => message?.includes("PRIVATE_TEST_LOG")),
 		working(),
 	);
@@ -1021,8 +1019,8 @@ fire("agent_settled");
 	emit("tool_execution_start", events[1]);
 	emit("tool_execution_update", { ...events[1], partialResult: { content: [] } });
 	assert(
-		"a new command does not inherit output or elapsed time",
-		working().startsWith("Printing report… (<0.1s · no output yet") &&
+		"a new command does not inherit the previous command's elapsed time",
+		working().startsWith("Printing report… (<0.1s · 1m 0s total") &&
 			tree().includes("$ echo report"),
 		`${working()}\n${tree()}`,
 	);
@@ -1052,7 +1050,7 @@ fire("agent_settled");
 	emit("tool_execution_update", { ...lint, partialResult: { content: [] } });
 	assert(
 		"announce_step can fill in for an unlabeled command but does not count as chat",
-		working().startsWith("Checking lint… (<0.1s · no output yet") && !foreground.appended.length,
+		working().startsWith("Checking lint… (<0.1s · 1m 0s total") && !foreground.appended.length,
 		working(),
 	);
 	emit("tool_execution_end", { ...lint, isError: false, result: {} });

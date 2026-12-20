@@ -226,15 +226,15 @@ try {
 			assert.ok(status.some((line) => line?.startsWith("Waiting for model…")));
 			for (const { label } of checks) {
 				assert.ok(
-					status.some((line) => line?.startsWith(`${label}…`) && line.includes("no output yet")),
-					status.join("\n"),
-				);
-				assert.ok(
-					status.some((line) => line?.startsWith(`${label}…`) && line.includes("last output")),
+					status.some((line) => line?.startsWith(`${label}…`)),
 					status.join("\n"),
 				);
 			}
-			assert.ok(!status.some((line) => line?.includes("PRIVATE_FIXTURE_OUTPUT")));
+			assert.ok(
+				!status.some(
+					(line) => line && /PRIVATE_FIXTURE_OUTPUT|no output yet|last output/.test(line),
+				),
+			);
 			assert.equal(status.at(-1), undefined);
 			assert.deepEqual(errors, []);
 			console.log(

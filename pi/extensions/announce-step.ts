@@ -234,15 +234,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 			const state =
 				tool?.label ??
 				(modelActivity && (modelActivity.replying ? "Responding" : "Waiting for model"));
-			const details: string[] = [];
-			if (tool?.watchingOutput) {
-				details.push(
-					tool.lastOutputAt === undefined
-						? "no output yet"
-						: `last output ${formatDuration(now - tool.lastOutputAt)} ago`,
-				);
-			}
-			if (total - elapsed >= 1000) details.push(`${formatDuration(total)} total`);
+			const details = total - elapsed >= 1000 ? [`${formatDuration(total)} total`] : [];
 			safeWorkingMessage(
 				workingContext,
 				workingDetails(activeRun.tokens, elapsed, pi.getThinkingLevel(), details),
@@ -425,8 +417,9 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.on("tool_execution_update", (event, ctx) => {
-		if (ctx.mode !== "tui" || event.parentToolCallId || !activeRun) return;
-		if (actions.updateBash(event)) {
+		if (ctx.mode !== "tui" || event.parentToolCallId || !activeRun || event.toolName !== "bash")
+			return;
+		if (actions.markBashRunning(event.toolCallId)) {
 			workingContext = ctx;
 			updateWorkingLine();
 		}
