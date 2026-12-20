@@ -10,6 +10,7 @@ import {
 	createModelPreferenceStore,
 	createGlobalUtilityModelStore,
 	preferenceRequestOptions,
+	promptHistoryTarget,
 	resolvePreferredUtilityModel,
 } from "../model-preference.ts";
 import install from "../utility-model.ts";
@@ -87,8 +88,13 @@ let view: Component,
 	closed = false;
 const ctx = {
 	hasUI: true,
+	model: other,
 	waitForIdle: async () => {},
-	modelRegistry: { getAvailable: () => [other, codex] },
+	modelRegistry: {
+		getAvailable: () => [other, codex],
+		find: (provider: string, id: string) =>
+			[other, codex].find((model) => model.provider === provider && model.id === id),
+	},
 	scopedModels: [],
 	ui: {
 		custom: (create: any) => {
@@ -240,6 +246,29 @@ try {
 	assert.match(render(), /unsent drafts/);
 	press(enter);
 	assert.equal(suggestions.read().status, "missing");
+	press(enter, down, enter, down, enter);
+	assert.deepEqual(suggestions.read(), { status: "configured", model: null, inherit: true });
+	press(enter, down, enter, down, down);
+	assert.match(render(), /Allow with history/);
+	assert.match(render(), /earlier\s+reply\/follow-up/);
+	const originalUrl = other.baseUrl;
+	other.baseUrl = "https://unconfirmed.example.com";
+	press(enter);
+	assert.match(render(), /Suggestion destination changed/);
+	assert.deepEqual(suggestions.read(), { status: "configured", model: null, inherit: true });
+	other.baseUrl = originalUrl;
+	press(enter, down, enter, down, down, enter);
+	assert.deepEqual(suggestions.read(), {
+		status: "configured",
+		model: null,
+		inherit: true,
+		promptHistoryTarget: promptHistoryTarget(other as any),
+	});
+	assert.match(render(), /Prompt suggestions +Utility model · history/);
+	other.baseUrl = "https://changed.example.com";
+	press(enter, esc);
+	assert.match(render(), /Utility model · history paused/);
+	other.baseUrl = originalUrl;
 	press(enter, down, enter, down, enter);
 	assert.deepEqual(suggestions.read(), { status: "configured", model: null, inherit: true });
 	press(enter, "codex", enter, enter, down, enter, down, enter);

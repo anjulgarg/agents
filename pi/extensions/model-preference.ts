@@ -4,6 +4,7 @@ import {
 	type Model,
 	type ModelThinkingLevel,
 } from "@earendil-works/pi-ai";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -31,19 +32,37 @@ export interface ModelPreferenceState {
 }
 
 export type ModelPreferenceStoreReadResult =
-	| { status: "configured"; model: ModelPreferenceState | null; inherit?: true }
+	| {
+			status: "configured";
+			model: ModelPreferenceState | null;
+			inherit?: true;
+			promptHistoryTarget?: string;
+	  }
 	| { status: "missing" }
 	| { status: "invalid" };
 
 export interface ModelPreferenceStore {
 	read(): ModelPreferenceStoreReadResult;
-	write(state: ModelPreferenceState | null, inherit?: true): void;
+	/** Pass null to revoke prompt history approval; omit to preserve unowned fields. */
+	write(
+		state: ModelPreferenceState | null,
+		inherit?: true,
+		promptHistoryTarget?: string | null,
+	): void;
 }
 
 interface PersistedModelPreference {
 	inherit?: true;
 	version: 1;
 	model: ModelPreferenceState | null;
+	promptHistoryTarget?: string;
+}
+
+/** Bind expanded history approval to the selected model and URL without storing its URL. */
+export function promptHistoryTarget(model: Model<Api>): string {
+	return createHash("sha256")
+		.update(JSON.stringify([model.provider, model.id, model.api, model.baseUrl]))
+		.digest("hex");
 }
 
 export interface ModelPreferenceChoice {
@@ -125,12 +144,16 @@ export function createModelPreferenceStore(path: string): ModelPreferenceStore {
 					status: "configured",
 					model: data.model,
 					...(data.inherit ? { inherit: true as const } : {}),
+					...(typeof data.promptHistoryTarget === "string" &&
+					/^[a-f0-9]{64}$/.test(data.promptHistoryTarget)
+						? { promptHistoryTarget: data.promptHistoryTarget }
+						: {}),
 				};
 			} catch {
 				return { status: "invalid" };
 			}
 		},
-		write(state, inherit) {
+		write(state, inherit, promptHistoryTarget) {
 			const data = load();
 			if (state && data?.model) {
 				const unknownFields: Partial<ModelPreferenceState> = { ...data.model };
@@ -144,14 +167,16 @@ export function createModelPreferenceStore(path: string): ModelPreferenceStore {
 					delete unknownFields[key];
 				state = { ...unknownFields, ...state };
 			}
+			const next: PersistedModelPreference = { ...data, version: 1, model: state, inherit };
+			if (promptHistoryTarget !== undefined)
+				next.promptHistoryTarget = promptHistoryTarget ?? undefined;
 			mkdirSync(dirname(path), { recursive: true });
 			const temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
 			try {
-				writeFileSync(
-					temporary,
-					`${JSON.stringify({ ...data, version: 1, model: state, inherit } satisfies PersistedModelPreference, null, 2)}\n`,
-					{ encoding: "utf8", mode: 0o600 },
-				);
+				writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`, {
+					encoding: "utf8",
+					mode: 0o600,
+				});
 				renameSync(temporary, path);
 			} finally {
 				rmSync(temporary, { force: true });

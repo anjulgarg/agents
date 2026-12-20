@@ -388,16 +388,25 @@ export class PiEditor extends CustomEditor {
 
 	handleInput(data: string): void {
 		const suffix = this.suggestions.suffix;
-		this.suggestions.cancel();
-		if (suffix && this.appKeybindings.matches(data, "tui.input.tab")) {
-			this.insertTextAtCursor(suffix);
-			return;
-		}
-		if (suffix && matchesKey(data, "escape")) return;
 		const before = this.getText();
+		if (suffix) {
+			const accept = this.appKeybindings.matches(data, "tui.input.tab");
+			if (accept || matchesKey(data, "escape")) {
+				this.suggestions.cancel({ keepEmptySuggestion: before !== "" });
+				if (accept) this.insertTextAtCursor(suffix);
+				return;
+			}
+		}
+		// Submission also clears the editor, but should not restore the previous suggestion.
+		const submits =
+			this.appKeybindings.matches(data, "tui.input.submit") ||
+			this.appKeybindings.matches(data, "app.message.followUp");
+		this.suggestions.cancel({ keepEmptySuggestion: !submits });
 		this.handleEditorInput(data);
-		if (this.getText() !== before && this.getText() && !data.includes("\x1b[200~"))
-			this.suggestions.schedule();
+		const after = this.getText();
+		if (after !== before && (after !== "" || !submits) && !data.includes("\x1b[200~")) {
+			this.suggestions.schedule({ draftEdit: true });
+		}
 	}
 	private handleEditorInput(data: string) {
 		const editor = this as unknown as { autocompletePrefix?: string };
@@ -636,6 +645,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_compact", (_event, ctx) => {
+		editor?.suggestions.cancel();
 		invalidateFrameCaches(ctx);
 	});
 

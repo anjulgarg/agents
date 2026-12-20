@@ -108,6 +108,13 @@ to close. Reopen to refresh. The inspector does not send prompts, run tools or s
   extension is loaded. Discarded checkpoint costs are shown only when usage was available. Runtime
   counters reset on session replacement or reload; they are not reconstructed from old transcripts.
 
+## Codex Fast mode
+
+Use `/fast on` to request priority processing for conversations on supported `openai-codex`
+models, including GPT-6 Luna and GPT-6.2 Sol. Fast mode uses more Codex credits. Use
+`/fast status` to check availability for the selected model and `/fast off` to disable it.
+This preference is separate from compaction speed.
+
 ## Compaction
 
 Pi owns when to compact and which messages to keep. Open `/foreman:settings` → **Compaction model** to set the global preference.
