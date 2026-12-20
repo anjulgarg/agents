@@ -159,9 +159,51 @@ function inlineChild(action: Action, single: boolean): string {
 		if (total > 1 && !running) detail = `Ran ${total} commands`;
 		else detail = action.command ? `$ ${action.command}` : "Preparing command";
 		if (failed && total > 1) detail += ` · ${failed} failed`;
-	} else if (action.failed === false && action.lines !== undefined)
-		detail += ` · ${action.lines} line${action.lines === 1 ? "" : "s"}`;
+	}
 	return action.failed === undefined ? detail : `${action.failed ? "✗" : "✓"} ${detail}`;
+}
+
+// Completed file rows keep the entire path and one indivisible diff suffix.
+function fileLines(
+	action: Action,
+	width: number,
+	prefix: string,
+	continuation: string,
+	theme: Theme,
+): string[] {
+	const additions = action.lines ?? action.stats?.additions;
+	const removals = action.stats?.removals;
+	const counts = [
+		additions ? theme.fg("toolDiffAdded", `+${additions}`) : "",
+		removals ? theme.fg("toolDiffRemoved", `−${removals}`) : "",
+	]
+		.filter(Boolean)
+		.join(" ");
+	// Drop indentation before dropping content in extremely narrow panes.
+	const compact = width < visibleWidth(prefix) + 4;
+	const first = compact ? "" : prefix + "✓ ";
+	const indent = compact ? "" : continuation + "  ";
+	const room = width - visibleWidth(first);
+	let path = action.path || action.label;
+	if (room < 2) return childLines("✓ " + path, width, prefix, continuation);
+	const lines: string[] = [];
+	while (path) {
+		let chunk = sliceByColumn(path, 0, room, true);
+		if (!chunk) break;
+		if (chunk.length < path.length) {
+			const boundary = Math.max(chunk.lastIndexOf("/"), chunk.lastIndexOf("\\"));
+			if (boundary >= 0) chunk = chunk.slice(0, boundary + 1);
+		}
+		lines.push(theme.fg("muted", (lines.length ? indent : first) + chunk));
+		path = path.slice(chunk.length);
+	}
+	const size = visibleWidth(counts);
+	if (size && size <= width) {
+		const last = lines.length - 1;
+		if (last >= 0 && visibleWidth(lines[last]) + 1 + size <= width) lines[last] += ` ${counts}`;
+		else lines.push((size <= room ? theme.fg("muted", indent) : "") + counts);
+	}
+	return lines;
 }
 
 // Wrap sanitized text before coloring it. Keep the branch connected to its
@@ -539,27 +581,27 @@ export class LiveActions {
 		// Overflow is represented by a shared count. Those calls cannot paint
 		// individually, so never wait for a separate frame for each hidden child.
 		for (let i = 0; i < overflow; i++) this.markPainted(running[i]);
-		const rows = actions.map((action) => {
-			if (heldCommand && action.batch && action.batch === this.batch) return `$ ${heldCommand}`;
-			const line = inlineChild(
-				action,
-				action === this.focusedSearch ||
-					(this.operations.size === 1 && this.operations.get("web") === 1),
-			);
-			if (action.failed === undefined) this.markPainted(action);
-			return line;
-		});
-		if (overflow) {
-			const more = `+ ${overflow} more running`;
-			rows.unshift(more);
-		}
-		return rows.flatMap((line, index) => {
+		const rows = overflow ? [undefined, ...actions] : actions;
+		return rows.flatMap((action, index) => {
 			const last = index === rows.length - 1;
 			const branch = last ? "└─ " : "├─ ";
 			const prefix = rows.length === 1 ? "  ⎿  " : `  ${branch}`;
-			return childLines(line, width, prefix, last ? "     " : "  │  ").map((part) =>
-				theme.fg("muted", part),
-			);
+			const continuation = last ? "     " : "  │  ";
+			if (action?.failed === false && (action.kind === "edit" || action.kind === "write"))
+				return fileLines(action, width, prefix, continuation, theme);
+			let line: string;
+			if (!action) line = `+ ${overflow} more running`;
+			else if (heldCommand && action.batch && action.batch === this.batch)
+				line = `$ ${heldCommand}`;
+			else {
+				line = inlineChild(
+					action,
+					action === this.focusedSearch ||
+						(this.operations.size === 1 && this.operations.get("web") === 1),
+				);
+				if (action.failed === undefined) this.markPainted(action);
+			}
+			return childLines(line, width, prefix, continuation).map((part) => theme.fg("muted", part));
 		});
 	}
 }

@@ -251,16 +251,19 @@ Elapsed times start at `<0.1s`, use tenths during the first second, then show wh
 Bash asks for a `label` of at most ten words before `command`. Headings wrap instead of clipping. A single
 command keeps its label after completion. If the label is missing, the heading falls back to the
 current phase, then `Running shell command`. A single file operation uses its verb and filename. Mixed batches count calls by
-operation and sum actual successful edit diffs. Writes show lines written, not invented additions.
+operation and sum actual successful edit diffs. Each successful edit shows its own `+added −removed`
+beside the filename. For writes, `+N` means lines written, not net additions when overwriting a file.
+Zero counts are omitted. The counts stay together on a continuation line if needed, and completed
+file paths wrap at directory boundaries where possible.
 `announce_step` can supply a fallback phase label and never creates a row or a model request.
 
 ```text
  ● Making 1 edit +2 −1, running 2 shell commands… · 4s
-  ├─ ✓ scratchpad.md
+  ├─ ✓ scratchpad.md +2 −1
   └─ $ sleep 5 && cat scratchpad.md
 ```
 
-Up to four children are visible, all muted gray. A single child uses `⎿`; multiple children use
+Up to four children are visible, muted except for green additions and red removals. A single child uses `⎿`; multiple children use
 connected `├─` and `└─` branches. Active operations take priority over completed results. The tree
 tracks calls from the first assistant snapshot that includes them, even when several arrive together.
 Paths and labels update in place. Elapsed time includes argument generation, but not earlier thinking.
@@ -268,7 +271,7 @@ If a foreground preview has not yet rendered, the tool yields for its first fram
 Already visible previews do not wait. Only execution results produce `✓` or `✗`. Ctrl+O shows individual calls
 and results instead of the live tree. Toggling details does not add status lines to the transcript.
 
-Bash previews the command as it streams, withholding the unfinished word. Each command, path or other child detail wraps to the terminal width for up to five lines. Only overflow beyond the fifth line is truncated.
+Bash previews the command as it streams, withholding the unfinished word. Except for completed edits and writes, each child detail wraps to the terminal width for up to five lines. Only overflow beyond the fifth line is truncated.
 Consecutive Bash calls reuse one row. In a Bash-only batch the heading and command stay paired
 for 1,000 ms before switching to the latest call, skipping intermediate previews. Streaming updates
 for the same call, failures, masked previews, and the final answer do not wait for this hold. A completed

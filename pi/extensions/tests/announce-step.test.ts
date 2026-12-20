@@ -1147,7 +1147,7 @@ fire("agent_settled");
 	finish("edit-2", "edit", true, { diff: "+1 not applied" });
 	assert(
 		"recent writes and edits stay separate and failed edits show no counts",
-		text().includes("✓ tests/one.ts · 2 lines") &&
+		text().includes("✓ tests/one.ts +2") &&
 			text().includes("✗ src/two.ts") &&
 			!text().includes("+1"),
 		text(),
@@ -1259,7 +1259,7 @@ fire("agent_settled");
 	finish("w", "write");
 	assert(
 		"the same row transitions to written",
-		rows().length === 2 && text().includes("✓ src/new.ts · 1 line"),
+		rows().length === 2 && text().includes("✓ src/new.ts +1"),
 		text(),
 	);
 	const answer = (value: string) =>
@@ -1469,7 +1469,7 @@ fire("agent_settled");
 		"the next batch starts at zero with real diff totals and one command child",
 		rows()[0]?.trim() === "● Making 1 edit +2 −1, running 2 shell commands… · <0.1s" &&
 			rows().length === 3 &&
-			rows()[1]?.startsWith("  ├─ ✓ scratchpad.md") === true &&
+			rows()[1]?.startsWith("  ├─ ✓ scratchpad.md +2 −1") === true &&
 			rows()[2]?.startsWith("  └─ $ sleep 5 && cat scratchpad.md") === true,
 		text(),
 	);
@@ -1636,12 +1636,17 @@ fire("agent_settled");
 			);
 			output = "";
 		}
-		await dispatch("tool_execution_end", { ...event, result: { content: [] }, isError: false });
+		await dispatch("tool_execution_end", {
+			...event,
+			result: { content: [], details: { diff: "-1 old\n+1 new\n+2 extra" } },
+			isError: false,
+		});
 	}
 	screen.renderNow();
 	assert(
-		"the four edits complete in one tree",
-		output.includes("Made 4 edits") && edits.every((e) => output.includes(`✓ ${e.arguments.path}`)),
+		"the four edits show individual counts and a batch total in Pi",
+		output.includes("Made 4 edits +8 −4") &&
+			edits.every((e) => output.includes(`✓ ${e.arguments.path} +2 −1`)),
 		output,
 	);
 	for (const [toolName, args, expected] of [
@@ -1919,6 +1924,65 @@ for (const toolName of ["bash", "codex_web_search", "ollama_web_search"]) {
 			colors.join() === "muted,muted,muted",
 		JSON.stringify({ lines, colors }),
 	);
+}
+{
+	const tree = new LiveActions(() => 0);
+	const colors: string[] = [];
+	const palette = {
+		fg(color: string, text: string) {
+			if (color !== "muted") colors.push(`${color}:${text}`);
+			return text;
+		},
+	} as any;
+	for (const [path, diff] of [
+		["src/lib/界.ts", "+1 a\n+2 b\n-1 c"],
+		["drop.ts", "-1 x"],
+		["add.ts", "+1 y"],
+		["empty.ts", ""],
+	]) {
+		const toolName = diff ? "edit" : "write";
+		tree.start({
+			type: "tool_execution_start",
+			toolName,
+			toolCallId: path,
+			args: { path, content: "" },
+		});
+		tree.end({
+			type: "tool_execution_end",
+			toolName,
+			toolCallId: path,
+			isError: false,
+			result: { content: [], details: { diff } },
+		});
+	}
+	const wide = tree.render(26, palette);
+	assert(
+		"per-file counts fit exactly, use diff colors and omit zeros",
+		wide.join("\n") ===
+			"  ├─ ✓ src/lib/界.ts +2 −1\n  ├─ ✓ drop.ts −1\n  ├─ ✓ add.ts +1\n  └─ ✓ empty.ts" &&
+			colors.join() === "toolDiffAdded:+2,toolDiffRemoved:−1,toolDiffRemoved:−1,toolDiffAdded:+1",
+		JSON.stringify({ wide, colors }),
+	);
+	const narrow = tree.render(25, palette);
+	assert(
+		"a count pair moves together when one column short",
+		narrow[0] === "  ├─ ✓ src/lib/界.ts" && narrow[1] === "  │    +2 −1",
+		narrow.join("\n"),
+	);
+	const compact = tree.render(16, palette);
+	assert(
+		"wrapping prefers directory boundaries and reflows on resize",
+		compact.slice(0, 3).join("\n") === "  ├─ ✓ src/lib/\n  │    界.ts\n  │    +2 −1" &&
+			tree.render(26, palette).join() === wide.join(),
+		compact.join("\n"),
+	);
+	for (let width = 1; width <= 32; width++) {
+		const rows = tree.render(width, palette);
+		if (width >= 5 && !rows.some((row) => row.endsWith("+2 −1")))
+			throw new Error(`Missing counts at ${width}: ${rows}`);
+		if (rows.some((row) => visibleWidth(row) > width))
+			throw new Error(`Overflow at ${width}: ${rows}`);
+	}
 }
 Date.now = realDateNow;
 console.log("All announce-step activity tests passed.");
