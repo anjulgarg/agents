@@ -5,7 +5,7 @@ import {
 	type ToolRendererResolver,
 } from "@earendil-works/pi-coding-agent";
 import { TuiMainScreen, visibleWidth, type Terminal, type Component } from "@earendil-works/pi-tui";
-import { LiveActions } from "../lib/live-actions.ts";
+import { INLINE_ACTIVITY_EVENT, LiveActions, type InlineActivity } from "../lib/live-actions.ts";
 import minimalMode from "../minimal-mode.ts";
 import { stripVTControlCharacters } from "node:util";
 import { JOB_ACTIVITY_EVENT, JOB_FINISHED_EVENT } from "../jobs/contracts.ts";
@@ -39,6 +39,7 @@ function createContext(mode: "tui" | "rpc" | "print" | "json", entries: unknown[
 	const workingMessages: Array<string | undefined> = [];
 	const workingIndicators: Array<{ frames?: string[]; intervalMs?: number } | undefined> = [];
 	const statusCalls: Array<{ key: string; text: string | undefined }> = [];
+	let expanded = false;
 	const context = {
 		mode,
 		getContextUsage: () => ({ tokens: 5000 }),
@@ -47,6 +48,10 @@ function createContext(mode: "tui" | "rpc" | "print" | "json", entries: unknown[
 			setWorkingMessage: (message?: string) => workingMessages.push(message),
 			setStatus: (key: string, text: string | undefined) => statusCalls.push({ key, text }),
 			setWorkingVisible: () => undefined,
+			getToolsExpanded: () => expanded,
+			setToolsExpanded: (value: boolean) => {
+				expanded = value;
+			},
 			setWorkingIndicator: (indicator?: { frames?: string[]; intervalMs?: number }) =>
 				workingIndicators.push(indicator),
 		},
@@ -202,8 +207,8 @@ harness.emit(
 	tui.context,
 );
 assert(
-	"blocking extension prompts pause the Working indicator",
-	tui.workingMessages.at(-1) === undefined &&
+	"blocking extension prompts identify the wait and pause the work clock",
+	tui.workingMessages.at(-1) === "Waiting for approval…" &&
 		getProcessAnimationDiagnostics().subscriptionCount === 0,
 	JSON.stringify({
 		workingMessages: tui.workingMessages,
@@ -286,9 +291,9 @@ harness.emit(
 	tui.context,
 );
 assert(
-	"tool lifecycle keeps a single status with live token counts",
-	tui.workingMessages.every((message) => message === undefined || message.startsWith("Working…")) &&
-		tui.workingMessages.at(-1) === "Working… (1s · ↓ 0 tokens · ↑ 0 tokens · medium effort)",
+	"tool lifecycle keeps one status with live token counts and a separate total",
+	tui.workingMessages.at(-1) ===
+		"Running 3 tools… (<0.1s · 1s total · ↓ 0 tokens · ↑ 0 tokens · medium effort)",
 	JSON.stringify(tui.workingMessages),
 );
 
@@ -901,22 +906,24 @@ assert(
 now += 2000;
 fire("tool_execution_start", { toolName: "read", toolCallId: "real" });
 assert(
-	"the fixed status remains independent of the inline phase",
-	live.workingMessages.at(-1) === "Working… (2s · ↓ 0 tokens · ↑ 0 tokens · medium effort)",
+	"the tool controls the fixed status independently of the inline phase",
+	live.workingMessages.at(-1) ===
+		"Reading file… (<0.1s · 2s total · ↓ 0 tokens · ↑ 0 tokens · medium effort)",
 	JSON.stringify(live.workingMessages),
 );
 fire("ui_prompt_start");
 await tool.execute("next", { step: "Testing fix" });
 assert(
 	"labels do not displace a prompt",
-	live.workingMessages.at(-1) === undefined,
+	live.workingMessages.at(-1) === "Waiting for input…",
 	JSON.stringify(live.workingMessages),
 );
 fire("ui_prompt_end");
 await tool.execute("cancelled", { step: "Stale update" }, AbortSignal.abort());
 assert(
-	"phase changes leave the bottom timer running",
-	live.workingMessages.at(-1) === "Working… (2s · ↓ 0 tokens · ↑ 0 tokens · medium effort)",
+	"resuming a prompt restores the real operation rather than the phase label",
+	live.workingMessages.at(-1) ===
+		"Reading file… (<0.1s · 2s total · ↓ 0 tokens · ↑ 0 tokens · medium effort)",
 	JSON.stringify(live.workingMessages),
 );
 fire("message_end", { message: { role: "assistant", stopReason: "stop", usage: { output: 5 } } });
@@ -935,6 +942,128 @@ assert(
 	JSON.stringify(live.workingMessages),
 );
 fire("agent_settled");
+// Drive both status surfaces through a silent provider wait and two sequential commands.
+{
+	const foreground = createHarness();
+	const { context, workingMessages } = createContext("tui");
+	const emit = (name: string, data: unknown = {}) =>
+		foreground.emit(name, { type: name, ...(data as object) }, context);
+	let inline: InlineActivity | undefined;
+	foreground.handlers.set(INLINE_ACTIVITY_EVENT, (view) => {
+		inline = view;
+	});
+	const working = () => workingMessages.at(-1) ?? "";
+	const tree = () => inline?.render(100, theme as any).join("\n") ?? "";
+	const first = {
+		type: "toolCall",
+		id: "integration",
+		name: "bash",
+		arguments: { command: "npm run test:e2e", label: "Running integration tests" },
+	};
+	const second = {
+		type: "toolCall",
+		id: "report",
+		name: "bash",
+		arguments: { command: "echo report", label: "Printing report" },
+	};
+	const events = [first, second].map((call) => ({
+		toolCallId: call.id,
+		toolName: call.name,
+		args: call.arguments,
+	}));
+	emit("session_start");
+	emit("agent_start");
+	emit("turn_start");
+	now += 18_000;
+	await new Promise((resolve) => setTimeout(resolve, 120));
+	assert(
+		"a silent provider wait updates the fixed line without an assistant delta",
+		working().startsWith("Waiting for model… (18s ·"),
+		working(),
+	);
+	emit("message_end", {
+		message: { role: "assistant", stopReason: "toolUse", content: [first, second] },
+	});
+	emit("tool_execution_start", events[0]);
+	assert(
+		"preflight does not claim either command is running",
+		working().startsWith("Waiting to run tools…") &&
+			tree().includes("Queued 2 shell commands") &&
+			tree().includes("$ echo report"),
+		`${working()}\n${tree()}`,
+	);
+	context.ui.setToolsExpanded(true);
+	emit("tool_execution_update", { ...events[0], partialResult: { content: [] } });
+	assert(
+		"the first running command takes priority over a queued preview even within the hold window",
+		tree().includes("$ npm run test:e2e") &&
+			!tree().includes("$ echo report") &&
+			tree().includes("Running 1 shell command, queued 1 shell command") &&
+			working().startsWith("Running integration tests… (<0.1s · no output yet"),
+		`${working()}\n${tree()}`,
+	);
+	now += 24_000;
+	emit("tool_execution_update", {
+		...events[0],
+		partialResult: { content: [{ type: "text", text: "PRIVATE_TEST_LOG" }] },
+	});
+	now += 18_000;
+	// Empty updates must not reset the last-output age and no further activity is needed to repaint.
+	emit("tool_execution_update", { ...events[0], partialResult: { content: [] } });
+	await new Promise((resolve) => setTimeout(resolve, 1_100));
+	assert(
+		"a long-running command reports actual last output without including any log text",
+		working().startsWith("Running integration tests… (42s · last output 18s ago · 1m 0s total") &&
+			!workingMessages.some((message) => message?.includes("PRIVATE_TEST_LOG")),
+		working(),
+	);
+	emit("tool_execution_end", { ...events[0], isError: false, result: {} });
+	emit("tool_execution_start", events[1]);
+	emit("tool_execution_update", { ...events[1], partialResult: { content: [] } });
+	assert(
+		"a new command does not inherit output or elapsed time",
+		working().startsWith("Printing report… (<0.1s · no output yet") &&
+			tree().includes("$ echo report"),
+		`${working()}\n${tree()}`,
+	);
+	emit("tool_execution_end", { ...events[1], isError: false, result: {} });
+	emit("turn_start");
+	assert(
+		"after the tools, status returns to waiting for the model",
+		working().startsWith("Waiting for model… (<0.1s · 1m 0s total"),
+		working(),
+	);
+	const lint = { toolCallId: "lint", toolName: "bash", args: { command: "npm run lint" } };
+	const content = [
+		{ type: "text", text: "The tests passed. I’ll check lint now." },
+		{ type: "toolCall", id: "phase", name: "announce_step", arguments: { step: "Checking lint" } },
+		{ type: "toolCall", id: lint.toolCallId, name: lint.toolName, arguments: lint.args },
+	];
+	emit("message_start", { message: { role: "assistant", content } });
+	assert(
+		"buffered commentary and its tools open a new tree in the same response",
+		inline?.toolCallId === "lint" &&
+			tree().includes("Checking lint · preparing") &&
+			!tree().includes("echo report"),
+		tree(),
+	);
+	emit("message_end", { message: { role: "assistant", content, stopReason: "toolUse" } });
+	emit("tool_execution_start", lint);
+	emit("tool_execution_update", { ...lint, partialResult: { content: [] } });
+	assert(
+		"announce_step can fill in for an unlabeled command but does not count as chat",
+		working().startsWith("Checking lint… (<0.1s · no output yet") && !foreground.appended.length,
+		working(),
+	);
+	emit("tool_execution_end", { ...lint, isError: false, result: {} });
+	emit("agent_settled");
+	assert(
+		"settlement clears the fixed status and tool preview",
+		!working() && !tree(),
+		`${working()}\n${tree()}`,
+	);
+	emit("session_shutdown");
+}
 // Exercise actual Pi tool rows through both extension entry points.
 {
 	const panel = createHarness();
@@ -980,8 +1109,18 @@ fire("agent_settled");
 		},
 	});
 	const emit = (event: string, data: unknown = {}) => panel.emit(event, data, context);
-	const start = (toolCallId: string, toolName: string, args: Record<string, unknown>) =>
+	const preflight = (toolCallId: string, toolName: string, args: Record<string, unknown>) =>
 		emit("tool_execution_start", { toolCallId, toolName, args });
+	const bashOutput = (toolCallId: string, output?: string) =>
+		emit("tool_execution_update", {
+			toolCallId,
+			toolName: "bash",
+			partialResult: { content: output === undefined ? [] : [{ type: "text", text: output }] },
+		});
+	const start = (toolCallId: string, toolName: string, args: Record<string, unknown>) => {
+		preflight(toolCallId, toolName, args);
+		if (toolName === "bash") bashOutput(toolCallId);
+	};
 	const finish = (toolCallId: string, toolName: string, isError = false, details?: unknown) =>
 		emit("tool_execution_end", { toolCallId, toolName, isError, result: { details } });
 	const rows = (width = 80) =>
@@ -1002,7 +1141,8 @@ fire("agent_settled");
 		"a streamed call appears inside the transcript above Pi's independent status",
 		statusVisible &&
 			!widget &&
-			workingMessages.at(-1) === "Working… (<0.1s · ↓ 0 tokens · ↑ 0 tokens · medium effort)" &&
+			workingMessages.at(-1) ===
+				"Preparing tools… (<0.1s · ↓ 0 tokens · ↑ 0 tokens · medium effort)" &&
 			rows().length === 2 &&
 			rows()[0]?.includes("● Reading auth.ts… · <0.1s") &&
 			rows()[1]?.includes("⎿"),
@@ -1382,7 +1522,8 @@ fire("agent_settled");
 	});
 	assert(
 		"bottom flower shows run duration, estimated input and output, and effort",
-		workingMessages.at(-1) === "Working… (12s · ↓ 302 tokens · ↑ 5k tokens · medium effort)",
+		workingMessages.at(-1) ===
+			"Waiting for model… (12s · ↓ 302 tokens · ↑ 5k tokens · medium effort)",
 		JSON.stringify(workingMessages.at(-1)),
 	);
 	const usage = { input: 500, cacheRead: 3400, cacheWrite: 100, output: 298 };
@@ -1486,9 +1627,10 @@ fire("agent_settled");
 	now += 1000;
 	const nextShell = (id: string) => {
 		emit("message_start", { message: { role: "assistant" } });
-		start(id, "bash", { label: `Checking ${id}`, command: `echo ${id}` });
+		preflight(id, "bash", { label: `Checking ${id}`, command: `echo ${id}` });
 	};
 	nextShell("apple");
+	bashOutput("apple");
 	assert(
 		"first label and command appear immediately",
 		text().includes("Checking apple") && text().includes("$ echo apple"),
@@ -1504,6 +1646,7 @@ fire("agent_settled");
 			!text().includes("banana"),
 		text(),
 	);
+	bashOutput("banana");
 	finish("banana", "bash");
 	now += 799;
 	nextShell("cherry");
@@ -1522,8 +1665,10 @@ fire("agent_settled");
 			!text().includes("banana"),
 		text(),
 	);
+	bashOutput("cherry");
 	finish("cherry", "bash");
 	nextShell("date");
+	bashOutput("date");
 	finish("date", "bash");
 	assert(
 		"successful grouped commands only show the heading",
@@ -1557,6 +1702,7 @@ fire("agent_settled");
 		streamingComponent: { updateContent() {} },
 		settingsManager: { getShowImages: () => false, getImageWidthCells: () => 80 },
 		sessionManager: { getCwd: () => process.cwd() },
+		toolOutputExpanded: false,
 		getRegisteredToolDefinition: (name: string) => resolveQuiet(name, () => undefined),
 	};
 	const dispatch = async (type: string, data: object) => {
@@ -1649,6 +1795,27 @@ fire("agent_settled");
 			edits.every((e) => output.includes(`✓ ${e.arguments.path} +2 −1`)),
 		output,
 	);
+	const expandedRead = {
+		toolCallId: "expanded-read",
+		toolName: "read",
+		args: { path: "expanded.ts" },
+	};
+	emit("message_start", { message: { role: "assistant", content: [] } });
+	host.toolOutputExpanded = true;
+	context.ui.setToolsExpanded(true);
+	await dispatch("tool_execution_start", expandedRead);
+	assert(
+		"expanded tools do not wait for an inline frame they cannot paint",
+		emit("tool_call", expandedRead) === undefined,
+		output,
+	);
+	await dispatch("tool_execution_end", {
+		...expandedRead,
+		result: { content: [] },
+		isError: false,
+	});
+	host.toolOutputExpanded = false;
+	context.ui.setToolsExpanded(false);
 	for (const [toolName, args, expected] of [
 		["read", { path: "file.ts" }, "Reading file.ts"],
 		["grep", { pattern: "FIXME" }, "FIXME"],
@@ -1758,7 +1925,7 @@ for (const toolName of ["bash", "codex_web_search", "ollama_web_search"]) {
 	const actions = new LiveActions(() => 0);
 	const label = "Checking the latest browser compatibility information";
 	actions.preview("long-label", toolName, { label });
-	const heading = actions.heading();
+	const heading = actions.heading().replace(/ · preparing$/, "");
 	actions.end({
 		type: "tool_execution_end",
 		toolCallId: "long-label",
@@ -1777,12 +1944,17 @@ for (const toolName of ["bash", "codex_web_search", "ollama_web_search"]) {
 	const label = "Verifying the production build";
 	const command = "set -eo pipefail; npm run build && npm test";
 	bash.preview("build", "bash", { label });
-	assert("the heading is available before the command", bash.heading() === label, bash.heading());
+	assert(
+		"the heading is available before the command",
+		bash.heading() === `${label} · preparing`,
+		bash.heading(),
+	);
 	bash.preview("build", "bash", { command });
 	const preview = () => bash.render(80, theme as any)[0];
 	assert(
 		"streamed shell setup does not hide the rest of the command or drop its label",
-		bash.heading() === label && preview().includes("$ set -eo pipefail; npm run build && npm …"),
+		bash.heading() === `${label} · preparing` &&
+			preview().includes("$ set -eo pipefail; npm run build && npm …"),
 		preview(),
 	);
 	bash.start({
@@ -1816,7 +1988,7 @@ for (const toolName of ["bash", "codex_web_search", "ollama_web_search"]) {
 	bash.preview("next", "bash", { command: "set -e; curl --password HIDDEN_TEST example" });
 	assert(
 		"the phase fills in for late labels and sensitive partials are hidden",
-		bash.heading("Checking service health") === "Checking service health" &&
+		bash.heading("Checking service health") === "Checking service health · preparing" &&
 			bash.frame(80, theme as any).rows.length === 0 &&
 			bash.waitForFrame("next") === undefined,
 		bash.heading(),

@@ -3,6 +3,7 @@ import type {
 	Theme,
 	ToolExecutionStartEvent,
 	ToolExecutionEndEvent,
+	ToolExecutionUpdateEvent,
 } from "@earendil-works/pi-coding-agent";
 import { sliceByColumn, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { stripVTControlCharacters } from "node:util";
@@ -63,7 +64,8 @@ function commandPreview(value: unknown, partial = false): string | null {
 	return command;
 }
 
-type BashBatch = { total: number; running: number; failed: number };
+type BashBatch = { total: number; pending: number; failed: number };
+type ActionStage = "preparing" | "queued" | "active";
 
 type Action = {
 	kind: string;
@@ -155,8 +157,8 @@ function inlineChild(action: Action, single: boolean): string {
 		const queries = count ? `${count} ${count === 1 ? "query" : "queries"}` : "Preparing search";
 		detail = single ? queries : `${action.label || "Web search"} · ${queries}`;
 	} else if (action.batch) {
-		const { total, running, failed } = action.batch;
-		if (total > 1 && !running) detail = `Ran ${total} commands`;
+		const { total, pending, failed } = action.batch;
+		if (total > 1 && !pending) detail = `Ran ${total} commands`;
 		else detail = action.command ? `$ ${action.command}` : "Preparing command";
 		if (failed && total > 1) detail += ` · ${failed} failed`;
 	}
@@ -224,7 +226,55 @@ function childLines(text: string, width: number, prefix: string, continuation: s
 	return lines;
 }
 
-type OrderedAction = Action & { order: number; painted?: boolean; onPaint?: () => void };
+type OrderedAction = Action & {
+	order: number;
+	stage?: ActionStage;
+	activeAt?: number;
+	lastOutputAt?: number;
+	painted?: boolean;
+	onPaint?: () => void;
+};
+
+function activeToolLabel(action: OrderedAction, detailed: boolean, fallback?: string): string {
+	switch (action.kind) {
+		case "bash":
+			return (detailed && (activityLabel(action.label) || fallback)) || "Running shell command";
+		case "read":
+			return `Reading ${detailed ? action.label : "file"}`;
+		case "edit":
+			return `Editing ${detailed ? action.label : "file"}`;
+		case "write":
+			return `Writing ${detailed ? action.label : "file"}`;
+		case "search":
+			return "Searching files";
+		case "web":
+			return (detailed && action.label) || "Searching the web";
+		case "lsp":
+			return "Using LSP";
+		default:
+			return detailed && action.label ? action.label : `Using ${action.kind}`;
+	}
+}
+
+function liveBashHeading(rows: OrderedAction[], intent?: string): string {
+	if (rows.length === 1) {
+		const stage = rows[0].stage;
+		if (stage === "active") return intent || "Running shell command";
+		return intent
+			? `${intent} · ${stage}`
+			: `${stage === "queued" ? "Queued" : "Preparing"} shell command`;
+	}
+	const active = rows.filter((row) => row.stage === "active").length;
+	const queued = rows.filter((row) => row.stage === "queued").length;
+	const preparing = rows.length - active - queued;
+	return [
+		active ? `running ${active} shell command${active === 1 ? "" : "s"}` : "",
+		queued ? `queued ${queued} shell command${queued === 1 ? "" : "s"}` : "",
+		preparing ? `preparing ${preparing} shell command${preparing === 1 ? "" : "s"}` : "",
+	]
+		.filter(Boolean)
+		.join(", ");
+}
 
 /** Foreground operations are matched by call ID, not completion order. */
 export class LiveActions {
@@ -262,6 +312,32 @@ export class LiveActions {
 		return current?.kind === "web" ? current : undefined;
 	}
 
+	status(detailed: boolean, fallback?: string) {
+		if (!this.pending.size) return;
+		const pending = [...this.pending.values()];
+		const active = pending.filter((row) => row.stage === "active");
+		if (active.length) {
+			const shell = active.filter((row) => row.kind === "bash");
+			const lastOutputAt = Math.max(0, ...shell.map((row) => row.lastOutputAt ?? 0));
+			return {
+				label:
+					active.length === 1
+						? activeToolLabel(active[0], detailed, fallback)
+						: `Running ${active.length} tools`,
+				elapsed: this.clock() - Math.min(...active.map((row) => row.activeAt ?? this.clock())),
+				watchingOutput: shell.length > 0,
+				lastOutputAt: lastOutputAt || undefined,
+			};
+		}
+		const preparing = pending.some((row) => row.stage === "preparing");
+		return {
+			label: preparing ? "Preparing tools" : "Waiting to run tools",
+			elapsed: this.elapsed,
+			watchingOutput: false,
+			lastOutputAt: undefined,
+		};
+	}
+
 	heading(fallback?: string): string {
 		const search = this.focusedSearch;
 		if (search) return search.label || fallback || "Searching the web";
@@ -275,15 +351,22 @@ export class LiveActions {
 			const plural = n === 1 ? "" : "s";
 			const files = row?.label || `${n} file${plural}`;
 			switch (kind) {
-				case "bash":
+				case "bash": {
+					const commands = [...this.pending.values()].filter((action) => action.kind === "bash");
+					if (commands.length) {
+						const title = liveBashHeading(commands, row && (activityLabel(row.label) || fallback));
+						if (row) return title;
+						parts.push(title);
+						break;
+					}
 					if (row) {
-						const intent = (done ? row.label : activityLabel(row.label)) || fallback;
-						if (!done) return intent || "Running shell command";
 						if (row.batch && row.batch.total > 1) return `Ran ${row.batch.total} shell commands`;
+						const intent = row.label || fallback;
 						if (!row.failed && intent) return intent;
 					}
-					parts.push(`${done ? "ran" : "running"} ${n} shell command${plural}`);
+					parts.push(`ran ${n} shell command${plural}`);
 					break;
+				}
 				case "edit": {
 					const stats =
 						this.additions || this.removals ? ` +${this.additions} −${this.removals}` : "";
@@ -341,16 +424,27 @@ export class LiveActions {
 		return this.pending.has(id);
 	}
 
-	// With buffered arguments, a local tool can finish before Pi's next frame.
-	// Yield only for a preview not yet drawn. Hidden/expanded views cannot block execution.
+	// Keep one row per Bash group. Prefer a call in execution to a later preview.
+	private visiblePending(): OrderedAction[] {
+		const visible = new Map<BashBatch | OrderedAction, OrderedAction>();
+		for (const row of this.pending.values()) {
+			const key = row.batch ?? row;
+			if (row.stage === "active" || visible.get(key)?.stage !== "active") visible.set(key, row);
+		}
+		const previews: OrderedAction[] = [];
+		const active: OrderedAction[] = [];
+		for (const row of visible.values()) (row.stage === "active" ? active : previews).push(row);
+		return [...previews, ...active];
+	}
+
+	// A local tool can finish before Pi's next frame. Never wait for a hidden,
+	// coalesced, or already drawn child. The host also checks its expansion mode.
 	needsPreview(id: string): boolean {
 		const action = this.pending.get(id);
-		return (
-			!!action &&
-			action.command !== null &&
-			!action.painted &&
-			!(action.batch && this.holdingPrevious(action))
-		);
+		if (!action || action.painted || action.command === null || action.preparing) return false;
+		if (action.batch && this.holdingPrevious(action)) return false;
+		const visible = this.visiblePending().filter((row) => row.command !== null);
+		return visible.slice(visible.length > ACTION_ROWS ? -(ACTION_ROWS - 1) : 0).includes(action);
 	}
 	private markPainted(action: OrderedAction) {
 		action.painted = true;
@@ -394,13 +488,18 @@ export class LiveActions {
 					command: args?.command,
 				},
 			},
-			!complete,
+			complete ? "queued" : "preparing",
 		);
 	}
 
-	start(event: ToolExecutionStartEvent, partial = false): boolean {
+	start(event: ToolExecutionStartEvent, stage: ActionStage = "active"): boolean {
 		const action = describe(event);
 		if (!action) return false;
+		const now = this.clock();
+		const previous = this.pending.get(event.toolCallId);
+		// Sibling streaming deltas can replay completed arguments as partial snapshots.
+		if (stage === "preparing" && previous?.stage === "queued") stage = "queued";
+		const partial = stage === "preparing";
 		action.preparing = partial && !action.path && ["read", "write", "edit"].includes(action.kind);
 		if (this.freshBatch) {
 			this.startedAt = undefined;
@@ -410,18 +509,17 @@ export class LiveActions {
 			this.finished = this.finished.filter((row) => row.kind === "job");
 			this.counts = { read: 0, search: 0 };
 		}
-		const previous = this.pending.get(event.toolCallId);
 		if (!previous) {
-			this.startedAt ??= this.clock();
+			this.startedAt ??= now;
 			this.finishedAt = undefined;
 			this.operations.set(action.kind, (this.operations.get(action.kind) ?? 0) + 1);
 		}
 		if (action.kind === "bash") {
 			// Deltas and execution share the same slot. Only a new ID counts.
 			if (!previous) {
-				this.batch ??= { total: 0, running: 0, failed: 0 };
+				this.batch ??= { total: 0, pending: 0, failed: 0 };
 				this.batch.total++;
-				this.batch.running++;
+				this.batch.pending++;
 				this.finished = this.finished.filter((row) => row.batch !== this.batch);
 			}
 			action.batch = previous?.batch ?? this.batch;
@@ -437,6 +535,9 @@ export class LiveActions {
 		this.pending.set(event.toolCallId, {
 			...action,
 			order: previous?.order ?? this.sequence++,
+			stage,
+			activeAt: stage === "active" ? (previous?.activeAt ?? now) : undefined,
+			lastOutputAt: previous?.lastOutputAt,
 			painted:
 				previous?.label === action.label &&
 				previous.path === action.path &&
@@ -445,6 +546,30 @@ export class LiveActions {
 				previous.painted,
 		});
 		return true;
+	}
+
+	updateBash(
+		event: Pick<ToolExecutionUpdateEvent, "toolCallId" | "toolName" | "partialResult">,
+	): boolean {
+		if (event.toolName !== "bash") return false;
+		const action = this.pending.get(event.toolCallId);
+		if (!action || action.kind !== "bash") return false;
+		// Pi emits an empty update from inside Bash.execute, before any stdout/stderr.
+		const starting = action.stage !== "active";
+		if (starting) {
+			action.stage = "active";
+			action.activeAt = this.clock();
+		}
+		const firstOutput = action.lastOutputAt === undefined;
+		const content: unknown = event.partialResult?.content;
+		const hasOutput =
+			Array.isArray(content) &&
+			content.some(
+				(part) => part?.type === "text" && typeof part.text === "string" && part.text.length > 0,
+			);
+		if (hasOutput) action.lastOutputAt = Date.now();
+		// Refresh immediately for transitions; the working clock covers subsequent chunks.
+		return starting || (firstOutput && hasOutput);
 	}
 
 	end(event: ToolExecutionEndEvent): boolean {
@@ -459,11 +584,14 @@ export class LiveActions {
 		}
 		if (action.batch) {
 			action.label = activityLabel(action.label);
+			if (this.displayed?.order === action.order && action.stage === "active") {
+				this.displayed.title = action.label ? `Completed: ${action.label}` : "Ran shell command";
+			}
 			const savings = event.result?.details?.summarySavings;
 			if (typeof savings === "string")
 				action.label = `${action.label || "Shell command"} · ${savings}`;
 			if (event.isError) action.batch.failed++;
-			if (--action.batch.running > 0) return true;
+			if (--action.batch.pending > 0) return true;
 			action.failed = action.batch.failed > 0;
 			if (action.batch.total > 1) action.command = undefined;
 		}
@@ -516,6 +644,7 @@ export class LiveActions {
 
 	private holdingPrevious(action: OrderedAction): boolean {
 		return (
+			action.stage !== "active" &&
 			!!this.displayed &&
 			this.displayed.order !== action.order &&
 			this.clock() < this.displayed.until
@@ -544,8 +673,7 @@ export class LiveActions {
 			return { title, rows: [] };
 		if (!this.jobCount && this.batch && this.operations.size === 1 && this.operations.has("bash")) {
 			const current =
-				Array.from(this.pending.values()).at(-1) ??
-				this.finished.findLast((row) => row.batch === this.batch);
+				this.visiblePending().at(-1) ?? this.finished.findLast((row) => row.batch === this.batch);
 			if (current && this.displayed && this.holdingPrevious(current)) {
 				return {
 					title: this.displayed.title,
@@ -564,10 +692,7 @@ export class LiveActions {
 	}
 
 	render(width: number, theme: Theme, heldCommand?: string): string[] {
-		// Map replacement keeps the batch's position but shows the newest live call.
-		const visible = new Map<BashBatch | OrderedAction, OrderedAction>();
-		for (const row of this.pending.values()) visible.set(row.batch ?? row, row);
-		const running = Array.from(visible.values()).filter((row) => row.command !== null);
+		const running = this.visiblePending().filter((row) => row.command !== null);
 		const room = Math.max(0, ACTION_ROWS - running.length);
 		const overflow = running.length > ACTION_ROWS ? running.length - ACTION_ROWS + 1 : 0;
 		const finished = this.finished.filter(
@@ -590,7 +715,8 @@ export class LiveActions {
 			if (action?.failed === false && (action.kind === "edit" || action.kind === "write"))
 				return fileLines(action, width, prefix, continuation, theme);
 			let line: string;
-			if (!action) line = `+ ${overflow} more running`;
+			if (!action)
+				line = `+ ${overflow} more ${running.slice(0, overflow).every((row) => row.stage === "active") ? "running" : "calls"}`;
 			else if (heldCommand && action.batch && action.batch === this.batch)
 				line = `$ ${heldCommand}`;
 			else {

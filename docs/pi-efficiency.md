@@ -219,14 +219,22 @@ Files outside the configured project can still be missed. Cross-check with text 
 removing or renaming a symbol across projects.
 
 The live action tree renders in the conversation, in the first quiet tool row for that message.
-Pi shows pending `Steering:` and `Follow-up:` messages below it, above the separate animated
-`Working…` indicator. Steering takes effect at the next interruption point; follow-ups wait for
-completion. Only delivery starts a new tree. Pi still owns queue ordering and editing.
+Pi shows pending `Steering:` and `Follow-up:` messages below it, above the separate animated status
+line. Steering takes effect at the next interruption point; follow-ups wait for completion. Only
+delivery starts a new tree. Pi still owns queue ordering and editing.
 
-The bottom flower shows total active time, generated tokens (`↓`), input tokens (`↑`) and Pi’s
-current thinking level. Totals cover all requests in this run. While streaming, the input estimate
-comes from context usage and output is estimated from new text, thinking and tool arguments.
-Provider totals replace estimates when available. Cached input counts toward `↑`. Token counters use `k` for thousands and `M` for millions.
+The line above the editor shows what Pi is doing, even before the tree exists. It distinguishes
+waiting for the model, preparing tools, running tools, and waiting for a blocking prompt. When the
+inline tree is unavailable, a single active tool can use its label or file name in the status line.
+The flower shows elapsed activity and, when different, total active time alongside generated tokens
+(`↓`), input tokens (`↑`) and thinking effort. Token totals cover all requests in the run. While
+streaming, Pi estimates input from context usage and output from new text, thinking and tool
+arguments. Provider totals replace estimates when available. Cached input counts toward `↑`.
+
+While foreground Bash runs, the status line reports `no output yet` or the age of the last observed
+output, not the output itself or an estimate of completion. Use `Ctrl+O` to see the logs. These
+updates do not run a model. For substantial work, the instructions ask for short visible commentary
+before the tool batch in the same assistant response, not a separate narration turn.
 
 The tree clears as text starts. More tools after commentary open a new tree. After a tool-backed
 answer finishes, `✻ Worked for 8s · done 3:34 PM` appears below it. Time includes the streamed
@@ -243,15 +251,15 @@ historical legacy announcement receipts remain readable.
 ## Inline action tree
 
 A solid dot pulses between accent and dim every 500 ms while the batch runs. Its elapsed time
-excludes blocking prompts, stops when work finishes, and restarts for the next batch. The
-independent bottom flower keeps showing total run time.
+excludes blocking prompts, stops when work finishes, and restarts for the next batch. The bottom
+flower remains independent of the inline tree.
 
 ```text
  ● Running authentication tests… · 2s
   ⎿  $ npm test -- auth.test.ts
 
  Steering: Include the sign-out flow too.
- ✽ Working… (12s · ↓ 302 tokens · ↑ 5k tokens · medium effort)
+ ✽ Running shell command… (2s · no output yet · 12s total · ↓ 302 tokens · ↑ 5k tokens · medium effort)
 ```
 
 Elapsed times start at `<0.1s`, use tenths during the first second, then show whole seconds.
@@ -262,7 +270,8 @@ operation and sum actual successful edit diffs. Each successful edit shows its o
 beside the filename. For writes, `+N` means lines written, not net additions when overwriting a file.
 Zero counts are omitted. The counts stay together on a continuation line if needed, and completed
 file paths wrap at directory boundaries where possible.
-`announce_step` can supply a fallback phase label and never creates a row or a model request.
+`announce_step` can supply a fallback phase label when batched with real work. It does not create a
+row or replace visible assistant commentary.
 
 ```text
  ● Making 1 edit +2 −1, running 2 shell commands… · 4s
@@ -274,14 +283,16 @@ Up to four children are visible, muted except for green additions and red remova
 connected `├─` and `└─` branches. Active operations take priority over completed results. The tree
 tracks calls from the first assistant snapshot that includes them, even when several arrive together.
 Paths and labels update in place. Elapsed time includes argument generation, but not earlier thinking.
-If a foreground preview has not yet rendered, the tool yields for its first frame (up to 40 ms).
-Already visible previews do not wait. Only execution results produce `✓` or `✗`. Ctrl+O shows individual calls
-and results instead of the live tree. Toggling details does not add status lines to the transcript.
+A collapsed foreground preview that can be shown but has not rendered can yield for its first
+frame (up to 40 ms). Expanded output and previews that are hidden or already painted do not wait.
+Only execution results produce `✓` or `✗`. Ctrl+O shows individual calls and results instead of the
+live tree. Toggling details does not add status lines to the transcript.
 
 Bash previews the command as it streams, withholding the unfinished word. Except for completed edits and writes, each child detail wraps to the terminal width for up to five lines. Only overflow beyond the fifth line is truncated.
-Consecutive Bash calls reuse one row. In a Bash-only batch the heading and command stay paired
-for 1,000 ms before switching to the latest call, skipping intermediate previews. Streaming updates
-for the same call, failures, masked previews, and the final answer do not wait for this hold. A completed
+Consecutive Bash calls reuse one row. The heading distinguishes commands being prepared, queued,
+or running. In a Bash-only batch the heading and command can stay paired for 1,000 ms while other
+previews arrive. A running command takes priority over those previews as soon as execution begins.
+Failures, masked previews, and the final answer also bypass the hold. A completed
 batch reads `Ran 4 commands` or `Ran 4 commands · 1 failed`. Common credential patterns suppress the
 entire command child, leaving the heading without a placeholder. This is best effort: do not put secrets in commands or labels. Tool history is unchanged.
 

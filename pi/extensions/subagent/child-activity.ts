@@ -10,6 +10,7 @@ import type {
 	Theme,
 	ToolExecutionEndEvent,
 	ToolExecutionStartEvent,
+	ToolExecutionUpdateEvent,
 } from "@earendil-works/pi-coding-agent";
 
 import { CHILD_ACCOUNT_STATUS, CHILD_MODEL_STATUS } from "../lib/foreman-quota.ts";
@@ -119,7 +120,9 @@ export class ChildActivity {
 				if (start.toolName === "announce_step")
 					this.actions.previewCall(start.toolCallId, start.toolName, start.args, true);
 				else if (this.run.startTool(start.toolCallId, start.toolName, start.args))
-					this.actions.start(start);
+					this.actions.start(start, start.toolName === "bash" ? "queued" : "active");
+			} else if (event.type === "tool_execution_update") {
+				this.actions.updateBash(event as unknown as ToolExecutionUpdateEvent);
 			} else if (event.type === "tool_execution_end" && typeof event.isError === "boolean") {
 				if (this.paintPreview && !this.run.paused && this.actions.needsPreview(event.toolCallId)) {
 					try {

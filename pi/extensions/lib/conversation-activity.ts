@@ -44,7 +44,7 @@ function displayStep(step: string): string {
 	return `${step.trim().replace(/[.!?…]+$/, "")}...`;
 }
 
-function formatDuration(durationMs: number): string {
+export function formatDuration(durationMs: number): string {
 	const safeDuration = Number.isFinite(durationMs) ? Math.max(0, durationMs) : 0;
 	if (safeDuration < 100) return "<0.1s";
 	if (safeDuration < 1000) return `${Math.floor(safeDuration / 100) / 10}s`;
@@ -130,10 +130,15 @@ export function finishTokens(counters: TokenCounters, message: unknown) {
 	counters.currentReceivedEstimate = 0;
 }
 
-export function workingDetails(counters: TokenCounters, elapsed: number, effort: string) {
+export function workingDetails(
+	counters: TokenCounters,
+	elapsed: number,
+	effort: string,
+	activity: string[] = [],
+) {
 	const received = formatTokenCount(tokenTotal(counters));
 	const sent = formatTokenCount(counters.sentTokens + counters.currentSentEstimate);
-	return `(${formatDuration(elapsed)} · ↓ ${received} tokens · ↑ ${sent} tokens · ${effort} effort)`;
+	return `(${[formatDuration(elapsed), ...activity, `↓ ${received} tokens`, `↑ ${sent} tokens`, `${effort} effort`].join(" · ")})`;
 }
 
 function renderActivityTree(actions: LiveActions, width: number, theme: Theme, step?: string) {

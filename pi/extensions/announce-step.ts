@@ -7,6 +7,7 @@ import {
 	WORKING_FRAMES,
 	WORKING_PHASE,
 	countLabel,
+	formatDuration,
 	formatSlice,
 	receiptLabel,
 	workingDetails,
@@ -25,6 +26,7 @@ export {
 	type ActivityEntry,
 	type ActivityStatus,
 } from "./lib/conversation-activity.ts";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	JOB_ACTIVITY_EVENT,
@@ -87,14 +89,21 @@ interface AnnouncementEntry {
 	changedFiles?: string[];
 }
 
-function safeWorkingMessage(context: ExtensionContext | undefined, message: string): void {
+function safeWorkingMessage(
+	context: ExtensionContext | undefined,
+	message: string,
+	state = WORKING_PHASE,
+): void {
 	if (!context || (context.mode !== "tui" && context.mode !== "rpc")) return;
 	try {
-		const themed = context.ui.theme?.fg("muted", message) ?? message;
 		if (context.mode === "tui") {
-			const label = `${WORKING_PHASE}…`;
-			context.ui.setWorkingMessage(`${context.ui.theme?.fg("accent", label) ?? label} ${themed}`);
-		} else context.ui.setStatus(ACTIVITY_STATUS_KEY, themed);
+			const label = `${state.replace(/[.!?…]+$/, "") || WORKING_PHASE}…`;
+			const title = context.ui.theme?.fg("accent", label) ?? label;
+			context.ui.setWorkingMessage(
+				message ? `${title} ${context.ui.theme?.fg("muted", message) ?? message}` : title,
+			);
+		} else
+			context.ui.setStatus(ACTIVITY_STATUS_KEY, context.ui.theme?.fg("muted", message) ?? message);
 	} catch {
 		// Activity visibility must never interrupt the agent lifecycle.
 	}
@@ -145,6 +154,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 	pi.registerToolRenderer((name, next) => (name === STEP_TOOL ? hiddenStep : next()));
 	let sliceTimer: ReturnType<typeof setInterval> | undefined;
 	let workingContext: ExtensionContext | undefined;
+	let modelActivity: { since: number; replying?: boolean } | undefined;
 	let hiddenReceipts = new Set<string>();
 	let internalWake = false;
 
@@ -188,25 +198,62 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		actions = new ActivityTree(runClock);
 	};
 
+	const previewAssistant = (
+		content: AssistantMessage["content"],
+		delta?: { type: string; contentIndex?: number },
+	): void => {
+		if (!activeRun || !Array.isArray(content)) return;
+		if (
+			(anchor || idleTree) &&
+			actions.yieldsToText(content, !internalWake && delta?.type === "text_start")
+		)
+			clearTree();
+		actions.previewMessage(content, activeRun, delta, attachTree);
+	};
+
 	const stopSliceTimer = (): void => {
 		if (sliceTimer !== undefined) clearInterval(sliceTimer);
 		sliceTimer = undefined;
 	};
 
+	const showsInlineTree = (ctx: ExtensionContext): boolean => {
+		try {
+			return !!anchor && !activeRun?.paused && !ctx.ui.getToolsExpanded();
+		} catch {
+			// Don't wait for a preview when the host's display state is unavailable.
+			return false;
+		}
+	};
+
 	const updateWorkingLine = (now = Date.now()): void => {
 		if (!activeRun || activeRun.paused) return;
 		if (workingContext?.mode === "tui") {
+			const total = activeRun.elapsed(now);
+			const tool = actions.status(!showsInlineTree(workingContext), actions.step);
+			const elapsed = tool?.elapsed ?? (modelActivity ? total - modelActivity.since : total);
+			const state =
+				tool?.label ??
+				(modelActivity && (modelActivity.replying ? "Responding" : "Waiting for model"));
+			const details: string[] = [];
+			if (tool?.watchingOutput) {
+				details.push(
+					tool.lastOutputAt === undefined
+						? "no output yet"
+						: `last output ${formatDuration(now - tool.lastOutputAt)} ago`,
+				);
+			}
+			if (total - elapsed >= 1000) details.push(`${formatDuration(total)} total`);
 			safeWorkingMessage(
 				workingContext,
-				workingDetails(activeRun.tokens, activeRun.elapsed(now), pi.getThinkingLevel()),
+				workingDetails(activeRun.tokens, elapsed, pi.getThinkingLevel(), details),
+				state,
 			);
 			return;
 		}
 		safeWorkingMessage(workingContext, receiptLabel(activeRun.summary(now), true, ""));
 	};
 
-	// The tool description is the only model instruction. No extra prompt or
-	// provider request; let Pi batch this with the first tool of the phase.
+	// This is a display hint, not a message or a separate orchestration turn.
 	const registerStep = (): void => {
 		if (stepRegistered) return;
 		pi.registerTool({
@@ -214,7 +261,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 			label: "Progress",
 			exposure: "model-only",
 			description:
-				"Long tasks: show 2-5 words of progress per major phase. Batch with real work, never call alone.",
+				"Set an optional 2-5 word fallback label for the activity display. This does not post a chat message. Batch with real work in the same response, never call alone.",
 			parameters: Type.Object({ step: Type.String({ maxLength: 64 }) }),
 			async execute(_id, { step }, signal) {
 				const label = activityLabel(step);
@@ -281,6 +328,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 
 	const clearRuntime = (): void => {
 		const context = workingContext;
+		modelActivity = undefined;
 		finishActiveRun();
 		clearTree();
 		stopSliceTimer();
@@ -356,8 +404,10 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		const { toolCallId } = event;
 		if (!run.startTool(toolCallId, event.toolName, event.args)) return;
 		if (ctx?.mode === "tui" && toolCallId && !event.parentToolCallId) {
+			modelActivity = undefined;
 			attachTree(toolCallId, event.toolName);
-			actions.start(event);
+			// Pi preflights a parallel batch before any command actually executes.
+			actions.start(event, event.toolName === "bash" ? "queued" : "active");
 		}
 		updateWorkingLine();
 		startSliceTimer();
@@ -367,11 +417,19 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		// Pi has mounted the tool by this point, even without streaming deltas.
 		if (
 			ctx.mode === "tui" &&
-			anchor &&
+			showsInlineTree(ctx) &&
 			!event.parentToolCallId &&
 			QUIET_TOOL_NAMES.has(event.toolName)
 		)
 			return actions.waitForFrame(event.toolCallId);
+	});
+
+	pi.on("tool_execution_update", (event, ctx) => {
+		if (ctx.mode !== "tui" || event.parentToolCallId || !activeRun) return;
+		if (actions.updateBash(event)) {
+			workingContext = ctx;
+			updateWorkingLine();
+		}
 	});
 
 	pi.on("tool_execution_end", (event, ctx) => {
@@ -382,9 +440,19 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		updateWorkingLine();
 	});
 
+	const waitForModel = (ctx: ExtensionContext): void => {
+		if (ctx?.mode === "tui" && activeRun) modelActivity ??= { since: runClock() };
+	};
+	pi.on("turn_start", (_event, ctx) => {
+		if (!activeRun) return;
+		waitForModel(ctx);
+		updateWorkingLine();
+	});
+
 	pi.on("before_provider_request", (_event, ctx) => {
 		if (!activeRun) return;
 		if (ctx) workingContext = ctx;
+		waitForModel(ctx);
 		activeRun.tokens.currentReceivedEstimate = 0;
 		activeRun.tokens.streamedCharacters = 0;
 		if (ctx?.mode === "tui")
@@ -394,6 +462,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 
 	pi.on("agent_start", (_event, ctx) => {
 		workingContext = ctx;
+		modelActivity = undefined;
 		internalWake = !activeRun && isInternalWake(sessionEntries(ctx));
 		if (internalWake) return;
 		ensureRun(Date.now());
@@ -404,8 +473,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 	pi.on("message_start", (event, ctx) => {
 		if (event.message.role === "assistant") {
 			actions.beginMessage();
-			if (activeRun && ctx?.mode === "tui" && Array.isArray(event.message.content))
-				actions.previewMessage(event.message.content, activeRun, undefined, attachTree);
+			if (ctx?.mode === "tui") previewAssistant(event.message.content);
 		}
 		// A queued message is not a boundary until Pi actually delivers it.
 		if (event.message.role !== "user") return;
@@ -413,6 +481,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		if (!activeRun) return;
 		if (activeRun.toolCount || activeRun.receiptAppended || anchor) {
 			clearTree();
+			modelActivity = undefined;
 			activeRun = new ActivityRun(Date.now());
 			workingContext = ctx;
 			updateWorkingLine();
@@ -423,13 +492,10 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		if (!activeRun || event.message.role !== "assistant") return;
 		if (ctx) workingContext = ctx;
 		const delta = event.assistantMessageEvent;
-		if (ctx?.mode === "tui" && Array.isArray(event.message.content)) {
-			actions.previewMessage(event.message.content, activeRun, delta, attachTree);
-			if (
-				(anchor || idleTree) &&
-				actions.yieldsToText(event.message.content, !internalWake && delta?.type === "text_start")
-			)
-				clearTree();
+		if (ctx?.mode === "tui") {
+			if (modelActivity && !modelActivity.replying && delta?.type === "text_delta" && delta.delta)
+				modelActivity = { since: runClock(), replying: true };
+			previewAssistant(event.message.content, delta);
 		}
 		updateTokens(activeRun.tokens, event.message, delta);
 		updateWorkingLine();
@@ -437,6 +503,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 
 	pi.on("message_end", (event, ctx) => {
 		if (event.message.role !== "assistant") return;
+		modelActivity = undefined;
 		const noOpHiddenWake =
 			ctx &&
 			isTerminalAssistantMessage(event.message) &&
@@ -450,12 +517,8 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		if (!activeRun) return;
 		if (ctx) workingContext = ctx;
 		// Buffered providers may deliver the whole batch only with the final message.
-		if (
-			ctx?.mode === "tui" &&
-			event.message.stopReason === "toolUse" &&
-			Array.isArray(event.message.content)
-		)
-			actions.previewMessage(event.message.content, activeRun, event, attachTree);
+		if (ctx?.mode === "tui" && event.message.stopReason === "toolUse")
+			previewAssistant(event.message.content, event);
 		finishTokens(activeRun.tokens, event.message);
 		if (isTerminalAssistantMessage(event.message)) clearTree();
 		updateWorkingLine();
@@ -472,12 +535,18 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		updateWorkingLine();
 	});
 
-	pi.on("ui_prompt_start", (_event, ctx) => {
+	pi.on("ui_prompt_start", (event, ctx) => {
 		if (!activeRun) return;
 		if (ctx) workingContext = ctx;
 		activeRun.pause();
 		stopSliceTimer();
-		clearWorkingMessage(workingContext);
+		if (ctx?.mode === "tui")
+			safeWorkingMessage(
+				ctx,
+				"",
+				event.kind === "confirm" ? "Waiting for approval" : "Waiting for input",
+			);
+		else clearWorkingMessage(workingContext);
 	});
 
 	pi.on("ui_prompt_end", (_event, ctx) => {
