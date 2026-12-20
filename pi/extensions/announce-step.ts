@@ -1,6 +1,7 @@
 import {
 	ACTIVITY_ENTRY_TYPE,
 	activityEntryData,
+	CHAT_PADDING,
 	ActivityRun,
 	ActivityTree,
 	WORKING_FRAMES,
@@ -74,7 +75,6 @@ const hiddenStep = {
 	renderResult: () => new Container(),
 };
 const ACTIVITY_STATUS_KEY = "working";
-const CHAT_PADDING = 1;
 const ACTIVITY_TIMER_INTERVAL_MS = 1000;
 
 interface AnnouncementEntry {

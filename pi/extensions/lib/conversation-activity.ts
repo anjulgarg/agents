@@ -4,7 +4,8 @@ import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { activityLabel, LiveActions } from "./live-actions.ts";
 
 export const ACTIVITY_ENTRY_TYPE = "announce-step-activity";
-const FLOWER = "✻";
+export const CHAT_PADDING = 1;
+export const FLOWER = "✻";
 export const WORKING_FRAMES = ["·", "✢", "✳", "✶", FLOWER, "✽", FLOWER, "✶", "✳", "✢"];
 export const WORKING_PHASE = "Working";
 

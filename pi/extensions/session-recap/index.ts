@@ -16,8 +16,8 @@ import {
 	type RecapState,
 } from "./core.ts";
 import { AwayRecap, watchFocus } from "./automatic.ts";
+import { CHAT_PADDING, FLOWER } from "../lib/conversation-activity.ts";
 
-const RECAP_ICON = "↳";
 const SYSTEM_PROMPT = `Help a returning user pick up the work. Summarize the work across the supplied conversation, not just the last exchange. Do not answer the latest question.
 Lead with the concrete goal and what was actually completed or verified. Include decisions that affect the work. End with the next agreed step or unresolved blocker, if any. Distinguish requests from confirmed results. Never invent progress or next steps.
 Ignore incidental questions about commands, reloading, or how to use the agent. Omit these exchanges entirely, even when they come last. For a feature, describe what changed, not how to invoke it.
@@ -98,8 +98,8 @@ export default function sessionRecapExtension(pi: ExtensionAPI, options: Session
 
 	pi.registerEntryRenderer<RecapState>(RECAP_ENTRY_TYPE, ({ data }, _options, theme) => {
 		if (!isRecap(data)) return;
-		const label = `${theme.fg("accent", RECAP_ICON)} ${theme.bold("Recap:")}`;
-		return new Text(`${label} ${theme.fg("muted", theme.italic(data.recap))}`, 0, 0);
+		const text = `${FLOWER} ${theme.bold("Recap:")} ${theme.italic(data.recap)}`;
+		return new Text(theme.fg("muted", text), CHAT_PADDING, 0);
 	});
 
 	async function generate(ctx: ExtensionContext, automatic: boolean) {
@@ -121,7 +121,11 @@ export default function sessionRecapExtension(pi: ExtensionAPI, options: Session
 				return;
 			const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
 			if (!automatic) {
-				ctx.ui.setWidget(RECAP_ENTRY_TYPE, () => new Text(`${RECAP_ICON} Generating recap…`, 0, 0));
+				ctx.ui.setWidget(
+					RECAP_ENTRY_TYPE,
+					(_tui, theme) =>
+						new Text(theme.fg("muted", `${FLOWER} Generating recap…`), CHAT_PADDING, 0),
+				);
 				pending.clear = () => ctx.ui.setWidget(RECAP_ENTRY_TYPE, undefined);
 			}
 			const recap = await summarize(ctx, source, signal, options.store);

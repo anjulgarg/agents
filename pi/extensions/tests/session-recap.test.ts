@@ -94,15 +94,26 @@ const notes: string[] = [],
 	saved: any[] = [];
 const model = { provider: "openai-codex", id: "utility", reasoning: false };
 let output = "Fixed parsing. Next, run tests.";
+const theme = {
+	fg: (color: string, s: string) => {
+		assert.equal(color, "muted");
+		return `\x1b[90m${s}\x1b[39m`;
+	},
+	bold: (s: string) => `\x1b[1m${s}\x1b[22m`,
+	italic: (s: string) => s,
+};
 const widgets: (string | undefined)[] = [];
 const ctx = {
 	mode: "tui",
 	sessionManager: { getBranch: () => branch },
 	ui: {
 		notify: (text: string) => notes.push(text),
-		setWidget: (key: string, factory?: () => { render(width: number): string[] }) => {
+		setWidget: (
+			key: string,
+			factory?: (tui: unknown, colors: typeof theme) => { render(width: number): string[] },
+		) => {
 			assert.equal(key, RECAP_ENTRY_TYPE);
-			widgets.push(factory?.().render(80)[0].trimEnd());
+			widgets.push(factory?.(null, theme).render(80)[0].trimEnd());
 		},
 	},
 	isIdle: () => !busy,
@@ -165,7 +176,7 @@ branch = [
 enabled = false;
 await manual();
 assert.equal(saved.length, 1);
-assert.deepEqual(widgets, ["↳ Generating recap…", undefined]);
+assert.deepEqual(widgets, [" \x1b[90m✻ Generating recap…\x1b[39m", undefined]);
 assert.equal(calls[0].target, model);
 assert.equal(calls[0].options.onPayload({}).service_tier, "priority");
 assert.doesNotMatch(JSON.stringify(calls[0].body), /SECRET/);
@@ -174,17 +185,9 @@ assert.match(request.messages[0].content, /Updated parser[\s\S]*Type \/recap/);
 assert.match(request.systemPrompt, /not just the last exchange/);
 assert.match(request.systemPrompt, /decisions[\s\S]*next agreed step/);
 assert.match(request.systemPrompt, /Ignore incidental questions/);
-const theme = {
-	fg: (color: string, s: string) => {
-		assert.equal(color, s === "↳" ? "accent" : "muted");
-		return s;
-	},
-	bold: (s: string) => `\x1b[1m${s}\x1b[22m`,
-	italic: (s: string) => s,
-};
 const component = renderer({ data: saved[0] }, {}, theme);
-assert(component.render(80)[0].startsWith("↳ \x1b[1mRecap:\x1b[22m Fixed parsing"));
-assert(component.render(22).every((line: string) => !line.startsWith(" ")));
+assert(component.render(80)[0].startsWith(" \x1b[90m✻ \x1b[1mRecap:\x1b[22m Fixed parsing"));
+assert(component.render(22).every((line: string) => /^ [^ ]/.test(line)));
 assert(component.render(22).every((line: string) => visibleWidth(line) <= 22));
 assert.equal(renderer({ data: { v: 1, recap: "legacy" } }, {}, theme), undefined);
 const manager = SessionManager.inMemory("/tmp/foreman-recap");
@@ -216,7 +219,7 @@ pending = new Promise((resolve) => {
 	release = resolve;
 });
 const generating = manual();
-assert.equal(widgets.at(-1), "↳ Generating recap…");
+assert.equal(widgets.at(-1), " \x1b[90m✻ Generating recap…\x1b[39m");
 await manual();
 assert.match(notes.pop()!, /already/);
 branch.push(...turn(5));
@@ -227,7 +230,7 @@ assert.equal(saved.length, 2, "stale result discarded");
 
 assert.equal(widgets.at(-1), undefined);
 const cancelled = manual();
-assert.equal(widgets.at(-1), "↳ Generating recap…");
+assert.equal(widgets.at(-1), " \x1b[90m✻ Generating recap…\x1b[39m");
 emit("agent_start");
 assert.equal(widgets.at(-1), undefined);
 await cancelled;
