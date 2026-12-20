@@ -11,7 +11,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
 	estimateTokens,
-	sessionEntryToContextMessages,
 	type BuildSystemPromptOptions,
 	type ExtensionAPI,
 	type ExtensionCommandContext,
@@ -97,7 +96,13 @@ export interface ContextBreakdown {
 		remainderCount: number;
 		remainderTokens: number;
 	};
-	conversation: { total: number; turnCount: number };
+	conversation: {
+		total: number;
+		turnCount: number;
+		chat: number;
+		toolInputs: number;
+		hidden: number;
+	};
 	toolResults: {
 		total: number;
 		callCount: number;
@@ -409,20 +414,11 @@ export function isTurnStartRole(role: string): boolean {
 	);
 }
 
-/** Compaction-aware active messages from the session manager. */
+/** Use Pi's active, compaction-aware projection, including branch-local context edits. */
 export function getActiveContextMessages(
-	sessionManager: Pick<ExtensionContext["sessionManager"], "buildContextEntries">,
+	sessionManager: Pick<ExtensionContext["sessionManager"], "buildSessionProjection">,
 ): AgentMessage[] {
-	const entries = sessionManager.buildContextEntries() ?? [];
-	const messages: AgentMessage[] = [];
-	for (const entry of entries) {
-		try {
-			messages.push(...sessionEntryToContextMessages(entry));
-		} catch {
-			// Skip malformed entries
-		}
-	}
-	return messages;
+	return sessionManager.buildSessionProjection().messages;
 }
 
 export function estimateSystemBreakdown(
@@ -493,40 +489,55 @@ export function estimateSystemBreakdown(
 	return { total: total > 0 ? total : rowSum, rows: rows.filter((r) => r.tokens > 0) };
 }
 
+function safeEstimateTokens(message: AgentMessage): number {
+	try {
+		return estimateTokens(message);
+	} catch {
+		return 0;
+	}
+}
+
 export function classifyMessages(messages: AgentMessage[]): {
-	conversationTokens: number;
-	turnCount: number;
+	conversation: ContextBreakdown["conversation"];
 	toolResults: LabeledTokens[];
 } {
 	const callLabels = buildToolCallLabelMap(messages);
-	let conversationTokens = 0;
-	let turnCount = 0;
+	const conversation = { total: 0, turnCount: 0, chat: 0, toolInputs: 0, hidden: 0 };
 	const toolResults: LabeledTokens[] = [];
 
 	for (const message of messages) {
 		if (!message || typeof message !== "object") continue;
-		const role = (message as { role?: string }).role ?? "";
-		let tokens = 0;
-		try {
-			tokens = estimateTokens(message);
-		} catch {
-			tokens = 0;
-		}
-
+		const { role } = message;
+		// System prompts and tool declarations have their own sections. Stored system
+		// patches aren't extra conversation payloads.
+		if (role === "system" || (role === "bashExecution" && message.excludeFromContext)) continue;
 		if (role === "toolResult") {
-			const tr = message as { toolCallId?: string; toolName?: string };
 			const label =
-				(typeof tr.toolCallId === "string" && callLabels.get(tr.toolCallId)) ||
-				(typeof tr.toolName === "string" ? tr.toolName : "tool result");
-			toolResults.push({ label, tokens });
+				(typeof message.toolCallId === "string" && callLabels.get(message.toolCallId)) ||
+				(typeof message.toolName === "string" ? message.toolName : "tool result");
+			toolResults.push({ label, tokens: safeEstimateTokens(message) });
 			continue;
 		}
 
-		conversationTokens += tokens;
-		if (isTurnStartRole(role)) turnCount++;
+		if (isTurnStartRole(role)) conversation.turnCount++;
+		if (role === "assistant" && Array.isArray(message.content)) {
+			const estimateBlocks = (type: (typeof message.content)[number]["type"]) =>
+				safeEstimateTokens({
+					...message,
+					content: message.content.filter((block) => block?.type === type),
+				});
+			conversation.chat += estimateBlocks("text");
+			conversation.toolInputs += estimateBlocks("toolCall");
+			conversation.hidden += estimateBlocks("thinking");
+		} else if (role === "user" || (role === "custom" && message.display)) {
+			conversation.chat += safeEstimateTokens(message);
+		} else {
+			conversation.hidden += safeEstimateTokens(message);
+		}
 	}
 
-	return { conversationTokens, turnCount, toolResults };
+	conversation.total = conversation.chat + conversation.toolInputs + conversation.hidden;
+	return { conversation, toolResults };
 }
 
 export function buildContextBreakdown(input: {
@@ -556,7 +567,7 @@ export function buildContextBreakdown(input: {
 	const contextWindow = input.contextWindow ?? input.usage?.contextWindow;
 	const usedFromUsage =
 		input.usage != null && input.usage.tokens != null && Number.isFinite(input.usage.tokens);
-	const sectionSum = system.total + toolsTotal + classified.conversationTokens + toolResultsTotal;
+	const sectionSum = system.total + toolsTotal + classified.conversation.total + toolResultsTotal;
 	const usedTokens = usedFromUsage
 		? (input.usage!.tokens as number)
 		: sectionSum > 0
@@ -582,10 +593,7 @@ export function buildContextBreakdown(input: {
 			remainderCount: toolsTop.remainderCount,
 			remainderTokens: toolsTop.remainderTokens,
 		},
-		conversation: {
-			total: classified.conversationTokens,
-			turnCount: classified.turnCount,
-		},
+		conversation: classified.conversation,
 		toolResults: {
 			total: toolResultsTotal,
 			callCount: classified.toolResults.length,
@@ -599,7 +607,7 @@ export function buildContextBreakdown(input: {
 function collectBreakdown(
 	pi: ExtensionAPI,
 	ctx: ExtensionCommandContext,
-	active?: AgentMessage[],
+	messages: AgentMessage[],
 ): ContextBreakdown {
 	const usage = typeof ctx.getContextUsage === "function" ? ctx.getContextUsage() : undefined;
 	let systemPrompt: string | undefined;
@@ -613,15 +621,6 @@ function collectBreakdown(
 		systemPromptOptions = ctx.getSystemPromptOptions();
 	} catch {
 		systemPromptOptions = undefined;
-	}
-
-	let messages: AgentMessage[] = active ?? [];
-	if (!active) {
-		try {
-			messages = getActiveContextMessages(ctx.sessionManager);
-		} catch {
-			messages = [];
-		}
 	}
 
 	let allTools: ToolInfo[] = [];
@@ -974,6 +973,11 @@ export class ContextViewComponent {
 			`· ${b.conversation.turnCount} turn${b.conversation.turnCount === 1 ? "" : "s"}`,
 		);
 		if (b.conversation.total === 0) push(th.fg("dim", "No conversation in context"));
+		else {
+			rowLine("Visible chat", b.conversation.chat);
+			rowLine("Tool inputs", b.conversation.toolInputs);
+			rowLine("Hidden context", b.conversation.hidden);
+		}
 		push("");
 
 		sectionHead(

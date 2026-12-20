@@ -78,6 +78,13 @@ adds latency and may cost more, especially when the normal job wake alone would 
 Open `/context` and press `End` to see diagnostics. Use the arrow or page keys to scroll and `Esc`
 to close. Reopen to refresh. The inspector does not send prompts, run tools or save a profiling log.
 
+The **Conversation** section estimates **Visible chat** (user messages, assistant text and displayed
+extension messages), **Tool inputs** (the calls and arguments the assistant generated), and **Hidden
+context** (reasoning, non-displayed extension messages, summaries and retained shell context). Tool
+results, the system prompt and tool definitions have their own sections. The breakdown uses the
+active branch after compaction and context edits. Its estimates need not add up to the overall usage
+Pi reports from the latest model response.
+
 - **Tool output and summaries** use the active context after compaction. Token counts and savings
   are estimates from tool results and their summary metadata, not provider billing. Request-only
   changes such as duplicate-read masking can make actual input smaller.

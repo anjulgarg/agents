@@ -117,11 +117,53 @@ const messages = [
 const classified = classifyMessages(messages);
 assert(
 	"classifies conversation vs tool results and counts turns",
-	classified.turnCount === 2 &&
+	classified.conversation.turnCount === 2 &&
 		classified.toolResults.length === 2 &&
-		classified.conversationTokens > 0 &&
+		classified.conversation.total > 0 &&
 		classified.toolResults[0].tokens > classified.toolResults[1].tokens,
 	JSON.stringify(classified),
+);
+
+const mixedMessages = [
+	{ role: "system", content: "s".repeat(8000), timestamp: 0 },
+	{ role: "system", content: "", sections: { rules: "r".repeat(4000) }, timestamp: 1 },
+	{ role: "user", content: "u".repeat(8), timestamp: 2 },
+	{
+		...messages[1],
+		content: [
+			{ type: "text", text: "t".repeat(12) },
+			{ type: "thinking", thinking: "h".repeat(16) },
+			{ type: "toolCall", id: "call_1", name: "bash", arguments: {} },
+		],
+	},
+	{ role: "custom", display: false, content: "h".repeat(20) },
+	{ role: "custom", display: true, content: "v".repeat(16) },
+	{ role: "compactionSummary", summary: "s".repeat(24) },
+	{ role: "branchSummary", summary: "s".repeat(4) },
+	{ role: "bashExecution", excludeFromContext: true, command: "ls", output: "b".repeat(1000) },
+	messages[2],
+];
+const mixed = classifyMessages(mixedMessages);
+assert(
+	"conversation splits visible chat, tool arguments and hidden context without counting system or results",
+	mixed.conversation.chat === 9 &&
+		mixed.conversation.toolInputs === 2 &&
+		mixed.conversation.hidden === 16 &&
+		mixed.conversation.total === 27 &&
+		mixed.conversation.turnCount === 5 &&
+		mixed.toolResults[0].tokens === 100,
+	JSON.stringify(mixed),
+);
+const withoutReportedUsage = buildContextBreakdown({
+	systemPrompt: "s".repeat(80),
+	allTools: [],
+	activeToolNames: [],
+	messages: mixedMessages,
+});
+assert(
+	"fallback usage counts the effective system estimate once, not the stored system patches",
+	withoutReportedUsage.system.total === 20 && withoutReportedUsage.usedTokens === 147,
+	JSON.stringify(withoutReportedUsage),
 );
 
 const labels = buildToolCallLabelMap(messages);
@@ -364,26 +406,20 @@ assert(
 
 // --- compaction-aware context source ---
 
-let branchCalled = false;
-const sessionManager = {
-	getBranch: () => {
-		branchCalled = true;
-		return [{ type: "message", message: { role: "user", content: "OLD", timestamp: 0 } }];
-	},
-	buildContextEntries: () => [
-		{
-			type: "message",
-			id: "1",
-			parentId: null,
-			timestamp: "",
-			message: { role: "user", content: "ACTIVE", timestamp: 1 },
-		},
-	],
-};
-const activeMessages = getActiveContextMessages(sessionManager as any);
+const sessionManager = SessionManager.inMemory("/repo");
+sessionManager.appendMessage({ role: "user", content: "OLD", timestamp: 1 });
+const kept = sessionManager.appendMessage({ role: "user", content: "BEFORE EDIT", timestamp: 2 });
+sessionManager.appendCompaction("SUMMARY", kept, 1000);
+sessionManager.appendContextEdit(kept, { content: "UPDATED" });
+const omitted = sessionManager.appendCustomMessageEntry("fixture", "OMITTED", false);
+sessionManager.appendContextEdit(omitted, null);
+const activeMessages = getActiveContextMessages(sessionManager);
 assert(
-	"uses buildContextEntries rather than full branch",
-	!branchCalled && activeMessages.length === 1 && (activeMessages[0] as any).content === "ACTIVE",
+	"projects compaction and branch-local context edits without counting replaced or omitted text",
+	activeMessages.length === 2 &&
+		activeMessages[0].role === "compactionSummary" &&
+		activeMessages[1].role === "user" &&
+		activeMessages[1].content === "UPDATED",
 	JSON.stringify(activeMessages),
 );
 
@@ -418,7 +454,7 @@ await registered!.handler("", {
 	getContextUsage: () => undefined,
 	getSystemPrompt: () => "",
 	getSystemPromptOptions: () => ({ cwd: "/tmp" }),
-	sessionManager: { buildContextEntries: () => [] },
+	sessionManager: { buildSessionProjection: () => ({ messages: [] }) },
 });
 assert(
 	"non-TUI mode shows error notification",
@@ -449,7 +485,7 @@ await registered!.handler("", {
 	getContextUsage: () => ({ tokens: 10, percent: 1, contextWindow: 1000 }),
 	getSystemPrompt: () => "sys",
 	getSystemPromptOptions: () => ({ cwd: "/tmp" }),
-	sessionManager: { buildContextEntries: () => [] },
+	sessionManager: { buildSessionProjection: () => ({ messages: [] }) },
 });
 assert(
 	"TUI custom view uses a full-screen overlay and closes on Escape",
@@ -496,6 +532,9 @@ assert(
 		rendered.some((l) => l.includes("SYSTEM")) &&
 		rendered.some((l) => l.includes("TOOLS")) &&
 		rendered.some((l) => l.includes("CONVERSATION")) &&
+		rendered.some((l) => l.includes("Visible chat") && l.includes("≈6")) &&
+		rendered.some((l) => l.includes("Tool inputs") && l.includes("≈14")) &&
+		rendered.some((l) => l.includes("Hidden context") && l.includes("≈0")) &&
 		rendered.some((l) => l.includes("TOOL RESULTS")) &&
 		rendered.some((l) => l.includes("Free")) &&
 		rendered.some((l) => l.includes("Esc")),
@@ -1099,7 +1138,10 @@ async function diagnosticsTests(): Promise<void> {
 		getContextUsage: () => ({ tokens: 10, percent: 1, contextWindow: 1000 }),
 		getSystemPrompt: () => "sys",
 		getSystemPromptOptions: () => ({ cwd: "/tmp" }),
-		sessionManager: { buildContextEntries: () => [], getBranch: () => windowEntries },
+		sessionManager: {
+			buildSessionProjection: () => ({ messages: [] }),
+			getBranch: () => windowEntries,
+		},
 	});
 	assert(
 		"/context shows timing from events and cache estimates from branch entries",
