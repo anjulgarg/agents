@@ -233,8 +233,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 			const tool = actions.status(actions.step);
 			const elapsed = tool?.elapsed ?? (modelActivity ? total - modelActivity.since : total);
 			const state =
-				tool?.label ??
-				(modelActivity && (modelActivity.replying ? "Responding" : "Waiting for model"));
+				tool?.label ?? (modelActivity && (modelActivity.replying ? "Responding" : "Waiting"));
 			const details = total - elapsed >= 1000 ? [`${formatDuration(total)} total`] : [];
 			safeWorkingMessage(
 				workingContext,

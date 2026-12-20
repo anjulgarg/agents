@@ -239,7 +239,7 @@ try {
 				status.some((line) => line?.startsWith("Responding…")),
 				narrate,
 			);
-			assert.ok(status.some((line) => line?.startsWith("Waiting for model…")));
+			assert.ok(status.some((line) => line?.startsWith("Waiting…")));
 			for (const { label } of checks) {
 				assert.ok(
 					status.some((line) => line?.startsWith(`${label}…`)),

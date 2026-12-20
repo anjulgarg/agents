@@ -978,7 +978,7 @@ fire("agent_settled");
 	await new Promise((resolve) => setTimeout(resolve, 120));
 	assert(
 		"a silent provider wait updates the fixed line without an assistant delta",
-		working().startsWith("Waiting for model… (18s ·"),
+		working().startsWith("Waiting… (18s ·"),
 		working(),
 	);
 	emit("message_end", {
@@ -1028,7 +1028,7 @@ fire("agent_settled");
 	emit("turn_start");
 	assert(
 		"after the tools, status returns to waiting for the model",
-		working().startsWith("Waiting for model… (<0.1s · 1m 0s total"),
+		working().startsWith("Waiting… (<0.1s · 1m 0s total"),
 		working(),
 	);
 	const lint = { toolCallId: "lint", toolName: "bash", args: { command: "npm run lint" } };
@@ -1539,8 +1539,7 @@ fire("agent_settled");
 	});
 	assert(
 		"bottom flower shows run duration, estimated input and output, and effort",
-		workingMessages.at(-1) ===
-			"Waiting for model… (12s · ↓ 302 tokens · ↑ 5k tokens · medium effort)",
+		workingMessages.at(-1) === "Waiting… (12s · ↓ 302 tokens · ↑ 5k tokens · medium effort)",
 		JSON.stringify(workingMessages.at(-1)),
 	);
 	const usage = { input: 500, cacheRead: 3400, cacheWrite: 100, output: 298 };

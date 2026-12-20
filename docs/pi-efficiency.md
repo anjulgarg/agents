@@ -224,7 +224,7 @@ line. Steering takes effect at the next interruption point; follow-ups wait for 
 delivery starts a new tree. Pi still owns queue ordering and editing.
 
 The line above the editor shows what Pi is doing, even before the tree exists. It distinguishes
-waiting for the model, preparing tools, running tools, and waiting for a blocking prompt. The fixed
+`Waiting…` for a model response from preparing tools, running tools, and waiting for input. The fixed
 line shows the active tool’s label or filename even when the inline tree is visible.
 The flower shows elapsed activity and, when different, total active time alongside generated tokens
 (`↓`), input tokens (`↑`) and thinking effort. Token totals cover all requests in the run. While
