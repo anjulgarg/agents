@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { Text } from "@earendil-works/pi-tui";
 import { completeDirectRequest } from "../lib/direct-completion.ts";
 import { automaticRecapStore, RECAP_SETTING_CHANGED } from "../lib/automatic-recaps.ts";
 import {
@@ -17,6 +17,7 @@ import {
 } from "./core.ts";
 import { AwayRecap, watchFocus } from "./automatic.ts";
 
+const RECAP_ICON = "↳";
 const SYSTEM_PROMPT = `Help a returning user pick up the work. Summarize the work across the supplied conversation, not just the last exchange. Do not answer the latest question.
 Lead with the concrete goal and what was actually completed or verified. Include decisions that affect the work. End with the next agreed step or unresolved blocker, if any. Distinguish requests from confirmed results. Never invent progress or next steps.
 Ignore incidental questions about commands, reloading, or how to use the agent. Omit these exchanges entirely, even when they come last. For a feature, describe what changed, not how to invoke it.
@@ -75,10 +76,14 @@ export default function sessionRecapExtension(pi: ExtensionAPI, options: Session
 	const enabled = () => setting.read() === true;
 	let away: AwayRecap | undefined;
 	let stopFocus: (() => void) | undefined;
-	let pending: { controller: AbortController; automatic: boolean } | undefined;
+	let pending: { controller: AbortController; automatic: boolean; clear?: () => void } | undefined;
+	function finish() {
+		pending?.clear?.();
+		pending = undefined;
+	}
 	function cancel() {
 		pending?.controller.abort();
-		pending = undefined;
+		finish();
 	}
 	function cancelAuto() {
 		if (pending?.automatic) cancel();
@@ -93,16 +98,8 @@ export default function sessionRecapExtension(pi: ExtensionAPI, options: Session
 
 	pi.registerEntryRenderer<RecapState>(RECAP_ENTRY_TYPE, ({ data }, _options, theme) => {
 		if (!isRecap(data)) return;
-		return {
-			invalidate() {},
-			render(width) {
-				const prefix = width >= 20 ? "  ↳ Recap: " : "↳ ";
-				const indent = " ".repeat(visibleWidth(prefix));
-				return wrapTextWithAnsi(data.recap, Math.max(1, width - indent.length)).map((text, i) =>
-					theme.fg("muted", theme.italic(truncateToWidth((i ? indent : prefix) + text, width))),
-				);
-			},
-		};
+		const label = `${theme.fg("accent", RECAP_ICON)} ${theme.bold("Recap:")}`;
+		return new Text(`${label} ${theme.fg("muted", theme.italic(data.recap))}`, 0, 0);
 	});
 
 	async function generate(ctx: ExtensionContext, automatic: boolean) {
@@ -123,6 +120,10 @@ export default function sessionRecapExtension(pi: ExtensionAPI, options: Session
 			if (automatic && (!eligible || !enabled() || !ctx.isIdle() || ctx.hasPendingMessages()))
 				return;
 			const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+			if (!automatic) {
+				ctx.ui.setWidget(RECAP_ENTRY_TYPE, () => new Text(`${RECAP_ICON} Generating recap…`, 0, 0));
+				pending.clear = () => ctx.ui.setWidget(RECAP_ENTRY_TYPE, undefined);
+			}
 			const recap = await summarize(ctx, source, signal, options.store);
 			if (!recap || signal.aborted) return;
 			if (automatic && (!enabled() || !ctx.isIdle() || ctx.hasPendingMessages())) return;
@@ -137,7 +138,7 @@ export default function sessionRecapExtension(pi: ExtensionAPI, options: Session
 			if (!automatic && !controller.signal.aborted)
 				ctx.ui.notify("Could not generate a recap. Please try again.", "warning");
 		} finally {
-			if (pending?.controller === controller) pending = undefined;
+			if (pending?.controller === controller) finish();
 		}
 	}
 	pi.registerCommand("recap", {
