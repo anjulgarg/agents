@@ -1,6 +1,5 @@
 import {
 	clampThinkingLevel,
-	getSupportedThinkingLevels,
 	type Api,
 	type Model,
 	type ModelThinkingLevel,
@@ -8,8 +7,8 @@ import {
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
+import { priorityPayload } from "./lib/codex-fast.ts";
 import { getAgentDir, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { AutocompleteItem } from "@earendil-works/pi-tui";
 
 export const MODEL_PREFERENCE_LEVELS: readonly ModelThinkingLevel[] = [
 	"off",
@@ -22,34 +21,27 @@ export const MODEL_PREFERENCE_LEVELS: readonly ModelThinkingLevel[] = [
 ];
 export const GLOBAL_UTILITY_MODEL_PATH = join(getAgentDir(), "state", "utility-model.json");
 
-const MAX_MODEL_COMPLETIONS = 100;
-
 export interface ModelPreferenceState {
 	provider: string;
 	id: string;
 	thinkingLevel: ModelThinkingLevel;
 	speed?: "standard" | "fast";
-	/** Explicit tool-output consent, tied to a specific compaction destination. */
+	/** Explicit tool-output consent, tied to a specific model and endpoint. */
 	toolSummaryTarget?: string;
 }
 
-export interface ParsedModelPreferenceCommand {
-	provider: string;
-	id: string;
-	thinkingLevel?: ModelThinkingLevel;
-}
-
 export type ModelPreferenceStoreReadResult =
-	| { status: "configured"; model: ModelPreferenceState | null }
+	| { status: "configured"; model: ModelPreferenceState | null; inherit?: true }
 	| { status: "missing" }
 	| { status: "invalid" };
 
 export interface ModelPreferenceStore {
 	read(): ModelPreferenceStoreReadResult;
-	write(state: ModelPreferenceState | null): void;
+	write(state: ModelPreferenceState | null, inherit?: true): void;
 }
 
 interface PersistedModelPreference {
+	inherit?: true;
 	version: 1;
 	model: ModelPreferenceState | null;
 }
@@ -58,6 +50,17 @@ export interface ModelPreferenceChoice {
 	model: Model<Api>;
 	thinkingLevel: ModelThinkingLevel;
 	source: "configured" | "active";
+	speed?: ModelPreferenceState["speed"];
+}
+
+export function preferenceRequestOptions(choice: ModelPreferenceChoice) {
+	return {
+		reasoning: choice.thinkingLevel === "off" ? undefined : choice.thinkingLevel,
+		onPayload:
+			choice.model.provider === "openai-codex" && choice.speed === "fast"
+				? priorityPayload
+				: undefined,
+	};
 }
 
 export interface ModelPreferenceResolution {
@@ -95,33 +98,58 @@ export function isModelPreferenceState(value: unknown): value is ModelPreference
 }
 
 export function createModelPreferenceStore(path: string): ModelPreferenceStore {
+	// Parse and validate the same snapshot we merge on write. Never replace a newer schema.
+	function load(): PersistedModelPreference | undefined {
+		let source: string;
+		try {
+			source = readFileSync(path, "utf8");
+		} catch (error) {
+			if (isFileNotFoundError(error)) return;
+			throw error;
+		}
+		const data = JSON.parse(source) as PersistedModelPreference;
+		if (
+			data?.version !== 1 ||
+			(data.model !== null && !isModelPreferenceState(data.model)) ||
+			(data.inherit !== undefined && (data.inherit !== true || data.model !== null))
+		)
+			throw new Error("Invalid model preference");
+		return data;
+	}
 	return {
-		read(): ModelPreferenceStoreReadResult {
-			let source: string;
+		read() {
 			try {
-				source = readFileSync(path, "utf8");
-			} catch (error) {
-				return isFileNotFoundError(error) ? { status: "missing" } : { status: "invalid" };
-			}
-
-			try {
-				const persisted = JSON.parse(source) as Partial<PersistedModelPreference>;
-				if (persisted.version !== 1 || !("model" in persisted)) return { status: "invalid" };
-				if (persisted.model === null) return { status: "configured", model: null };
-				return isModelPreferenceState(persisted.model)
-					? { status: "configured", model: persisted.model }
-					: { status: "invalid" };
+				const data = load();
+				if (!data) return { status: "missing" };
+				return {
+					status: "configured",
+					model: data.model,
+					...(data.inherit ? { inherit: true as const } : {}),
+				};
 			} catch {
 				return { status: "invalid" };
 			}
 		},
-		write(state: ModelPreferenceState | null): void {
+		write(state, inherit) {
+			const data = load();
+			if (state && data?.model) {
+				const unknownFields: Partial<ModelPreferenceState> = { ...data.model };
+				for (const key of [
+					"provider",
+					"id",
+					"speed",
+					"thinkingLevel",
+					"toolSummaryTarget",
+				] as const)
+					delete unknownFields[key];
+				state = { ...unknownFields, ...state };
+			}
 			mkdirSync(dirname(path), { recursive: true });
 			const temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
 			try {
 				writeFileSync(
 					temporary,
-					`${JSON.stringify({ version: 1, model: state } satisfies PersistedModelPreference, null, 2)}\n`,
+					`${JSON.stringify({ ...data, version: 1, model: state, inherit } satisfies PersistedModelPreference, null, 2)}\n`,
 					{ encoding: "utf8", mode: 0o600 },
 				);
 				renameSync(temporary, path);
@@ -132,44 +160,14 @@ export function createModelPreferenceStore(path: string): ModelPreferenceStore {
 	};
 }
 
+export function featureStore(name: "session-title" | "tool-summary" | "compaction") {
+	return createModelPreferenceStore(join(getAgentDir(), "state", `${name}-model.json`));
+}
+
 export function createGlobalUtilityModelStore(
 	path = GLOBAL_UTILITY_MODEL_PATH,
 ): ModelPreferenceStore {
 	return createModelPreferenceStore(path);
-}
-
-export function parseModelPreferenceCommand(
-	args: string,
-): ParsedModelPreferenceCommand | { clear: true } | undefined {
-	const tokens = args.trim().split(/\s+/).filter(Boolean);
-	if (tokens.length === 0) return undefined;
-	if (tokens[0]?.toLowerCase() === "clear") {
-		return tokens.length === 1 ? { clear: true } : undefined;
-	}
-	if (tokens.length > 2) return undefined;
-
-	const reference = tokens[0]!;
-	const separator = reference.indexOf("/");
-	if (separator <= 0 || separator === reference.length - 1) return undefined;
-
-	const thinkingLevel = tokens[1]?.toLowerCase();
-	if (thinkingLevel !== undefined && !isThinkingLevel(thinkingLevel)) return undefined;
-	return {
-		provider: reference.slice(0, separator),
-		id: reference.slice(separator + 1),
-		...(thinkingLevel ? { thinkingLevel } : {}),
-	};
-}
-
-function modelReference(model: Pick<Model<Api>, "provider" | "id">): string {
-	return `${model.provider}/${model.id}`;
-}
-
-function modelFromReference(
-	models: readonly Model<Api>[],
-	reference: string,
-): Model<Api> | undefined {
-	return models.find((model) => modelReference(model) === reference);
 }
 
 export function formatModelPreference(
@@ -177,67 +175,6 @@ export function formatModelPreference(
 	thinkingLevel: ModelThinkingLevel,
 ): string {
 	return `${model.provider}/${model.id} ${thinkingLevel}`;
-}
-
-export function modelPreferenceCompletions(
-	models: readonly Model<Api>[],
-	prefix: string,
-	selected: ModelPreferenceState | undefined,
-): AutocompleteItem[] | null {
-	const hasSecondToken = /\s/.test(prefix);
-	const tokens = prefix.trim().split(/\s+/).filter(Boolean);
-	if (hasSecondToken) {
-		const reference = tokens[0];
-		const model = reference ? modelFromReference(models, reference) : undefined;
-		if (!model) return null;
-		const levelPrefix = tokens.slice(1).join(" ").toLowerCase();
-		const levels = getSupportedThinkingLevels(model).filter((level) =>
-			level.startsWith(levelPrefix),
-		);
-		if (levels.length === 0) return null;
-		return levels.map((level) => ({
-			value: `${reference} ${level}`,
-			label: level,
-			description:
-				selected?.provider === model.provider &&
-				selected.id === model.id &&
-				selected.thinkingLevel === level
-					? "current"
-					: undefined,
-		}));
-	}
-
-	const query = prefix.trim().toLowerCase();
-	const sortedModels = [...models].sort((left, right) =>
-		modelReference(left).localeCompare(modelReference(right)),
-	);
-	const items = sortedModels
-		.filter((model) => !query || modelReference(model).toLowerCase().includes(query))
-		.slice(0, MAX_MODEL_COMPLETIONS)
-		.map((model) => {
-			const reference = modelReference(model);
-			const isCurrent = selected?.provider === model.provider && selected.id === model.id;
-			return {
-				value: reference,
-				label: reference,
-				description:
-					[
-						model.name !== model.id ? model.name : undefined,
-						isCurrent ? `current · ${selected.thinkingLevel}` : undefined,
-					]
-						.filter(Boolean)
-						.join(" · ") || undefined,
-			};
-		});
-
-	if (!query || "clear".startsWith(query)) {
-		items.push({
-			value: "clear",
-			label: "clear",
-			description: "Use the active conversation model",
-		});
-	}
-	return items.length > 0 ? items : null;
 }
 
 export function activeModelThinkingLevel(ctx: ExtensionContext): ModelThinkingLevel {
@@ -295,6 +232,7 @@ export function resolvePreferredModel(
 				model: configuredModel,
 				thinkingLevel,
 				source: "configured",
+				speed: configured.speed,
 			};
 			return {
 				configured,

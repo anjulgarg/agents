@@ -2,7 +2,13 @@ import type { UserMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import { completeDirectRequest } from "../lib/direct-completion.ts";
-import { resolvePreferredUtilityModel, type ModelPreferenceChoice } from "../model-preference.ts";
+import {
+	featureStore,
+	resolvePreferredModel,
+	preferenceRequestOptions,
+	resolvePreferredUtilityModel,
+	type ModelPreferenceChoice,
+} from "../model-preference.ts";
 import { extractTitleText, normalizeSessionTitle } from "./core.ts";
 
 export { extractTitleText, normalizeSessionTitle } from "./core.ts";
@@ -40,7 +46,7 @@ function buildConversationContext(ctx: ExtensionContext, prompt: string): string
 	return selected.join("\n").slice(0, MAX_CONTEXT_LENGTH);
 }
 
-export default function (pi: ExtensionAPI) {
+export default function (pi: ExtensionAPI, titles = featureStore("session-title")) {
 	const child = process.env.PI_SUBAGENT_CHILD === "1";
 	let namingInFlight = false;
 	let namingAbort: AbortController | undefined;
@@ -48,7 +54,16 @@ export default function (pi: ExtensionAPI) {
 	pi.on("before_agent_start", (event, ctx) => {
 		// Only a user prompt can name the session; custom messages carry no prompt.
 		if (event.messageType !== "user" || pi.getSessionName() || namingInFlight) return;
-		const resolution = resolvePreferredUtilityModel(ctx);
+		const state = titles.read();
+		if (
+			state.status === "invalid" ||
+			(state.status === "configured" && !state.model && !state.inherit)
+		)
+			return;
+		const resolution =
+			state.status === "configured" && state.model
+				? resolvePreferredModel(ctx, titles)
+				: resolvePreferredUtilityModel(ctx);
 		const candidates = [resolution.preferred, child ? undefined : resolution.fallback].filter(
 			(choice): choice is ModelPreferenceChoice => Boolean(choice),
 		);
@@ -86,7 +101,7 @@ export default function (pi: ExtensionAPI) {
 								messages: [message],
 							},
 							{
-								reasoning: candidate.thinkingLevel === "off" ? undefined : candidate.thinkingLevel,
+								...preferenceRequestOptions(candidate),
 								signal: namingAbort?.signal,
 							},
 						);

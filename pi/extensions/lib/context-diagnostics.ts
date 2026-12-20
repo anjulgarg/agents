@@ -476,7 +476,7 @@ export function diagnosticHints(d: ContextDiagnostics): string[] {
 	const summaries = d.compaction?.toolSummaries;
 	if (bash.total > bash.summarized && summaries) {
 		if (!summaries.available)
-			hints.push("Tool output summaries currently off or unavailable. Check /compaction-model.");
+			hints.push("Tool output summaries currently off or unavailable. Check /foreman:settings.");
 		else if (bash.skipped)
 			hints.push(
 				"For safe, repetitive Bash logs, use summarize: true. Keep exact evidence unchanged.",

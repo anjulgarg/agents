@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import {
 	getSupportedThinkingLevels,
@@ -8,17 +7,13 @@ import {
 } from "@earendil-works/pi-ai";
 import {
 	compact,
-	getAgentDir,
 	type ExtensionAPI,
 	type ExtensionContext,
 	type SessionBeforeCompactEvent,
 } from "@earendil-works/pi-coding-agent";
-import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import {
-	createModelPreferenceStore,
+	featureStore,
 	formatModelPreference,
-	modelPreferenceCompletions,
-	parseModelPreferenceCommand,
 	type ModelPreferenceState,
 	type ModelPreferenceStore,
 } from "../model-preference.ts";
@@ -34,7 +29,7 @@ import {
 } from "./adaptive-compaction.ts";
 import { appendCompactionReceipt, registerCompactionReceipt } from "./compaction-receipt.ts";
 import { bindOutputSummaries, summaryTarget } from "./output-summary.ts";
-import { FAST_CREDIT_WARNING, priorityPayload } from "./codex-fast.ts";
+import { priorityPayload } from "./codex-fast.ts";
 import {
 	addUsage,
 	COMPACTION_TELEMETRY_EVENT,
@@ -50,16 +45,13 @@ import {
 	type CompactionStrategy,
 } from "./hybrid-compaction.ts";
 
-const usage =
-	"Usage: /compaction-model provider/model thinking [standard|fast] or /compaction-model clear";
-const strategyUsage = "Usage: /compaction-strategy [native|hybrid|adaptive]";
 type Strategy = CompactionStrategy | "adaptive";
 const DEFAULT_STRATEGY: Strategy = "adaptive";
-const STRATEGIES: readonly Strategy[] = ["native", "hybrid", "adaptive"];
-const STRATEGY_DESCRIPTIONS: Record<Strategy, string> = {
+export const STRATEGIES: readonly Strategy[] = ["native", "hybrid", "adaptive"];
+export const STRATEGY_DESCRIPTIONS: Record<Strategy, string> = {
 	native: "Configured compaction model path, unchanged",
 	hybrid: "One-request summaries and request-only duplicate read masking",
-	adaptive: "Hybrid plus an idle checkpoint near the compaction threshold",
+	adaptive: "Hybrid plus background checkpoints that can use credits even when discarded.",
 };
 
 function modelKey(model: { provider: string; id: string } | undefined): string {
@@ -95,99 +87,6 @@ function resolve(models: Model<Api>[], state: ModelPreferenceState) {
 	return model;
 }
 
-async function editPreference(
-	ctx: ExtensionContext,
-	current: ModelPreferenceState | null,
-): Promise<ModelPreferenceState | null | undefined> {
-	const models = catalog(ctx);
-	const target = current && resolve(models, current);
-	const enabled = !!target && current?.toolSummaryTarget === summaryTarget(target);
-	const modelRow = `Model: ${current ? modelKey(current) : "Native"}`;
-	const thinkingRow = `Thinking: ${current?.thinkingLevel}`;
-	const speedRow = `Speed: ${current?.speed ?? "standard"}`;
-	const summaryRow = `Tool output summaries: ${enabled ? "On" : "Off"}`;
-	const rows = [modelRow];
-	if (target) rows.push(thinkingRow);
-	if (target?.provider === "openai-codex") rows.push(speedRow);
-	if (target || current?.toolSummaryTarget) rows.push(summaryRow);
-	if (current) rows.push("Clear model");
-	const choice = await ctx.ui.select("Compaction settings", rows);
-	if (!choice) return;
-	if (choice === "Clear model") return null;
-	if (choice === summaryRow && current)
-		return {
-			...current,
-			toolSummaryTarget: enabled || !target ? undefined : summaryTarget(target),
-		};
-	let model = target;
-	if (choice === modelRow) {
-		const ref = await ctx.ui.select("Compaction model", models.map(modelKey).sort());
-		model = models.find((m) => modelKey(m) === ref);
-	}
-	if (!model) return;
-	const level =
-		choice === speedRow
-			? current?.thinkingLevel
-			: await ctx.ui.select("Thinking", getSupportedThinkingLevels(model));
-	const thinkingLevel = getSupportedThinkingLevels(model).find((l) => l === level);
-	if (!thinkingLevel) return;
-	const speed =
-		choice === thinkingRow
-			? (current?.speed ?? "standard")
-			: model.provider === "openai-codex"
-				? await ctx.ui.select("Speed", ["standard", "fast"])
-				: "standard";
-	if (speed !== "standard" && speed !== "fast") return;
-	return {
-		provider: model.provider,
-		id: model.id,
-		thinkingLevel,
-		speed,
-		toolSummaryTarget: current?.toolSummaryTarget ? summaryTarget(model) : undefined,
-	};
-}
-
-function completions(
-	models: Model<Api>[],
-	args: string,
-	current?: ModelPreferenceState,
-): AutocompleteItem[] | null {
-	const prefix = args.trimStart();
-	const [ref, level, speed, extra] = prefix.split(/\s+/);
-	if (extra !== undefined) return null;
-	if (level === undefined) {
-		const query = ref.toLowerCase();
-		const matches = models.filter((m) =>
-			`${m.provider}/${m.id} ${m.name}`.toLowerCase().includes(query),
-		);
-		const items = modelPreferenceCompletions(matches, "", current) ?? [];
-		return items.flatMap((item) =>
-			item.value === "clear"
-				? "clear".startsWith(query)
-					? [item]
-					: []
-				: [{ ...item, value: `${item.value} ` }],
-		);
-	}
-	const model = models.find((m) => `${m.provider}/${m.id}` === ref);
-	if (!model) return null;
-	if (speed === undefined) {
-		const levels = modelPreferenceCompletions([model], prefix, current);
-		return model.provider === "openai-codex" && levels
-			? levels.map((item) => ({ ...item, value: `${item.value} ` }))
-			: levels;
-	}
-	if (!getSupportedThinkingLevels(model).some((l) => l === level)) return null;
-	const speeds = model.provider === "openai-codex" ? ["standard", "fast"] : ["standard"];
-	return speeds
-		.filter((s) => s.startsWith(speed.toLowerCase()))
-		.map((s) => ({
-			label: s,
-			value: `${ref} ${level} ${s}`,
-			description: s === "fast" ? FAST_CREDIT_WARNING : undefined,
-		}));
-}
-
 // Pi skips file lists from hook-generated summaries. Carry only our own native-format details.
 function preparationWithHistory({ preparation, branchEntries }: SessionBeforeCompactEvent) {
 	const previous = branchEntries.findLast((entry) => entry.type === "compaction");
@@ -213,16 +112,19 @@ function preparationWithHistory({ preparation, branchEntries }: SessionBeforeCom
 
 export function registerCompactionModel(
 	pi: ExtensionAPI,
-	store: ModelPreferenceStore = createModelPreferenceStore(
-		join(getAgentDir(), "state", "compaction-model.json"),
-	),
-): void {
+	store: ModelPreferenceStore = featureStore("compaction"),
+	summaries: ModelPreferenceStore = featureStore("tool-summary"),
+) {
 	registerCompactionReceipt(pi);
 	let session: ExtensionContext | undefined;
 	let stopSummaries: (() => void) | undefined;
 	function summaryModel(ctx: ExtensionContext) {
 		try {
-			const state = store.read();
+			const override = summaries.read();
+			const state =
+				override.status === "missing" || (override.status === "configured" && override.inherit)
+					? store.read()
+					: override;
 			if (state.status !== "configured" || !state.model?.toolSummaryTarget) return;
 			const model = resolve(catalog(ctx), state.model);
 			return model && summaryTarget(model) === state.model.toolSummaryTarget ? model : undefined;
@@ -352,137 +254,11 @@ export function registerCompactionModel(
 			}
 		});
 	};
-	pi.registerCommand("compaction-strategy", {
-		description:
-			"Show or set this session's compaction strategy: native, hybrid or adaptive (experimental)",
-		getArgumentCompletions: (prefix) => {
-			const query = prefix.trim().toLowerCase();
-			const items = STRATEGIES.filter((value) => value.startsWith(query)).map((value) => ({
-				label: value === strategy ? `${value} (current)` : value,
-				value,
-				description: STRATEGY_DESCRIPTIONS[value],
-			}));
-			return items.length ? items : null;
-		},
-		handler: async (args, ctx) => {
-			const value = args.trim().toLowerCase();
-			const next = STRATEGIES.find((item) => item === value);
-			if (value && !next) {
-				ctx.ui.notify(strategyUsage, "error");
-				return;
-			}
-			if (next && next !== strategy) {
-				strategy = next;
-				discardCheckpoint(true);
-			}
-			const state = store.read();
-			const model = state.status === "configured" && state.model;
-			const note =
-				strategy !== "native"
-					? model
-						? " One-request summaries use the /compaction-model preference."
-						: " Summaries stay native until /compaction-model is set."
-					: "";
-			const cost =
-				strategy === "adaptive" ? " Background requests can use credits even if discarded." : "";
-			ctx.ui.notify(`Compaction strategy: ${strategy} for this session.${note}${cost}`, "info");
-		},
-	});
 	pi.on("context", (event) => {
 		if (strategy === "native") return;
 		const masked = maskDuplicateReads(event.messages);
 		return masked ? { messages: masked.messages } : undefined;
 	});
-	pi.registerCommand("compaction-model", {
-		description: "Configure the compaction model, thinking, speed and tool output summaries",
-		getArgumentCompletions: (prefix) => {
-			if (!session) return null;
-			const state = store.read();
-			return completions(
-				catalog(session),
-				prefix,
-				state.status === "configured" ? (state.model ?? undefined) : undefined,
-			);
-		},
-		handler: async (args, ctx) => {
-			const state = store.read();
-			if (state.status === "invalid") {
-				ctx.ui.notify(
-					"Cannot read compaction-model.json. Preserving it and using native compaction.",
-					"warning",
-				);
-				return;
-			}
-			const previous = state.status === "configured" ? state.model : null;
-			let next: ModelPreferenceState | null = null;
-			if (!args.trim()) {
-				if (!ctx.hasUI) {
-					ctx.ui.notify(
-						previous
-							? `Compaction model: ${describe(previous)}${resolve(catalog(ctx), previous) ? "" : " (unavailable, using native compaction)"}`
-							: "Compaction: native (active conversation model).",
-						"info",
-					);
-					return;
-				}
-				const selected = await editPreference(ctx, previous);
-				if (selected === undefined) return;
-				next = selected;
-			} else if (args.trim() !== "clear") {
-				const [ref, level, speed = "standard", extra] = args.trim().split(/\s+/);
-				const parsed = parseModelPreferenceCommand(`${ref} ${level}`);
-				if (
-					!parsed ||
-					!("thinkingLevel" in parsed) ||
-					!parsed.thinkingLevel ||
-					extra ||
-					(speed !== "standard" && speed !== "fast")
-				) {
-					ctx.ui.notify(usage, "error");
-					return;
-				}
-				next = { ...parsed, thinkingLevel: parsed.thinkingLevel, speed };
-				const target = resolve(catalog(ctx), next);
-				if (!target) {
-					ctx.ui.notify(
-						"Model outside scope or unsupported thinking level or speed. Choose from autocomplete.",
-						"error",
-					);
-					return;
-				}
-				if (previous?.toolSummaryTarget) next.toolSummaryTarget = summaryTarget(target);
-			}
-			if (next?.toolSummaryTarget && next.toolSummaryTarget !== previous?.toolSummaryTarget) {
-				if (
-					!ctx.hasUI ||
-					!(await ctx.ui.confirm(
-						"Enable tool output summaries?",
-						`Send requested Bash and job output, potentially including secrets, to ${modelKey(next)} across sessions?`,
-					))
-				)
-					return;
-			}
-
-			try {
-				store.write(next);
-			} catch {
-				ctx.ui.notify("Could not save the compaction preference.", "error");
-				return;
-			}
-			if (previous?.toolSummaryTarget !== next?.toolSummaryTarget) bindSummaries(ctx);
-			// Saving the same preference again keeps any checkpoint and starts no new work.
-			if (!(previous && next && samePreference(previous, next)) && (previous || next))
-				discardCheckpoint(true);
-			const fast = next?.speed === "fast";
-			ctx.ui.notify(
-				next
-					? `Global compaction model: ${describe(next)}. Tool output summaries: ${next.toolSummaryTarget ? "On" : "Off"}.${fast ? ` ${FAST_CREDIT_WARNING}` : ""}`
-					: "Compaction model cleared globally. Using native compaction.",
-				fast ? "warning" : "info",
-			);
-		},
-	});
-
 	interface Attempt {
 		started: number;
 		preference?: ModelPreferenceState;
@@ -780,4 +556,71 @@ export function registerCompactionModel(
 			);
 		}
 	});
+	return {
+		store,
+		summaries,
+		catalog,
+		summaryModel,
+		get strategy() {
+			return strategy;
+		},
+		setStrategy(next: Strategy) {
+			if (next !== strategy) {
+				strategy = next;
+				discardCheckpoint(true);
+			}
+		},
+		save(ctx: ExtensionContext, next: ModelPreferenceState | null, approval?: string) {
+			const state = store.read();
+			if (state.status === "invalid") throw new Error("Cannot read compaction settings.");
+			const previous = state.status === "configured" ? state.model : null;
+			const override = summaries.read();
+			const inherited =
+				override.status === "missing" || (override.status === "configured" && override.inherit);
+			if (next) {
+				const target = resolve(catalog(ctx), next);
+				if (!target) throw new Error("Model, level or speed unavailable.");
+				const hash = summaryTarget(target);
+				const enabled = inherited && !!previous?.toolSummaryTarget;
+				if (enabled && hash !== previous.toolSummaryTarget && approval !== hash) return target;
+				next = { ...next, toolSummaryTarget: enabled ? hash : undefined };
+			}
+			store.write(next);
+			if (previous?.toolSummaryTarget !== next?.toolSummaryTarget) bindSummaries(ctx);
+			if ((previous || next) && !(previous && next && samePreference(previous, next)))
+				discardCheckpoint(true);
+		},
+		setSummary(
+			ctx: ExtensionContext,
+			choice: "inherit" | ModelPreferenceState | null,
+			approval?: string,
+		) {
+			const override = summaries.read();
+			if (override.status === "invalid") throw new Error("Cannot read tool summary settings.");
+			const base = store.read();
+			const current = base.status === "configured" ? base.model : null;
+			const next = choice === "inherit" ? current : choice;
+			if (choice === null) {
+				summaries.write(null);
+				bindSummaries(ctx);
+				if (current?.toolSummaryTarget) store.write({ ...current, toolSummaryTarget: undefined });
+				return;
+			}
+			const target = next && resolve(catalog(ctx), next);
+			if (!target || !next) throw new Error("Choose an available model first.");
+			const hash = summaryTarget(target);
+			if (approval !== hash) return target;
+			if (choice === "inherit") {
+				// Existing installations already inherit. Avoid a second write on first opt-in.
+				store.write({ ...next, toolSummaryTarget: hash });
+				if (override.status === "configured" && !override.inherit) summaries.write(null, true);
+			} else {
+				summaries.write({ ...next, toolSummaryTarget: hash });
+			}
+			bindSummaries(ctx);
+			// Revoke the old destination for older versions only after the override is durable.
+			if (choice !== "inherit" && current?.toolSummaryTarget)
+				store.write({ ...current, toolSummaryTarget: undefined });
+		},
+	};
 }

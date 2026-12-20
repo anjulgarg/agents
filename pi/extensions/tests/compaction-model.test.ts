@@ -25,6 +25,12 @@ const file = join(dir, "compaction-model.json");
 const store = createModelPreferenceStore(file);
 const fast = { provider: "openai-codex", id: "gpt-5.5", name: "Demo Codex", reasoning: true };
 const sol = { ...fast, id: "gpt-6.2-sol", name: "Sol" };
+const solFast = {
+	provider: sol.provider,
+	id: sol.id,
+	thinkingLevel: "low",
+	speed: "fast",
+} as const;
 const other = { ...fast, provider: "other", reasoning: false };
 const notices: string[] = [];
 const requests: any[] = [];
@@ -48,20 +54,19 @@ const ctx = {
 };
 function session() {
 	const handlers = new Map<string, any>();
-	registerCompactionModel(
+	const actions = registerCompactionModel(
 		{
 			getThinkingLevel: () => "off",
 			registerCommand: (name: string, command: unknown) => handlers.set(name, command),
 			on: (name: string, handler: unknown) => handlers.set(name, handler),
 		} as any,
 		createModelPreferenceStore(file),
+		createModelPreferenceStore(join(dir, "summary.json")),
 	);
 	handlers.get("session_start")({}, ctx);
-	const cmd = handlers.get("compaction-model");
 	return {
-		submit: (args: string) => cmd.handler(args, ctx),
-		labels: (prefix: string) =>
-			cmd.getArgumentCompletions(prefix)?.map((item: any) => item.label) ?? [],
+		actions,
+		submit: (state: Parameters<typeof actions.save>[1]) => actions.save(ctx as any, state),
 		finish: async (entry?: unknown) => {
 			handlers.get("session_compact")(
 				{ compactionEntry: entry ?? {}, fromExtension: !!entry },
@@ -71,12 +76,7 @@ function session() {
 		},
 		fail: () => handlers.get("session_compact_failed")({}, ctx),
 		compact: (event: unknown) => handlers.get("session_before_compact")(event, ctx),
-		strategy: (args: string) => handlers.get("compaction-strategy").handler(args, ctx),
-		strategyLabels: (prefix: string) =>
-			handlers
-				.get("compaction-strategy")
-				.getArgumentCompletions(prefix)
-				?.map((i: any) => i.label),
+		strategy: actions.setStrategy,
 		// Masking must not depend on context usage, so reading it throws here.
 		context: (messages: unknown[]) =>
 			handlers.get("context")(
@@ -146,26 +146,14 @@ const event = {
 	},
 };
 try {
-	const { submit, labels, compact, finish, fail } = session();
+	const { submit, compact, finish, fail } = session();
 	assert.equal(await compact(event), undefined);
-	assert.deepEqual(labels(""), ["openai-codex/gpt-5.5", "openai-codex/gpt-6.2-sol", "clear"]);
-	assert.deepEqual(labels("demo"), ["openai-codex/gpt-5.5"]);
-	assert.deepEqual(labels("openai-codex/gpt-5.5 lo"), ["low"]);
-	assert.deepEqual(labels("openai-codex/gpt-5.5 low "), ["standard", "fast"]);
-	assert.deepEqual(labels("openai-codex/gpt-6.2-sol low "), ["standard", "fast"]);
-	for (const args of [
-		"other/gpt-5.5 off",
-		"openai-codex/gpt-5.5 max",
-		"openai-codex/gpt-5.5 low fast extra",
-		"openai-codex/gpt-5.5 low unknown",
-	]) {
-		await submit(args);
-		assert.equal(store.read().status, "missing");
-	}
-	await submit("openai-codex/gpt-6.2-sol low fast");
+	assert.throws(() => submit({ provider: "other", id: other.id, thinkingLevel: "off" }));
+	assert.throws(() => submit({ provider: fast.provider, id: fast.id, thinkingLevel: "max" }));
+	assert.equal(store.read().status, "missing");
+	submit(solFast);
 	const child = session();
-	await child.submit("");
-	assert.match(notices.at(-1)!, /gpt-6.2-sol low fast/);
+	assert.deepEqual(child.actions.store.read(), { status: "configured", model: solFast });
 	const { compaction } = await child.compact(event);
 	await child.finish(compaction);
 	assert.match(
@@ -186,7 +174,7 @@ try {
 		service_tier: "priority",
 	});
 	assert.equal(ctx.model, other);
-	await submit("openai-codex/gpt-6.2-sol high");
+	submit({ provider: sol.provider, id: sol.id, thinkingLevel: "high" });
 	const second = await child.compact({
 		...event,
 		reason: "threshold",
@@ -206,10 +194,10 @@ try {
 	assert.equal(await compact(event), undefined);
 	assert.equal(requests.length, 2);
 	ctx.scopedModels = [];
-	assert.deepEqual(labels("other/gpt-5.5 "), ["off"]);
-	assert.deepEqual(labels("other/gpt-5.5 off "), ["standard"]);
 	const before = store.read();
-	await submit("other/gpt-5.5 off fast");
+	assert.throws(() =>
+		submit({ provider: other.provider, id: other.id, thinkingLevel: "off", speed: "fast" }),
+	);
 	assert.deepEqual(store.read(), before);
 	response = { ...response, stopReason: "error" };
 	assert.equal(await compact({ ...event, reason: "overflow" }), undefined);
@@ -229,11 +217,11 @@ try {
 	controller.abort();
 	assert.deepEqual(await pending, { cancel: true });
 	assert.deepEqual(await compact(event), { cancel: true });
-	await submit("clear");
+	submit(null);
 	assert.deepEqual(store.read(), { status: "configured", model: null });
 	assert.equal(await child.compact({ ...event, signal: new AbortController().signal }), undefined);
 	writeFileSync(file, '{"version":2}');
-	await submit("clear");
+	assert.throws(() => submit(null));
 	assert.equal(readFileSync(file, "utf8"), '{"version":2}');
 	await hybridTests();
 	await adaptiveTests();
@@ -244,17 +232,8 @@ try {
 async function hybridTests(): Promise<void> {
 	rmSync(file, { force: true });
 	const s = session();
-	await s.submit("openai-codex/gpt-6.2-sol low fast");
-	assert.deepEqual(s.strategyLabels(""), ["native", "hybrid", "adaptive (current)"]);
-	assert.equal(
-		s.handlers.get("compaction-strategy").getArgumentCompletions("ad")[0].value,
-		"adaptive",
-	);
-	assert.deepEqual(s.strategyLabels("hy"), ["hybrid"]);
-	await s.strategy("");
-	assert.match(notices.at(-1)!, /Compaction strategy: adaptive for this session/);
-	await s.strategy("bogus");
-	assert.match(notices.at(-1)!, /Usage: \/compaction-strategy/);
+	s.submit(solFast);
+	assert.equal(s.actions.strategy, "adaptive");
 	response = {
 		stopReason: "stop",
 		content: [{ type: "text", text: "Summary" }],
@@ -295,7 +274,7 @@ async function hybridTests(): Promise<void> {
 	// Native strategy keeps Pi's two-request split path.
 	let before = requests.length;
 	await s.strategy("native");
-	assert.deepEqual(s.strategyLabels(""), ["native (current)", "hybrid", "adaptive"]);
+	assert.equal(s.actions.strategy, "native");
 	const native = await s.compact(splitEvent);
 	assert.equal(requests.length - before, 2);
 	assert.match(native.compaction.summary, /Turn Context \(split turn\)/);
@@ -309,7 +288,7 @@ async function hybridTests(): Promise<void> {
 	assert.match(notices.at(-1)!, /tier: default\/priority · no fallback · native · 2 requests/);
 
 	await s.strategy("hybrid");
-	assert.match(notices.at(-1)!, /hybrid for this session\. One-request summaries/);
+	assert.equal(s.actions.strategy, "hybrid");
 	before = requests.length;
 	const hybrid = await s.compact(splitEvent);
 	assert.equal(requests.length - before, 1);
@@ -414,11 +393,9 @@ async function hybridTests(): Promise<void> {
 		await s.strategy("hybrid");
 	}
 	// Replacement restores adaptive without an explicit strategy command.
-	assert.deepEqual(s.strategyLabels("hy"), ["hybrid (current)"]);
+	assert.equal(s.actions.strategy, "hybrid");
 	s.handlers.get("session_start")({}, ctx);
-	assert.deepEqual(s.strategyLabels(""), ["native", "hybrid", "adaptive (current)"]);
-	await s.strategy("");
-	assert.match(notices.at(-1)!, /adaptive for this session/);
+	assert.equal(s.actions.strategy, "adaptive");
 	before = requests.length;
 	await s.compact(splitEvent);
 	assert.equal(requests.length - before, 1);
@@ -754,7 +731,7 @@ async function adaptiveTests(): Promise<void> {
 		},
 	};
 	const handlers = new Map<string, any>();
-	registerCompactionModel(
+	const actions = registerCompactionModel(
 		{
 			getThinkingLevel: () => "off",
 			registerEntryRenderer: (kind: string, render: unknown) => handlers.set(kind, render),
@@ -765,14 +742,14 @@ async function adaptiveTests(): Promise<void> {
 			on: (name: string, handler: unknown) => handlers.set(name, handler),
 		} as any,
 		createModelPreferenceStore(file),
+		createModelPreferenceStore(join(dir, "summary.json")),
 	);
 	const emit = (name: string, event: unknown = {}) => handlers.get(name)(event, actx);
-	const strategy = (value: string) => handlers.get("compaction-strategy").handler(value, actx);
+	const strategy = actions.setStrategy;
 	const idle = async (aborted = false) => {
 		emit("agent_settled", { type: "agent_settled", aborted });
 		await settle();
 	};
-	const preferenceCommand = (args: string) => handlers.get("compaction-model").handler(args, actx);
 	const before = (extra: Record<string, unknown> = {}) =>
 		emit("session_before_compact", {
 			reason: "threshold",
@@ -814,8 +791,7 @@ async function adaptiveTests(): Promise<void> {
 	// Reload clears the hybrid override and enables background work by default.
 	emit("session_shutdown");
 	emit("session_start");
-	await strategy("");
-	assert.match(notices.at(-1)!, /adaptive for this session/);
+	assert.equal(actions.strategy, "adaptive");
 	// Skips: below threshold, busy, queued input, disabled, unavailable, impractically small.
 	actx.usage = { tokens: 239_231, contextWindow: 272_000, percent: 88 };
 	await idle();
@@ -954,7 +930,8 @@ async function adaptiveTests(): Promise<void> {
 	manager.appendMessage(user("keep cycle") as any);
 	await idle();
 	let generated = calls.length;
-	await preferenceCommand("openai-codex/gpt-6.2-sol low fast");
+	actions.save(actx, solFast);
+	actions.setSummary(actx, null);
 	emit("model_select", { type: "model_select", model: big, previousModel: big, source: "set" });
 	await idle();
 	assert.equal(calls.length, generated);
@@ -993,7 +970,9 @@ async function adaptiveTests(): Promise<void> {
 		["conversation model", () => (actx.model = { ...big, id: "gpt-5.5" }), () => undefined],
 		[
 			"preference command",
-			() => preferenceCommand("openai-codex/gpt-6.2-sol high fast"),
+			async () => {
+				actions.save(actx, { ...solFast, thinkingLevel: "high" });
+			},
 			() => undefined,
 		],
 		[
@@ -1090,7 +1069,7 @@ async function adaptiveTests(): Promise<void> {
 	actx.scopedModels = [{ model: other }];
 	assert.equal(await before(), undefined);
 	assert.match(finishNative(), /native fallback.*cost unavailable.*Reason:/);
-	await preferenceCommand("clear");
+	actions.save(actx, null);
 	assert.equal(await before(), undefined);
 	assert.match(finishNative(), /"status":"native"/);
 }

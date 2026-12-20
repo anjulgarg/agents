@@ -18,6 +18,7 @@ import {
 import { subscribeProcessAnimation } from "./lib/animation-coordinator.ts";
 import { completeDirectRequest, type DirectCompleteFunction } from "./lib/direct-completion.ts";
 import {
+	preferenceRequestOptions,
 	resolvePreferredUtilityModel,
 	type ModelPreferenceChoice,
 	type ModelPreferenceStore,
@@ -264,7 +265,7 @@ export async function answerBtw(
 				{
 					signal,
 					maxTokens: MAX_OUTPUT_TOKENS,
-					reasoning: candidate.thinkingLevel === "off" ? undefined : candidate.thinkingLevel,
+					...preferenceRequestOptions(candidate),
 				},
 				options.complete,
 			);

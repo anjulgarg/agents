@@ -49,9 +49,9 @@ separate provider requests and are outside the parent invariant.
 
 ## Optional tool summaries
 
-Open `/compaction-model`, choose a model, then select **Tool output summaries** and confirm
-its destination. This global preference defaults to off and survives restarts. Changing the
-destination requires fresh confirmation. Toggle it off in the same menu or clear the model to
+Open `/foreman:settings` → **Tool summaries**, choose a model or **Compaction model**, and confirm
+the destination. The latter option requires a configured compaction model. This global preference defaults to off and survives restarts. Changing the
+destination requires fresh confirmation. Select **Off** in the same menu to
 revoke permission and cancel pending summary requests in this session. If the model is missing
 or unavailable, no summary request is made. The conversation model is never a fallback.
 
@@ -107,16 +107,16 @@ to close. Reopen to refresh. The inspector does not send prompts, run tools or s
 
 ## Compaction
 
-Pi owns when to compact and which messages to keep. `/compaction-model` shows the global preference.
-`/compaction-model openai-codex/gpt-6-luna medium fast` requests priority processing for summaries
-only, which can cost extra. `/compaction-model clear` restores Pi's active-model selection.
+Pi owns when to compact and which messages to keep. Open `/foreman:settings` → **Compaction model** to set the global preference.
+Selecting **fast** for a Codex model requests priority processing for compaction only, which can cost extra.
+Choose **Native** to restore Pi's active-model selection.
 
 Every session loading Foreman’s utility-model extension starts in `adaptive` mode. With a configured
 model it combines
 history and the unfinished turn into one summary request. It also masks large, repeated file reads in
 outgoing conversation requests, even without a configured model. Masking can break prompt caching.
 It does not delete transcript entries or prune the text Pi uses for summarization. See
-[architecture](architecture.md) for thresholds. Run `/compaction-strategy native` to disable all
+[architecture](architecture.md) for thresholds. Choose **Compaction strategy → native** in `/foreman:settings` to disable all
 optimizations for this session without clearing the model preference. Reload restores `adaptive`.
 
 With a compaction model set, adaptive mode also prepares a checkpoint while idle.
@@ -140,7 +140,7 @@ the stack:
 ## Compaction benchmark
 
 `scripts/benchmark-compaction.ts` compares Pi's native compaction with Foreman's experimental hybrid
-strategy (`/compaction-strategy hybrid`). Both strategies call Pi's public `compact()` with the same
+strategy (**Compaction strategy → hybrid** in `/foreman:settings`). Both strategies call Pi's public `compact()` with the same
 synthetic preparation, model, thinking level and speed. The hybrid side uses the same helpers as the
 extension. The script never reads sessions or saves benchmark outputs.
 

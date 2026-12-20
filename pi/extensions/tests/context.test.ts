@@ -950,9 +950,9 @@ async function diagnosticsTests(): Promise<void> {
 	});
 	assert(
 		"only suggest settings for unavailable summaries",
-		unavailable.some((h) => h.includes("/compaction-model")) &&
+		unavailable.some((h) => h.includes("/foreman:settings")) &&
 			!diagnosticHints({ ...diagnostics, compaction: undefined }).some((h) =>
-				h.includes("/compaction-model"),
+				h.includes("/foreman:settings"),
 			),
 		JSON.stringify(unavailable),
 	);
@@ -1166,7 +1166,11 @@ async function compactionTelemetryTests(): Promise<void> {
 			registerCommand: (name: string, command: unknown) => handlers.set(name, command),
 			on: (name: string, handler: unknown) => handlers.set(name, handler),
 		};
-		registerCompactionModel(pi as any, store);
+		const actions = registerCompactionModel(
+			pi as any,
+			store,
+			createModelPreferenceStore(join(dir, "summary.json")),
+		);
 		const ctx: any = {
 			model,
 			cwd: "/tmp",
@@ -1208,7 +1212,7 @@ async function compactionTelemetryTests(): Promise<void> {
 		};
 		assert("no telemetry before the session starts", read() === undefined, "");
 		handlers.get("session_start")({}, ctx);
-		await handlers.get("compaction-strategy").handler("adaptive", ctx);
+		actions.setStrategy("adaptive");
 		assert("telemetry answers once started", read()?.checkpoint === "none", JSON.stringify(read()));
 		await settle();
 		assert(
@@ -1282,7 +1286,7 @@ async function compactionTelemetryTests(): Promise<void> {
 		await settle();
 		assert("generating state is reported", read().checkpoint === "generating", "");
 		handlers.get("session_start")({}, ctx);
-		await handlers.get("compaction-strategy").handler("adaptive", ctx);
+		actions.setStrategy("adaptive");
 		release();
 		await new Promise((resolve) => setTimeout(resolve, 5));
 		t = read();
@@ -1295,7 +1299,7 @@ async function compactionTelemetryTests(): Promise<void> {
 		handlers.get("session_shutdown")({}, ctx);
 		assert("shutdown stops answering", read() === undefined, "");
 		handlers.get("session_start")({}, ctx);
-		await handlers.get("compaction-strategy").handler("adaptive", ctx);
+		actions.setStrategy("adaptive");
 		assert("a new session starts from zero", read().hits === 0 && read().discarded === 0, "");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

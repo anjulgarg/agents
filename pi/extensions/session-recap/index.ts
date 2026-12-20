@@ -10,6 +10,7 @@ import { Markdown, matchesKey, type Component, type TUI } from "@earendil-works/
 import { subscribeProcessAnimation } from "../lib/animation-coordinator.ts";
 import { completeDirectRequest, type DirectCompleteFunction } from "../lib/direct-completion.ts";
 import {
+	preferenceRequestOptions,
 	resolvePreferredUtilityModel,
 	type ModelPreferenceChoice,
 	type ModelPreferenceStore,
@@ -307,7 +308,7 @@ async function runRecap(
 						{
 							signal: loader.controller.signal,
 							maxTokens: 900,
-							reasoning: candidate.thinkingLevel === "off" ? undefined : candidate.thinkingLevel,
+							...preferenceRequestOptions(candidate),
 						},
 						options.complete,
 					);

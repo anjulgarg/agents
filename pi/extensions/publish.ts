@@ -10,7 +10,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { completeDirectRequest } from "./lib/direct-completion.ts";
-import { resolvePreferredUtilityModel, type ModelPreferenceChoice } from "./model-preference.ts";
+import {
+	preferenceRequestOptions,
+	resolvePreferredUtilityModel,
+	type ModelPreferenceChoice,
+} from "./model-preference.ts";
 
 // /git:publish - stage every change, draft a Conventional Commits message with the
 // codex backend, commit, and push to origin. On the default branch, ask whether
@@ -331,7 +335,7 @@ async function publish(args: string, ctx: PublishContext): Promise<void> {
 				candidate.model,
 				{ systemPrompt: DRAFT_INSTRUCTIONS, messages: [message] },
 				{
-					reasoning: candidate.thinkingLevel === "off" ? undefined : candidate.thinkingLevel,
+					...preferenceRequestOptions(candidate),
 					signal,
 				},
 			);

@@ -93,8 +93,19 @@ the receipt and their filters from the local package entry in `~/.pi/agent/setti
 
 The installer does not delete user-owned files. If an old direct copy remains at
 `~/.pi/agent/extensions/proactive-compaction.ts` or `~/.pi/agent/extensions/context-overflow-guard.ts`,
-remove it by hand. The saved `/compaction-model` choice in `~/.pi/agent/state/compaction-model.json`
-is no longer read and can be deleted. Restart Pi afterwards.
+remove it by hand. Restart Pi afterwards.
+
+## Consolidated Foreman settings
+
+After updating, reload Pi and open `/foreman:settings`. It replaces `/utility-model`, `/compaction-model` and
+`/compaction-strategy` without aliases. The utility-model extension still reads `utility-model.json`
+and `compaction-model.json` under `~/.pi/agent/state/`. No manual migration is required. Do not delete
+these files. Compaction strategy resets to adaptive on session replacement or reload.
+
+The optional `session-title-model.json` and `tool-summary-model.json` files live alongside those
+preferences. To revert, turn **Tool summaries** off before restoring an older extension and reloading
+Pi. Older versions ignore the new files and may still use approval stored in the compaction preference.
+If a preference is invalid or from a newer version, back it up and restore a compatible copy before editing.
 
 ## Retired tool loader and thinking filter
 

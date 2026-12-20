@@ -373,8 +373,6 @@ class PiEditor extends CustomEditor {
 
 	handleInput(data: string): void {
 		const editor = this as unknown as { autocompletePrefix?: string };
-		const acceptingCompactionArgument =
-			this.isShowingAutocomplete() && this.textBeforeCursor().startsWith("/compaction-model ");
 		const acceptingCommandName =
 			this.isShowingAutocomplete() && isSlashCommandNamePrefix(editor.autocompletePrefix);
 
@@ -412,7 +410,7 @@ class PiEditor extends CustomEditor {
 		// Chain into getArgumentCompletions so branch/worktree/model dropdowns
 		// appear without deleting and retyping the space.
 		if (
-			(acceptingCommandName || acceptingCompactionArgument) &&
+			acceptingCommandName &&
 			this.appKeybindings.matches(data, "tui.input.tab") &&
 			!this.isShowingAutocomplete() &&
 			this.textBeforeCursor().endsWith(" ")

@@ -14,7 +14,7 @@ import { join } from "node:path";
 
 import { formatSummaryOutput, resolveRipgrepPath, runGrepSummary } from "../lib/grep-summary.ts";
 import { registerCompactionModel } from "../lib/compaction-model.ts";
-import { requestedSummary } from "../lib/output-summary.ts";
+import { summaryTarget, requestedSummary } from "../lib/output-summary.ts";
 import minimalMode, { compactCommandLines, MinimalCommand } from "../minimal-mode.ts";
 
 initTheme();
@@ -657,15 +657,10 @@ assert(
 
 // Exercise the real Bash handler with a capture-only registry. No provider or settings access.
 {
-	let command: any;
 	let saved: any = null;
 	const handlers = new Map<string, any>();
 	const pi = {
 		events,
-		registerCommand: (name: string, c: any) => {
-			if (name === "compaction-model") command = c;
-			if (name === "output-model") throw Error("obsolete command");
-		},
 		on: (name: string, h: any) => handlers.set(name, h),
 	} as any;
 	const model = {
@@ -676,14 +671,24 @@ assert(
 		reasoning: false,
 	};
 	const other = { ...model, id: "new" };
-	let consent = true;
+
 	let prompts = 0;
-	registerCompactionModel(pi, {
-		read: () => ({ status: "configured", model: saved }),
-		write: (state) => {
-			saved = state;
+	let summaryState: any = { status: "missing" };
+	const actions = registerCompactionModel(
+		pi,
+		{
+			read: () => ({ status: "configured", model: saved }),
+			write: (state) => {
+				saved = state;
+			},
 		},
-	});
+		{
+			read: () => summaryState,
+			write: (model, inherit) => {
+				summaryState = { status: "configured", model, inherit };
+			},
+		},
+	);
 	const calls: any[] = [];
 	let failure = false;
 	const ctx = {
@@ -692,12 +697,6 @@ assert(
 		scopedModels: [],
 		ui: {
 			notify: () => {},
-			select: async (_: string, rows: string[]) =>
-				rows.find((r) => r.startsWith("Tool output summaries:")),
-			confirm: async () => {
-				prompts++;
-				return consent;
-			},
 		},
 		modelRegistry: {
 			getAvailable: () => [model, other],
@@ -730,19 +729,27 @@ assert(
 	};
 	const unconfigured = await execute(requested);
 	assert("summary status matches unavailable target", !summaryStats().available, "");
-	await command.handler("fake/extract off", ctx);
+	const set = (id: string) => actions.save(ctx, { provider: "fake", id, thinkingLevel: "off" });
+	const enable = () => {
+		const target = actions.setSummary(ctx, "inherit");
+		if (target) {
+			prompts++;
+			actions.setSummary(ctx, "inherit", summaryTarget(target));
+		}
+	};
+	set("extract");
 	const disabled = await execute(requested);
-	await command.handler("", ctx);
+	enable();
 	handlers.get("session_shutdown")();
 	handlers.get("session_start")({}, ctx);
-	consent = false;
-	await command.handler("fake/new off", ctx);
+
+	if (set("new")) prompts++;
 	assert(
 		"consent survives reload but cannot silently follow another model",
 		prompts === 2 && saved.id === "extract" && !!saved.toolSummaryTarget,
 		JSON.stringify(saved),
 	);
-	consent = true;
+
 	const exact = await execute(params);
 	await execute({ ...requested, command: "printf '%5996s' x" });
 	assert(
@@ -838,9 +845,9 @@ assert(
 		JSON.stringify(summaryStats()),
 	);
 	const pending = requestedSummary(pi, ctx, "job", requested)!;
-	await command.handler("", ctx);
+	actions.setSummary(ctx, null);
 	await pending(input);
-	await command.handler("", ctx);
+	enable();
 	const stale = requestedSummary(pi, ctx, "job", requested)!;
 	saved = null;
 	await stale(input);
