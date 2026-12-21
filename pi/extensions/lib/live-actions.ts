@@ -672,9 +672,8 @@ export class LiveActions {
 		const rows = overflow ? [undefined, ...actions] : actions;
 		return rows.flatMap((action, index) => {
 			const last = index === rows.length - 1;
-			const branch = last ? "└─ " : "├─ ";
-			const prefix = rows.length === 1 ? "  ⎿  " : `  ${branch}`;
-			const continuation = last ? "     " : "  │  ";
+			const prefix = last ? " ╰─  " : " ├─  ";
+			const continuation = last ? "     " : " │   ";
 			if (action?.failed === false && (action.kind === "edit" || action.kind === "write"))
 				return fileLines(action, width, prefix, continuation, theme);
 			let line: string;

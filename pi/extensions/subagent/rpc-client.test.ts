@@ -160,7 +160,7 @@ try {
 	check(
 		"real RPC events drive the shared live panel until settlement",
 		livePanel.includes("Reading files") &&
-			livePanel.includes("⎿  ✓ /workspace/test.ts") &&
+			livePanel.includes("╰─  ✓ /workspace/test.ts") &&
 			livePanel.includes("test.ts") &&
 			!child.activity.step,
 		livePanel,

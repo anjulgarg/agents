@@ -280,7 +280,7 @@ flower remains independent of the inline tree.
 
 ```text
  ● Running authentication tests… · 2s
-  ⎿  $ npm test -- auth.test.ts
+ ╰─  $ npm test -- auth.test.ts
 
  Steering: Include the sign-out flow too.
  ✽ Verifying sign-in… (8s · 12s total · ↓ 302 tokens · ↑ 5k tokens · medium effort)
@@ -299,12 +299,11 @@ file paths wrap at directory boundaries where possible.
 
 ```text
  ● Making 1 edit +2 −1, running 2 shell commands… · 4s
-  ├─ ✓ scratchpad.md +2 −1
-  └─ $ sleep 5 && cat scratchpad.md
+ ├─  ✓ scratchpad.md +2 −1
+ ╰─  $ sleep 5 && cat scratchpad.md
 ```
 
-Up to four children are visible, muted except for green additions and red removals. A single child uses `⎿`; multiple children use
-connected `├─` and `└─` branches. Active operations take priority over completed results. The tree
+Up to four children are visible, muted except for green additions and red removals. The final or only child uses `╰─`; earlier children use `├─`. Active operations take priority over completed results. The tree
 tracks calls from the first assistant snapshot that includes them, even when several arrive together.
 Paths and labels update in place. Elapsed time includes argument generation, but not earlier thinking.
 A collapsed foreground preview that can be shown but has not rendered can yield for its first

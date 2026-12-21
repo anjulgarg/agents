@@ -1254,10 +1254,10 @@ fire("agent_settled");
 			workingMessages.at(-1) === "Waiting… (<0.1s · ↓ 0 tokens · ↑ 0 tokens · medium effort)" &&
 			rows().length === 2 &&
 			rows()[0]?.includes("● Reading file… · <0.1s") &&
-			rows()[1]?.includes("⎿"),
+			rows()[1]?.indexOf("╰─") === rows()[0]?.indexOf("●"),
 		text(),
 	);
-	assert("the file path sits below the operation", text().includes("⎿ src/auth.ts"), text());
+	assert("the file path sits below the operation", text().includes("╰─ src/auth.ts"), text());
 	start("a", "read", { path: "src/auth.ts" });
 	assert(
 		"a partial announcement and an active file never replace the fixed label",
@@ -1283,7 +1283,7 @@ fire("agent_settled");
 	});
 	assert(
 		"streaming shows completed words but not the unfinished argument",
-		text().includes("└─ $ python3 -c …") && !text().includes("sensitive"),
+		text().includes("╰─ $ python3 -c …") && !text().includes("sensitive"),
 		text(),
 	);
 	emit("message_update", {
@@ -1302,7 +1302,7 @@ fire("agent_settled");
 	});
 	assert(
 		"complete commands appear before execution and take priority over the label",
-		text().includes("└─ $ npm run typecheck") &&
+		text().includes("╰─ $ npm run typecheck") &&
 			rows(36).at(-1)?.includes("npm run typecheck") === true,
 		text(),
 	);
@@ -1311,7 +1311,7 @@ fire("agent_settled");
 		"compact shell preview retains the short action list",
 		rows().length === 4 &&
 			text().includes("Type check") &&
-			text().includes("└─ $ npm run typecheck"),
+			text().includes("╰─ $ npm run typecheck"),
 		text(),
 	);
 	start("e", "bash", {
@@ -1326,7 +1326,7 @@ fire("agent_settled");
 				.map((line) => line.trim())
 				.join(" ")
 				.includes("running 2 shell commands · Running tests") &&
-			text().includes("└─ $ npm test") &&
+			text().includes("╰─ $ npm test") &&
 			!text().includes("typecheck") &&
 			rows(64).at(-1)?.endsWith("界") === true &&
 			rows(25).at(-1)?.endsWith("…") === true &&
@@ -1340,7 +1340,7 @@ fire("agent_settled");
 			text().includes("Reading 2 files") &&
 			text().includes("✓ src/auth.ts") &&
 			text().includes("+2 −1") &&
-			text().includes("└─ $ npm run typecheck · 1 failed"),
+			text().includes("╰─ $ npm run typecheck · 1 failed"),
 		text(),
 	);
 	finish("d", "bash");
@@ -1357,7 +1357,7 @@ fire("agent_settled");
 		rows().length === 3 &&
 			!text().includes("[command hidden]") &&
 			!text().includes("do-not-show") &&
-			rows().at(-1)?.includes("└─ ✓ src/auth.ts") === true,
+			rows().at(-1)?.includes("╰─  ✓ src/auth.ts") === true,
 		text(),
 	);
 	finish("f", "bash");
@@ -1415,7 +1415,7 @@ fire("agent_settled");
 	for (let n = 0; n < 6; n++) start(`extra-${n}`, "external_tool", { label: `Checking ${n}` });
 	assert(
 		"active labels have priority with overflow and width limits",
-		rows().filter((line) => line.match(/[├└]─/)).length === 4 &&
+		rows().filter((line) => line.match(/[├╰]─/)).length === 4 &&
 			text().includes("+ 3 more running") &&
 			text().includes("Checking 5") &&
 			rows(9).every((row) => visibleWidth(row) <= 9),
@@ -1426,7 +1426,7 @@ fire("agent_settled");
 	emit("ui_prompt_end");
 	assert(
 		"activity returns after the prompt",
-		rows().filter((line) => line.match(/[├└]─/)).length === 4,
+		rows().filter((line) => line.match(/[├╰]─/)).length === 4,
 		text(),
 	);
 	emit("agent_settled");
@@ -1478,7 +1478,7 @@ fire("agent_settled");
 	assert(
 		"one summary replaces the stale command and standalone job entries",
 		text().trim() ===
-			"● Ran 1 shell command, finished 2 background jobs\n ├─ ✗ Published build · 0.3s\n └─ ✓ Stress test · 0.9s" &&
+			"● Ran 1 shell command, finished 2 background jobs\n ├─ ✗ Published build · 0.3s\n ╰─ ✓ Stress test · 0.9s" &&
 			!panel.appended.some((x) => x.type === JOB_OUTCOME_ENTRY_TYPE),
 		text(),
 	);
@@ -1560,7 +1560,7 @@ fire("agent_settled");
 	});
 	assert(
 		"coalesced file calls both appear before execution",
-		text().includes("├─ two.ts") && text().includes("└─ three.ts"),
+		text().includes("├─ two.ts") && text().includes("╰─ three.ts"),
 		text(),
 	);
 	for (const [id, name] of [
@@ -1689,7 +1689,7 @@ fire("agent_settled");
 		bright !== dim &&
 			slot.render(80)[1] !== dim &&
 			workingMessages.at(-1)?.startsWith("Waiting…") === true &&
-			text().trim() === "● Running authentication tests… · 2s\n ⎿ $ npm test -- auth.test.ts",
+			text().trim() === "● Running authentication tests… · 2s\n ╰─ $ npm test -- auth.test.ts",
 		JSON.stringify({ bright, dim, rows: rows() }),
 	);
 	emit("ui_prompt_start");
@@ -1746,8 +1746,9 @@ fire("agent_settled");
 		"the next batch starts at zero with real diff totals and one command child",
 		rows()[0]?.trim() === "● Making 1 edit +2 −1, running 2 shell commands… · <0.1s" &&
 			rows().length === 3 &&
-			rows()[1]?.startsWith("  ├─ ✓ scratchpad.md +2 −1") === true &&
-			rows()[2]?.startsWith("  └─ $ sleep 5 && cat scratchpad.md") === true,
+			rows()[0]?.startsWith(" ●") &&
+			rows()[1]?.startsWith(" ├─  ✓ scratchpad.md +2 −1") === true &&
+			rows()[2]?.startsWith(" ╰─  $ sleep 5 && cat scratchpad.md") === true,
 		text(),
 	);
 	finish("one", "bash");
@@ -1756,7 +1757,7 @@ fire("agent_settled");
 	start("unlabelled", "bash", { command: "echo ready" });
 	assert(
 		"unlabelled commands use a generic heading",
-		text().includes("● Running shell command… · <0.1s") && text().includes("⎿ $ echo ready"),
+		text().includes("● Running shell command… · <0.1s") && text().includes("╰─ $ echo ready"),
 		text(),
 	);
 	finish("unlabelled", "bash");
@@ -2083,7 +2084,7 @@ fire("agent_settled");
 	});
 	assert(
 		"a finished shell call does not displace the active research label",
-		frame().title === args.label && frame().rows[0].trim() === "├─ 4 queries",
+		frame().title === args.label && frame().rows[0].trim() === "├─  4 queries",
 		JSON.stringify(frame()),
 	);
 	const local = new LiveActions(() => 0);
@@ -2227,12 +2228,12 @@ for (const toolName of ["bash", "codex_web_search", "ollama_web_search"]) {
 	assert(
 		"wide paths and search text wrap under connected branches",
 		lines.length === 10 &&
-			lines[1].startsWith("  │  ") &&
+			lines[1].startsWith(" │   ") &&
 			lines
 				.slice(0, 5)
 				.map((line) => line.slice(5))
 				.join("") === path &&
-			lines[5].startsWith("  └─ ") &&
+			lines[5].startsWith(" ╰─  ") &&
 			lines
 				.slice(5)
 				.map((line) => line.slice(5))
@@ -2268,7 +2269,7 @@ for (const toolName of ["bash", "codex_web_search", "ollama_web_search"]) {
 	const lines = tree.render(80, mutedTheme);
 	assert(
 		"all child states use one muted color and connected branches",
-		lines.join("\n") === "  ├─ ✓ ok.ts\n  ├─ ✗ bad.ts\n  └─ live.ts" &&
+		lines.join("\n") === " ├─  ✓ ok.ts\n ├─  ✗ bad.ts\n ╰─  live.ts" &&
 			colors.join() === "muted,muted,muted",
 		JSON.stringify({ lines, colors }),
 	);
@@ -2307,20 +2308,20 @@ for (const toolName of ["bash", "codex_web_search", "ollama_web_search"]) {
 	assert(
 		"per-file counts fit exactly, use diff colors and omit zeros",
 		wide.join("\n") ===
-			"  ├─ ✓ src/lib/界.ts +2 −1\n  ├─ ✓ drop.ts −1\n  ├─ ✓ add.ts +1\n  └─ ✓ empty.ts" &&
+			" ├─  ✓ src/lib/界.ts +2 −1\n ├─  ✓ drop.ts −1\n ├─  ✓ add.ts +1\n ╰─  ✓ empty.ts" &&
 			colors.join() === "toolDiffAdded:+2,toolDiffRemoved:−1,toolDiffRemoved:−1,toolDiffAdded:+1",
 		JSON.stringify({ wide, colors }),
 	);
 	const narrow = tree.render(25, palette);
 	assert(
 		"a count pair moves together when one column short",
-		narrow[0] === "  ├─ ✓ src/lib/界.ts" && narrow[1] === "  │    +2 −1",
+		narrow[0] === " ├─  ✓ src/lib/界.ts" && narrow[1] === " │     +2 −1",
 		narrow.join("\n"),
 	);
 	const compact = tree.render(16, palette);
 	assert(
 		"wrapping prefers directory boundaries and reflows on resize",
-		compact.slice(0, 3).join("\n") === "  ├─ ✓ src/lib/\n  │    界.ts\n  │    +2 −1" &&
+		compact.slice(0, 3).join("\n") === " ├─  ✓ src/lib/\n │     界.ts\n │     +2 −1" &&
 			tree.render(26, palette).join() === wide.join(),
 		compact.join("\n"),
 	);
