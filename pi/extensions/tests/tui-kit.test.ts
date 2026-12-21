@@ -498,6 +498,21 @@ function testShimmerGradientQuality(): void {
 	for (let now = 0; now < 4_000; now += 25) {
 		scan.push(Math.max(...shimmerLuminance(renderSynchronizedShimmerLine(line, 80, theme, now))));
 	}
+	const gray = {
+		fg: (name: string, text: string) =>
+			name === "muted" ? `\x1b[38;2;148;148;148m${text}\x1b[39m` : text,
+	};
+	const strong = shimmerLuminance(
+		renderSynchronizedShimmerLine(line, 80, { ...gray, shimmerContrast: "strong" }, 625),
+	);
+	const normal = shimmerLuminance(renderSynchronizedShimmerLine(line, 80, gray, 625));
+	assert(
+		"strong shimmer reaches white over a wider band without changing the resting gray",
+		Math.max(...strong) > 0.99 &&
+			Math.min(...strong) === Math.min(...normal) &&
+			strong.filter((level) => level > 0.8).length > normal.filter((level) => level > 0.8).length,
+		JSON.stringify({ strong, normal }),
+	);
 	const restFrames = scan.filter((top) => top === 0).length;
 	assert(
 		"the sweep is a single smooth band that dims with amplitude and rests",

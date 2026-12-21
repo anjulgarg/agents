@@ -747,7 +747,7 @@ function testSubagentDashboard(): void {
 		"thread: pins parent animation, elapsed time and compact action above editor",
 		announcedWorking > locate("Transcript row 59") &&
 			locate("● Reading tooling.ts") < announcedWorking &&
-			locate("╰─  /src/tooling.ts") > 0 &&
+			locate("╰─  Read   /src/tooling.ts") > 0 &&
 			announcedWorking < edit &&
 			announcedLines[announcedWorking]?.startsWith(" ") &&
 			/\(1[2-4]s · ↓ 0 tokens · ↑ 0 tokens · low effort\)/.test(
@@ -975,9 +975,10 @@ function testSubagentDashboard(): void {
 	});
 	const preview = () => stream.renderActions(120, fakeTheme).join("\n");
 	check(
-		"thread: streamed preview uses the parent tree and hides unfinished words",
+		"thread: streamed preview shows Bash preparation without partial commands",
 		preview().includes("Inspect workspace") &&
-			preview().includes("$ git …") &&
+			preview().includes("Bash   Writing command…") &&
+			!preview().includes("$ git") &&
 			stream.tokens.currentSentEstimate === 5000,
 		preview(),
 	);
@@ -998,7 +999,7 @@ function testSubagentDashboard(): void {
 	});
 	check(
 		"thread: preview and execution share one finished row",
-		preview().includes("✓ $ git status"),
+		preview().includes("Bash   $ git status"),
 		preview(),
 	);
 	start();

@@ -39,6 +39,8 @@ export type ToolActivityTheme = {
 	 * When omitted the ramp is probed from `fg("muted")` and `fg("text")`.
 	 */
 	shimmerRamp?: readonly [string, string];
+	/** Broader band with a high-contrast peak for live status indicators. */
+	shimmerContrast?: "strong";
 };
 
 export type ToolActivityRenderContext = {
@@ -344,8 +346,13 @@ function buildShimmerPalette(theme: ToolActivityTheme): ShimmerPalette | undefin
 		probeThemeColor(theme, "muted") ??
 		probeThemeColor(theme, "dim");
 	if (!base) return undefined;
-	const peak =
-		(ramp && parseHexColor(ramp[1])) ?? probeThemeColor(theme, "text") ?? highlightFor(base);
+	const peak: Rgb =
+		(ramp && parseHexColor(ramp[1])) ??
+		(theme.shimmerContrast === "strong"
+			? relativeLuminance(base) > 0.62
+				? [0, 0, 0]
+				: [255, 255, 255]
+			: (probeThemeColor(theme, "text") ?? highlightFor(base)));
 	const sequences: string[] = [];
 	for (let step = 0; step <= SHIMMER_LEVELS; step++) {
 		const color = mixColors(base, peak, step / SHIMMER_LEVELS);
@@ -527,10 +534,12 @@ export function renderSynchronizedShimmerLine(
 		1,
 		characters.reduce((total, item) => total + item.width, 0),
 	);
-	const radius = Math.min(
-		SHIMMER_BAND_MAX_COLUMNS,
-		Math.max(SHIMMER_BAND_MIN_COLUMNS, contentWidth * SHIMMER_BAND_RATIO),
-	);
+	const radius =
+		(theme.shimmerContrast === "strong" ? 1.5 : 1) *
+		Math.min(
+			SHIMMER_BAND_MAX_COLUMNS,
+			Math.max(SHIMMER_BAND_MIN_COLUMNS, contentWidth * SHIMMER_BAND_RATIO),
+		);
 	const center = sweepCenter(now, contentWidth, radius);
 	const palette = shimmerPalette(theme);
 	return palette

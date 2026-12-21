@@ -302,24 +302,25 @@ file paths wrap at directory boundaries where possible.
 
 ```text
  ● Making 1 edit +2 −1, running 2 shell commands… · 4s
- ├─  ✓ scratchpad.md +2 −1
- ╰─  $ sleep 5 && cat scratchpad.md
+ ├─  Edit   scratchpad.md +2 −1
+ ╰─  Bash   $ sleep 5 && cat scratchpad.md
 ```
 
-Up to four children are visible, muted except for green additions and red removals. The final or only child uses `╰─`; earlier children use `├─`. Active operations take priority over completed results. The tree
+Up to four children are visible. A muted five-character tool name and two spaces precede each detail.
+Wrapped lines align with the detail. Below 20 columns the tree drops tool names to preserve content.
+Running tool names and details share a broad, high-contrast 1.5-second shimmer, including on wrapped lines. The tree reuses existing redraws at most once per 100 ms for the effect, without another timer. Calls finishing within 220 ms skip the shimmer. Queued rows are dim. Branches and finished rows stay muted, except for green additions and red removals. The final or only child uses `╰─`; earlier children use `├─`. Active operations take priority over completed results. The tree
 tracks calls from the first assistant snapshot that includes them, even when several arrive together.
 Paths and labels update in place. Elapsed time includes argument generation, but not earlier thinking.
 A collapsed foreground preview that can be shown but has not rendered can yield for its first
 frame (up to 40 ms). Expanded output and previews that are hidden or already painted do not wait.
-Only execution results produce `✓` or `✗`. Ctrl+O shows individual calls and results instead of the
+Rows omit status icons. Individual failures use `Failed:` and background jobs show non-success outcomes beside the label. Ctrl+O shows individual calls and results instead of the
 live tree. Toggling details does not add status lines to the transcript.
 
-Bash previews the command as it streams, withholding the unfinished word. Except for completed edits and writes, each child detail wraps to the terminal width for up to five lines. Only overflow beyond the fifth line is truncated.
-Consecutive Bash calls reuse one row. The heading distinguishes commands being prepared, queued,
-or running. In a Bash-only batch the heading and command can stay paired for 1,000 ms while other
+Bash shows `Writing command…` while arguments stream, then previews the complete command. Except for completed edits and writes, each child detail wraps to the terminal width for up to five lines. Only overflow beyond the fifth line is truncated.
+Consecutive Bash calls reuse one row. A single labeled command keeps its intent in the heading during preparation. Queued commands and parallel command counts remain explicit. In a Bash-only batch the heading and command can stay paired for 1,000 ms while other
 previews arrive. A running command takes priority over those previews as soon as execution begins.
 Failures, masked previews, and the final answer also bypass the hold. A completed
-batch reads `Ran 4 commands` or `Ran 4 commands · 1 failed`. Common credential patterns suppress the
+batch reads `Ran 4 commands` or includes the failure count, as in `Ran 4 commands · 1 failed`. Common credential patterns suppress the
 entire command child, leaving the heading without a placeholder. This is best effort: do not put secrets in commands or labels. Tool history is unchanged.
 
 Successful Bash-only groups show just `Ran N shell commands`. Mixed batches and failures keep

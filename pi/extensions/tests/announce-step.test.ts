@@ -1257,7 +1257,7 @@ fire("agent_settled");
 			rows()[1]?.indexOf("╰─") === rows()[0]?.indexOf("●"),
 		text(),
 	);
-	assert("the file path sits below the operation", text().includes("╰─ src/auth.ts"), text());
+	assert("the file path sits below the operation", text().includes("╰─ Read src/auth.ts"), text());
 	start("a", "read", { path: "src/auth.ts" });
 	assert(
 		"a partial announcement and an active file never replace the fixed label",
@@ -1282,8 +1282,8 @@ fire("agent_settled");
 		label: "Fix live file and response timing",
 	});
 	assert(
-		"streaming shows completed words but not the unfinished argument",
-		text().includes("╰─ $ python3 -c …") && !text().includes("sensitive"),
+		"streaming shows the Bash preparation row without partial arguments",
+		text().includes("╰─ Bash Writing command…") && !text().includes("sensitive"),
 		text(),
 	);
 	emit("message_update", {
@@ -1302,7 +1302,7 @@ fire("agent_settled");
 	});
 	assert(
 		"complete commands appear before execution and take priority over the label",
-		text().includes("╰─ $ npm run typecheck") &&
+		text().includes("╰─ Bash $ npm run typecheck") &&
 			rows(36).at(-1)?.includes("npm run typecheck") === true,
 		text(),
 	);
@@ -1311,7 +1311,7 @@ fire("agent_settled");
 		"compact shell preview retains the short action list",
 		rows().length === 4 &&
 			text().includes("Type check") &&
-			text().includes("╰─ $ npm run typecheck"),
+			text().includes("╰─ Bash $ npm run typecheck"),
 		text(),
 	);
 	start("e", "bash", {
@@ -1326,7 +1326,7 @@ fire("agent_settled");
 				.map((line) => line.trim())
 				.join(" ")
 				.includes("running 2 shell commands · Running tests") &&
-			text().includes("╰─ $ npm test") &&
+			text().includes("╰─ Bash $ npm test") &&
 			!text().includes("typecheck") &&
 			rows(64).at(-1)?.endsWith("界") === true &&
 			rows(25).at(-1)?.endsWith("…") === true &&
@@ -1338,15 +1338,15 @@ fire("agent_settled");
 		"an out-of-order failure returns to the remaining command",
 		rows().length === 4 &&
 			text().includes("Reading 2 files") &&
-			text().includes("✓ src/auth.ts") &&
+			text().includes("src/auth.ts") &&
 			text().includes("+2 −1") &&
-			text().includes("╰─ $ npm run typecheck · 1 failed"),
+			text().includes("╰─ Bash $ npm run typecheck · 1 failed"),
 		text(),
 	);
 	finish("d", "bash");
 	assert(
-		"one batch counts calls, not deltas, and retains failures",
-		text().includes("✗ Ran 2 commands · 1 failed") && !text().includes("npm"),
+		"a mixed batch counts calls, not deltas, and shows failures without a status icon",
+		text().includes("╰─ Bash Ran 2 commands · 1 failed") && !text().includes("npm"),
 		text(),
 	);
 	start("f", "bash", {
@@ -1357,7 +1357,7 @@ fire("agent_settled");
 		rows().length === 3 &&
 			!text().includes("[command hidden]") &&
 			!text().includes("do-not-show") &&
-			rows().at(-1)?.includes("╰─  ✓ src/auth.ts") === true,
+			rows().at(-1)?.includes("╰─  Edit   src/auth.ts") === true,
 		text(),
 	);
 	finish("f", "bash");
@@ -1372,14 +1372,14 @@ fire("agent_settled");
 	finish("f2", "bash");
 	assert(
 		"a non-shell operation splits batches; a single command keeps its preview",
-		text().includes("✓ $ git status") && text().includes("Ran 3 commands"),
+		text().includes("$ git status") && text().includes("Ran 3 commands"),
 		text(),
 	);
 	start("f3", "bash", { command: "git diff" });
 	finish("f3", "bash");
 	assert(
 		"successful batch has one compact summary",
-		text().includes("✓ Ran 2 commands") && !text().includes("git diff"),
+		text().includes("╰─ Bash Ran 2 commands") && !text().includes("git diff"),
 		text(),
 	);
 	start("g", "job", { label: "Build" });
@@ -1389,7 +1389,7 @@ fire("agent_settled");
 	emit(JOB_FINISHED_EVENT, failedJob);
 	assert(
 		"completion joins the foreground tree before result retrieval",
-		text().includes("✗ Build · 8.1s") && !widget,
+		text().includes("Build · failed · 8.1s") && !widget,
 		text(),
 	);
 	emit(JOB_FINISHED_EVENT, failedJob);
@@ -1407,8 +1407,8 @@ fire("agent_settled");
 	finish("edit-2", "edit", true, { diff: "+1 not applied" });
 	assert(
 		"recent writes and edits stay separate and failed edits show no counts",
-		text().includes("✓ tests/one.ts +2") &&
-			text().includes("✗ src/two.ts") &&
+		text().includes("tests/one.ts +2") &&
+			text().includes("Failed: src/two.ts") &&
 			!text().includes("+1"),
 		text(),
 	);
@@ -1443,7 +1443,7 @@ fire("agent_settled");
 	});
 	assert(
 		"idle completion borrows one temporary tree",
-		rows().length === 2 && text().includes("✓ Type checking · 4.2s"),
+		rows().length === 2 && text().includes("Type checking · 4.2s"),
 		text(),
 	);
 	emit("agent_start");
@@ -1451,7 +1451,7 @@ fire("agent_settled");
 	start("wake", "bash", { label: "Checking the package", command: "npm test" });
 	assert(
 		"wake moves the same tree into the foreground",
-		!widget && text().includes("✓ Type checking · 4.2s") && text().includes("$ npm test"),
+		!widget && text().includes("Type checking · 4.2s") && text().includes("$ npm test"),
 		text(),
 	);
 	finish("wake", "bash");
@@ -1478,7 +1478,7 @@ fire("agent_settled");
 	assert(
 		"one summary replaces the stale command and standalone job entries",
 		text().trim() ===
-			"● Ran 1 shell command, finished 2 background jobs\n ├─ ✗ Published build · 0.3s\n ╰─ ✓ Stress test · 0.9s" &&
+			"● Ran 1 shell command, finished 2 background jobs\n ├─ Job Published build · failed · 0.3s\n ╰─ Job Stress test · 0.9s" &&
 			!panel.appended.some((x) => x.type === JOB_OUTCOME_ENTRY_TYPE),
 		text(),
 	);
@@ -1494,7 +1494,7 @@ fire("agent_settled");
 	finish("new", "grep");
 	assert(
 		"next run has no stale actions",
-		rows().length === 2 && text().includes("✓ Project"),
+		rows().length === 2 && text().includes("Project"),
 		text(),
 	);
 	const prior = slot;
@@ -1519,7 +1519,7 @@ fire("agent_settled");
 	finish("w", "write");
 	assert(
 		"the same row transitions to written",
-		rows().length === 2 && text().includes("✓ src/new.ts +1"),
+		rows().length === 2 && text().includes("src/new.ts +1"),
 		text(),
 	);
 	const answer = (value: string) =>
@@ -1560,7 +1560,7 @@ fire("agent_settled");
 	});
 	assert(
 		"coalesced file calls both appear before execution",
-		text().includes("├─ two.ts") && text().includes("╰─ three.ts"),
+		text().includes("├─ Edit two.ts") && text().includes("╰─ Write three.ts"),
 		text(),
 	);
 	for (const [id, name] of [
@@ -1689,7 +1689,7 @@ fire("agent_settled");
 		bright !== dim &&
 			slot.render(80)[1] !== dim &&
 			workingMessages.at(-1)?.startsWith("Waiting…") === true &&
-			text().trim() === "● Running authentication tests… · 2s\n ╰─ $ npm test -- auth.test.ts",
+			text().trim() === "● Running authentication tests… · 2s\n ╰─ Bash $ npm test -- auth.test.ts",
 		JSON.stringify({ bright, dim, rows: rows() }),
 	);
 	emit("ui_prompt_start");
@@ -1747,8 +1747,8 @@ fire("agent_settled");
 		rows()[0]?.trim() === "● Making 1 edit +2 −1, running 2 shell commands… · <0.1s" &&
 			rows().length === 3 &&
 			rows()[0]?.startsWith(" ●") &&
-			rows()[1]?.startsWith(" ├─  ✓ scratchpad.md +2 −1") === true &&
-			rows()[2]?.startsWith(" ╰─  $ sleep 5 && cat scratchpad.md") === true,
+			rows()[1]?.startsWith(" ├─  Edit   scratchpad.md +2 −1") === true &&
+			rows()[2]?.startsWith(" ╰─  Bash   $ sleep 5 && cat scratchpad.md") === true,
 		text(),
 	);
 	finish("one", "bash");
@@ -1757,7 +1757,7 @@ fire("agent_settled");
 	start("unlabelled", "bash", { command: "echo ready" });
 	assert(
 		"unlabelled commands use a generic heading",
-		text().includes("● Running shell command… · <0.1s") && text().includes("╰─ $ echo ready"),
+		text().includes("● Running shell command… · <0.1s") && text().includes("╰─ Bash $ echo ready"),
 		text(),
 	);
 	finish("unlabelled", "bash");
@@ -1898,7 +1898,7 @@ fire("agent_settled");
 	screen.renderNow();
 	assert(
 		"Pi completes the same batch including preparation time",
-		output.includes("✓ src/output.ts") && output.includes("made 1 edit") && output.includes("2s"),
+		output.includes("src/output.ts") && output.includes("made 1 edit") && output.includes("2s"),
 		output,
 	);
 	// A provider can also send all arguments at message_end without any deltas.
@@ -1923,7 +1923,7 @@ fire("agent_settled");
 				"the entire buffered edit batch arrives before the first edit runs",
 				output.includes("Making 4 edits") &&
 					edits.every((e) => output.includes(e.arguments.path)) &&
-					!output.includes("✓"),
+					!output.includes("+2 −1"),
 				output,
 			);
 			output = "";
@@ -1938,7 +1938,7 @@ fire("agent_settled");
 	assert(
 		"the four edits show individual counts and a batch total in Pi",
 		output.includes("Made 4 edits +8 −4") &&
-			edits.every((e) => output.includes(`✓ ${e.arguments.path} +2 −1`)),
+			edits.every((e) => output.includes(`${e.arguments.path} +2 −1`)),
 		output,
 	);
 	const expandedRead = {
@@ -2084,7 +2084,7 @@ fire("agent_settled");
 	});
 	assert(
 		"a finished shell call does not displace the active research label",
-		frame().title === args.label && frame().rows[0].trim() === "├─  4 queries",
+		frame().title === args.label && frame().rows[0].trim() === "├─  Web    4 queries",
 		JSON.stringify(frame()),
 	);
 	const local = new LiveActions(() => 0);
@@ -2100,7 +2100,7 @@ for (const toolName of ["bash", "codex_web_search", "ollama_web_search"]) {
 	const actions = new LiveActions(() => 0);
 	const label = "Checking the latest browser compatibility information";
 	actions.preview("long-label", toolName, { label });
-	const heading = actions.heading().replace(/ · preparing$/, "");
+	const heading = actions.heading();
 	actions.end({
 		type: "tool_execution_end",
 		toolCallId: "long-label",
@@ -2121,17 +2121,12 @@ for (const toolName of ["bash", "codex_web_search", "ollama_web_search"]) {
 	const label = "Verifying the production build";
 	const command = "set -eo pipefail; npm run build && npm test";
 	bash.preview("build", "bash", { label });
-	assert(
-		"the heading is available before the command",
-		bash.heading() === `${label} · preparing`,
-		bash.heading(),
-	);
+	assert("the heading is available before the command", bash.heading() === label, bash.heading());
 	bash.preview("build", "bash", { command });
 	const preview = () => bash.render(80, theme as any)[0];
 	assert(
-		"streamed shell setup does not hide the rest of the command or drop its label",
-		bash.heading() === `${label} · preparing` &&
-			preview().includes("$ set -eo pipefail; npm run build && npm …"),
+		"streamed shell setup keeps intent separate from command preparation",
+		bash.heading() === label && preview() === " ╰─  Bash   Writing command…",
 		preview(),
 	);
 	bash.start({
@@ -2145,7 +2140,7 @@ for (const toolName of ["bash", "codex_web_search", "ollama_web_search"]) {
 		preview().endsWith(command) &&
 			bash
 				.render(32, theme as any)
-				.map((line) => line.slice(5))
+				.map((line) => line.slice(12))
 				.join("") === `$ ${command}`,
 		preview(),
 	);
@@ -2165,7 +2160,7 @@ for (const toolName of ["bash", "codex_web_search", "ollama_web_search"]) {
 	bash.preview("next", "bash", { command: "set -e; curl --password HIDDEN_TEST example" });
 	assert(
 		"the phase fills in for late labels and sensitive partials are hidden",
-		bash.heading("Checking service health") === "Checking service health · preparing" &&
+		bash.heading("Checking service health") === "Checking service health" &&
 			bash.frame(80, theme as any).rows.length === 0 &&
 			bash.waitForFrame("next") === undefined,
 		bash.heading(),
@@ -2197,6 +2192,20 @@ for (const toolName of ["bash", "codex_web_search", "ollama_web_search"]) {
 	}
 }
 {
+	const tree = new LiveActions(() => 0);
+	tree.preview("files", "find", { pattern: "*.ts" });
+	tree.preview("folder", "ls", { path: "src/" });
+	tree.preview("match", "grep", { pattern: "Plan" });
+	tree.preview("search", "codex_web_search", { query: "test" });
+	const lines = tree.render(80, theme as any);
+	assert(
+		"mixed searches keep distinct tool names and align their details",
+		lines.join("\n") ===
+			" ├─  Find   *.ts\n ├─  List   src/\n ├─  Grep   Plan\n ╰─  Web    1 query",
+		lines.join("\n"),
+	);
+}
+{
 	const wrapped = new LiveActions(() => 0);
 	const preview = (size: number) => {
 		wrapped.preview(
@@ -2205,38 +2214,39 @@ for (const toolName of ["bash", "codex_web_search", "ollama_web_search"]) {
 			{ label: "Testing boundaries", command: "x".repeat(size) },
 			true,
 		);
-		return wrapped.render(125, theme as any);
+		return wrapped.render(132, theme as any);
 	};
 	const exact = preview(598);
 	assert(
 		"a command occupying all five lines is not clipped at 512 characters",
-		exact.length === 5 && exact.map((line) => line.slice(5)).join("") === "$ " + "x".repeat(598),
+		exact.length === 5 && exact.map((line) => line.slice(12)).join("") === "$ " + "x".repeat(598),
 		exact.join("\n"),
 	);
 	const overflow = preview(599);
 	assert(
 		"only the fifth line truncates",
 		overflow.length === 5 &&
-			overflow.every((line, i) => visibleWidth(line) === 125 && line.endsWith("…") === (i === 4)),
+			overflow.every((line, i) => visibleWidth(line) === 132 && line.endsWith("…") === (i === 4)),
 		overflow.join("\n"),
 	);
 	const mixed = new LiveActions(() => 0);
 	const path = "dir/" + "界".repeat(35) + "/foo.ts";
 	mixed.preview("path", "read", { path });
 	mixed.preview("pattern", "grep", { pattern: "z".repeat(99) });
-	const lines = mixed.render(25, theme as any);
+	const lines = mixed.render(32, theme as any);
 	assert(
 		"wide paths and search text wrap under connected branches",
 		lines.length === 10 &&
-			lines[1].startsWith(" │   ") &&
+			lines[0].startsWith(" ├─  Read   ") &&
+			lines[1].startsWith(" │          ") &&
 			lines
 				.slice(0, 5)
-				.map((line) => line.slice(5))
+				.map((line) => line.slice(12))
 				.join("") === path &&
-			lines[5].startsWith(" ╰─  ") &&
+			lines[5].startsWith(" ╰─  Grep   ") &&
 			lines
 				.slice(5)
-				.map((line) => line.slice(5))
+				.map((line) => line.slice(12))
 				.join("") === "z".repeat(99),
 		lines.join("\n"),
 	);
@@ -2246,7 +2256,7 @@ for (const toolName of ["bash", "codex_web_search", "ollama_web_search"]) {
 	const colors: string[] = [];
 	const mutedTheme = {
 		fg: (color: string, line: string) => {
-			colors.push(color);
+			colors.push(`${color}:${line.trim()}`);
 			return line;
 		},
 	} as any;
@@ -2268,10 +2278,99 @@ for (const toolName of ["bash", "codex_web_search", "ollama_web_search"]) {
 	}
 	const lines = tree.render(80, mutedTheme);
 	assert(
-		"all child states use one muted color and connected branches",
-		lines.join("\n") === " ├─  ✓ ok.ts\n ├─  ✗ bad.ts\n ╰─  live.ts" &&
-			colors.join() === "muted,muted,muted",
+		"all child states mute the entire row including file paths",
+		lines.join("\n") === " ├─  Edit   ok.ts\n ├─  Edit   Failed: bad.ts\n ╰─  Edit   live.ts" &&
+			colors.join() === lines.map((line) => `muted:${line.trim()}`).join(),
 		JSON.stringify({ lines, colors }),
+	);
+	colors.length = 0;
+	const bash = new LiveActions(() => 0);
+	bash.start({
+		type: "tool_execution_start",
+		toolCallId: "cmd",
+		toolName: "bash",
+		args: { command: "npm run typecheck" },
+	});
+	const wrapped = bash.render(24, mutedTheme);
+	assert(
+		"wrapped Bash commands stay muted across lines",
+		wrapped.length > 1 && colors.join() === wrapped.map((line) => `muted:${line.trim()}`).join(),
+		JSON.stringify({ wrapped, colors }),
+	);
+}
+{
+	let now = 0;
+	const tree = new LiveActions(() => now);
+	const subscriptions = getProcessAnimationDiagnostics().subscriptionCount;
+	let paints = 0;
+	const palette = {
+		fg(name: string, text: string) {
+			paints++;
+			const gray = name === "dim" ? 244 : name === "muted" ? 246 : 255;
+			return `\x1b[38;5;${gray}m${text}\x1b[39m`;
+		},
+	} as any;
+	const render = (time: number, width = 80) => {
+		now = time;
+		return tree.render(width, palette);
+	};
+	const plain = (lines: string[]) => lines.map(stripVTControlCharacters).join("\n");
+	const args = { command: "npm run check --workspace 界" };
+	tree.preview("cmd", "bash", args, true);
+	const queued = render(0);
+	assert(
+		"queued tools stay dim without animating",
+		queued[0].includes(palette.fg("dim", "Bash   $ " + args.command)) &&
+			render(800)[0] === queued[0],
+		queued.join(),
+	);
+	tree.markBashRunning("cmd");
+	const initial = render(800);
+	assert(
+		"quick calls skip shimmer even after a long queue",
+		initial[0] === render(1000)[0],
+		initial.join(),
+	);
+	const active = render(1100);
+	const lastPaint = paints;
+	const repeat = render(1199);
+	assert(
+		"repeat redraws reuse the active frame within a 100ms tick",
+		paints === lastPaint && active[0] === repeat[0],
+		repeat.join(),
+	);
+	const resized = render(1199, 26);
+	assert(
+		"resize invalidates the shimmer frame without shifting wrapped text",
+		resized.length > 1 &&
+			resized.every((line) => visibleWidth(line) <= 26) &&
+			plain(resized) === plain(tree.render(26, theme as any)),
+		plain(resized),
+	);
+	const next = render(1900);
+	assert(
+		"a 1.5-second sweep changes only color and leaves the branch muted",
+		active[0] !== next[0] &&
+			plain(active) === plain(initial) &&
+			plain(next) === plain(initial) &&
+			next[0].startsWith(palette.fg("muted", " ╰─  ")) &&
+			next[0] === render(3400)[0],
+		next.join(),
+	);
+	tree.end({
+		type: "tool_execution_end",
+		toolCallId: "cmd",
+		toolName: "bash",
+		isError: false,
+		result: { content: [] },
+	});
+	const settled = render(3400);
+	assert(
+		"completed tools stop shimmering immediately without animation subscriptions",
+		settled[0] === initial[0] &&
+			render(4900)[0] === settled[0] &&
+			getProcessAnimationDiagnostics().subscriptionCount === subscriptions,
+		settled.join(),
 	);
 }
 {
@@ -2304,25 +2403,25 @@ for (const toolName of ["bash", "codex_web_search", "ollama_web_search"]) {
 			result: { content: [], details: { diff } },
 		});
 	}
-	const wide = tree.render(26, palette);
+	const wide = tree.render(31, palette);
 	assert(
 		"per-file counts fit exactly, use diff colors and omit zeros",
 		wide.join("\n") ===
-			" ├─  ✓ src/lib/界.ts +2 −1\n ├─  ✓ drop.ts −1\n ├─  ✓ add.ts +1\n ╰─  ✓ empty.ts" &&
+			" ├─  Edit   src/lib/界.ts +2 −1\n ├─  Edit   drop.ts −1\n ├─  Edit   add.ts +1\n ╰─  Write  empty.ts" &&
 			colors.join() === "toolDiffAdded:+2,toolDiffRemoved:−1,toolDiffRemoved:−1,toolDiffAdded:+1",
 		JSON.stringify({ wide, colors }),
 	);
-	const narrow = tree.render(25, palette);
+	const narrow = tree.render(30, palette);
 	assert(
 		"a count pair moves together when one column short",
-		narrow[0] === " ├─  ✓ src/lib/界.ts" && narrow[1] === " │     +2 −1",
+		narrow[0] === " ├─  Edit   src/lib/界.ts" && narrow[1] === " │          +2 −1",
 		narrow.join("\n"),
 	);
-	const compact = tree.render(16, palette);
+	const compact = tree.render(14, palette);
 	assert(
 		"wrapping prefers directory boundaries and reflows on resize",
-		compact.slice(0, 3).join("\n") === " ├─  ✓ src/lib/\n │     界.ts\n │     +2 −1" &&
-			tree.render(26, palette).join() === wide.join(),
+		compact.slice(0, 3).join("\n") === " ├─  src/lib/\n │   界.ts\n │   +2 −1" &&
+			tree.render(31, palette).join() === wide.join(),
 		compact.join("\n"),
 	);
 	for (let width = 1; width <= 32; width++) {

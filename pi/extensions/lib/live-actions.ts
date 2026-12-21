@@ -7,11 +7,19 @@ import type {
 import { sliceByColumn, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { stripVTControlCharacters } from "node:util";
 import { normalizeSearchQueries } from "./web-search-queries.ts";
+import {
+	renderSynchronizedShimmerLine,
+	SHIMMER_TIMING,
+	type ToolActivityTheme,
+} from "./pi-tui-soft-group/index.ts";
 import { diffStats } from "./diff-stats.ts";
 
 const BASH_HOLD_MS = 1_000;
 export const ACTION_ROWS = 4;
 const CHILD_LINES = 5;
+const TREE_SWEEP_MS = 1_500;
+const FRAME_MS = SHIMMER_TIMING.frameIntervalMs;
+const BRANCH_WIDTH = 5;
 export const MINIMAL_TOOL_NAMES = ["read", "bash", "write", "edit", "find", "grep", "ls"] as const;
 export const QUIET_TOOL_NAMES = new Set<string>([
 	...MINIMAL_TOOL_NAMES,
@@ -66,20 +74,28 @@ function commandPreview(value: unknown, partial = false): string | null {
 		)
 	)
 		return null;
-	if (partial) {
-		// Screen the entire available prefix first. Withhold the unfinished word
-		// (e.g. URL userinfo) until a boundary or toolcall_end confirms it.
-		const end = /\s$/.test(value) ? command.length : command.lastIndexOf(" ");
-		if (end <= 0) return "";
-		return `${command.slice(0, end)} …`;
-	}
-	return command;
+	return partial ? "" : command;
 }
 
 type BashBatch = { total: number; pending: number; failed: number };
 type ActionStage = "preparing" | "queued" | "active";
 
+const TOOL_NAMES = new Map([
+	["read", "Read"],
+	["write", "Write"],
+	["edit", "Edit"],
+	["bash", "Bash"],
+	["grep", "Grep"],
+	["find", "Find"],
+	["ls", "List"],
+	["web", "Web"],
+	["lsp", "LSP"],
+	["job", "Job"],
+	["mcp", "MCP"],
+]);
+
 type Action = {
+	searchTool?: "grep" | "find" | "ls";
 	kind: string;
 	label: string;
 	path?: string;
@@ -116,6 +132,7 @@ function describe({ toolName, args }: ToolExecutionStartEvent): Action | undefin
 		case "ls":
 			return {
 				kind: "search",
+				searchTool: toolName,
 				label: toolName === "ls" ? "Directory" : "Project",
 				path: cleanLabel(args?.pattern) || path,
 				group: "search",
@@ -167,14 +184,14 @@ function inlineChild(action: Action, single: boolean): string {
 	if (action.kind === "web") {
 		const count = action.queryCount ?? 0;
 		const queries = count ? `${count} ${count === 1 ? "query" : "queries"}` : "Preparing search";
-		detail = single ? queries : `${action.label || "Web search"} · ${queries}`;
+		detail = single || !action.label ? queries : `${action.label} · ${queries}`;
 	} else if (action.batch) {
 		const { total, pending, failed } = action.batch;
 		if (total > 1 && !pending) detail = `Ran ${total} commands`;
-		else detail = action.command ? `$ ${action.command}` : "Preparing command";
-		if (failed && total > 1) detail += ` · ${failed} failed`;
+		else detail = action.command ? `$ ${action.command}` : "Writing command…";
+		if (failed && total > 1) return `${detail} · ${failed} failed`;
 	}
-	return action.failed === undefined ? detail : `${action.failed ? "✗" : "✓"} ${detail}`;
+	return action.failed && action.kind !== "job" ? `Failed: ${detail}` : detail;
 }
 
 // Completed file rows keep the entire path and one indivisible diff suffix.
@@ -194,12 +211,12 @@ function fileLines(
 		.filter(Boolean)
 		.join(" ");
 	// Drop indentation before dropping content in extremely narrow panes.
-	const compact = width < visibleWidth(prefix) + 4;
-	const first = compact ? "" : prefix + "✓ ";
-	const indent = compact ? "" : continuation + "  ";
+	const compact = width < visibleWidth(prefix) + 2;
+	const first = compact ? "" : prefix;
+	const indent = compact ? "" : continuation;
 	const room = width - visibleWidth(first);
 	let path = action.path || action.label;
-	if (room < 2) return childLines("✓ " + path, width, prefix, continuation);
+	if (room < 2) return childLines(path, width, prefix, continuation, theme);
 	const lines: string[] = [];
 	while (path) {
 		let chunk = sliceByColumn(path, 0, room, true);
@@ -220,18 +237,57 @@ function fileLines(
 	return lines;
 }
 
+// Keep the tree's stronger palette separate from other shimmer consumers.
+const treeThemes = new WeakMap<Theme, ToolActivityTheme>();
+function treeShimmerTheme(theme: Theme): ToolActivityTheme {
+	let cached = treeThemes.get(theme);
+	if (!cached) {
+		cached = {
+			shimmerContrast: "strong",
+			fg: (name, text) => theme.fg(name as Parameters<Theme["fg"]>[0], text),
+		};
+		treeThemes.set(theme, cached);
+	}
+	return cached;
+}
+
 // Wrap sanitized text before coloring it. Keep the branch connected to its
 // next sibling and only elide content when the last line actually overflows.
-function childLines(text: string, width: number, prefix: string, continuation: string): string[] {
+function childLines(
+	text: string,
+	width: number,
+	prefix: string,
+	continuation: string,
+	theme: Theme,
+	style?: "dim" | { phase: number; strength: number },
+): string[] {
 	const room = width - visibleWidth(prefix);
-	if (room < 2) return [stripVTControlCharacters(truncateToWidth(prefix + text, width, "…"))];
+	if (room < 2)
+		return [
+			theme.fg("muted", stripVTControlCharacters(truncateToWidth(prefix + text, width, "…"))),
+		];
 	const lines: string[] = [];
 	for (let i = 0; i < CHILD_LINES; i++) {
 		const last = i === CHILD_LINES - 1;
 		const chunk = last
 			? stripVTControlCharacters(truncateToWidth(text, room, "…"))
 			: sliceByColumn(text, 0, room, true);
-		lines.push((i === 0 ? prefix : continuation) + chunk);
+		const lead = i === 0 ? prefix : continuation;
+		if (style) {
+			// The five-column branch stays still, even when the tool column is hidden.
+			const body = lead.slice(BRANCH_WIDTH) + chunk;
+			const painted =
+				style === "dim"
+					? theme.fg("dim", body)
+					: renderSynchronizedShimmerLine(
+							body,
+							width - BRANCH_WIDTH,
+							treeShimmerTheme(theme),
+							style.phase,
+							style.strength,
+						);
+			lines.push(theme.fg("muted", lead.slice(0, BRANCH_WIDTH)) + painted);
+		} else lines.push(theme.fg("muted", lead + chunk));
 		if (last || chunk.length === text.length) break;
 		text = text.slice(chunk.length);
 	}
@@ -241,6 +297,15 @@ function childLines(text: string, width: number, prefix: string, continuation: s
 type OrderedAction = Action & {
 	order: number;
 	stage?: ActionStage;
+	activeSince?: number;
+	frame?: {
+		tick: number;
+		width: number;
+		theme: Theme;
+		prefix: string;
+		text: string;
+		lines: string[];
+	};
 	summarySavings?: string;
 	painted?: boolean;
 	onPaint?: () => void;
@@ -249,10 +314,10 @@ type OrderedAction = Action & {
 function liveBashHeading(rows: OrderedAction[], intent?: string): string {
 	if (rows.length === 1) {
 		const stage = rows[0].stage;
-		if (stage === "active") return intent || "Running shell command";
-		return intent
-			? `${intent} · ${stage}`
-			: `${stage === "queued" ? "Queued" : "Preparing"} shell command`;
+		if (intent && stage !== "queued") return intent;
+		if (stage === "active") return "Running shell command";
+		if (stage === "preparing") return "Preparing shell command";
+		return intent ? `${intent} · queued` : "Queued shell command";
 	}
 	const active = rows.filter((row) => row.stage === "active").length;
 	const queued = rows.filter((row) => row.stage === "queued").length;
@@ -512,6 +577,7 @@ export class LiveActions {
 			...action,
 			order: previous?.order ?? this.sequence++,
 			stage,
+			activeSince: stage === "active" ? (previous?.activeSince ?? now) : undefined,
 			painted:
 				previous?.label === action.label &&
 				previous.path === action.path &&
@@ -527,6 +593,7 @@ export class LiveActions {
 		if (action?.kind !== "bash" || action.stage === "active") return false;
 		// Pi emits an empty update from inside Bash.execute, before any stdout/stderr.
 		action.stage = "active";
+		action.activeSince = this.clock();
 		return true;
 	}
 
@@ -535,6 +602,8 @@ export class LiveActions {
 		this.pending.delete(event.toolCallId);
 		if (!action) return false;
 		if (this.pending.size === 0) this.finishedAt = this.clock();
+		action.activeSince = undefined;
+		action.frame = undefined;
 		action.failed = event.isError;
 		if (event.isError) {
 			this.failed++;
@@ -575,10 +644,7 @@ export class LiveActions {
 
 	finishJob(job: JobFinished): void {
 		const duration = job.durationMs < 100 ? "<0.1s" : `${(job.durationMs / 1000).toFixed(1)}s`;
-		const status =
-			job.status === "completed" || job.status === "failed"
-				? ""
-				: ` · ${job.status.replace("_", " ")}`;
+		const status = job.status === "completed" ? "" : ` · ${job.status.replace("_", " ")}`;
 		this.jobCount++;
 		this.displayed = undefined;
 		this.record({
@@ -670,10 +736,16 @@ export class LiveActions {
 		// individually, so never wait for a separate frame for each hidden child.
 		for (let i = 0; i < overflow; i++) this.markPainted(running[i]);
 		const rows = overflow ? [undefined, ...actions] : actions;
+		// Sample the existing loader clock once. Extra redraws within a tick reuse the same frame.
+		const tick = running.length ? Math.floor(this.clock() / FRAME_MS) * FRAME_MS : 0;
 		return rows.flatMap((action, index) => {
 			const last = index === rows.length - 1;
-			const prefix = last ? " ╰─  " : " ├─  ";
-			const continuation = last ? "     " : " │   ";
+			// Keep at least eight columns for content before adding the tool column.
+			const tool =
+				action && width >= 20 ? (TOOL_NAMES.get(action.searchTool ?? action.kind) ?? "Tool") : "";
+			const column = tool ? tool.padEnd(5) + "  " : "";
+			const prefix = (last ? " ╰─  " : " ├─  ") + column;
+			const continuation = (last ? "     " : " │   ") + " ".repeat(column.length);
 			if (action?.failed === false && (action.kind === "edit" || action.kind === "write"))
 				return fileLines(action, width, prefix, continuation, theme);
 			let line: string;
@@ -689,7 +761,42 @@ export class LiveActions {
 				);
 				if (action.failed === undefined) this.markPainted(action);
 			}
-			return childLines(line, width, prefix, continuation).map((part) => theme.fg("muted", part));
+			if (!action || heldCommand || action.failed !== undefined)
+				return childLines(line, width, prefix, continuation, theme);
+			if (action.activeSince === undefined)
+				return childLines(
+					line,
+					width,
+					prefix,
+					continuation,
+					theme,
+					action.stage === "queued" ? "dim" : undefined,
+				);
+			const age = tick - action.activeSince - SHIMMER_TIMING.delayMs;
+			if (age <= 0) return childLines(line, width, prefix, continuation, theme);
+			const cached = action.frame;
+			if (
+				cached &&
+				cached.tick === tick &&
+				cached.width === width &&
+				cached.theme === theme &&
+				cached.prefix === prefix &&
+				cached.text === line
+			)
+				return cached.lines;
+			const phase =
+				((tick % TREE_SWEEP_MS) * (SHIMMER_TIMING.sweepMs + SHIMMER_TIMING.restMs)) / TREE_SWEEP_MS;
+			const strength = Math.min(1, age / SHIMMER_TIMING.fadeInMs);
+			const lines = childLines(
+				line,
+				width,
+				prefix,
+				continuation,
+				theme,
+				phase < SHIMMER_TIMING.sweepMs ? { phase, strength } : undefined,
+			);
+			action.frame = { tick, width, theme, prefix, text: line, lines };
+			return lines;
 		});
 	}
 }
