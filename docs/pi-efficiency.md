@@ -268,8 +268,8 @@ historical legacy announcement receipts remain readable.
 In minimal mode, consecutive tool calls between visible messages leave one summary in the transcript:
 
 ```text
-Called Atlassian, ran 2 shell commands
-Edited 2 files, ran 1 shell command · 1 failed
+● Called Atlassian, ran 2 shell commands
+● Edited 2 files, ran 1 shell command · 1 failed
 ```
 
 `Ctrl+O` replaces summaries with individual calls and results. Counts come from recorded tool results, not model requests. They count operations, not unique paths. Calls are grouped by first appearance, including direct MCP calls by server and recorded nested calls inside codemode. The summary does not include arguments, output or progress labels. Tools with their own UI, such as the todo list, are not repeated. Child threads use the same summaries. Reopening a session rebuilds the rows from retained history without adding session entries or model tokens.
