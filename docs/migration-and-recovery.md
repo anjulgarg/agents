@@ -143,7 +143,7 @@ thinking effort. Bash logs stay in the expanded tool view. The inline dot pulses
 batch runs. Pi keeps `announce_step` calls in session data but hides them even with `Ctrl+O`.
 No additional model is used.
 
-Only turns that ran tools show elapsed time and local finish time in a divider above the answer. `Ctrl+O`
+Only turns that ran tools show elapsed time and local finish time in a footer below the answer. `Ctrl+O`
 shows the details, counting each successfully edited or written path once. Shell commands are not
 tracked as file edits.
 Run `/reload` in Pi to pick up changes from a checkout already loaded as a package.

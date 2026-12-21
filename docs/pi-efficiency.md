@@ -252,12 +252,12 @@ model. For substantial work, the instructions ask for short visible commentary b
 in the same assistant response, not a separate narration turn.
 
 As the next visible reply starts, the live tree collapses to a muted history line in the first tool's slot. More tools after commentary open a new tree. After a tool-backed
-answer finishes, a single `✻ Worked for 8s ───── 3:34 PM` divider appears immediately above it. The clock drops away on narrow screens. Time includes the streamed
+answer finishes, `✻ Worked for 8s · done 3:34 PM` appears below it. Time includes the streamed
 answer, excludes time waiting for dialogs and stays fixed on replay. Child threads use the same
 clock and `Ctrl+O` counts. A focused child paints fast command previews before showing results.
 Text-only replies and notification-only turns leave no receipt.
 Old zero-tool receipts stay hidden. `Ctrl+O` reveals file, tool and token counts.
-The divider is display-only. Earlier sessions keep their original footer placement. The old standalone conversation separators remain hidden.
+The footer is display-only. Existing entries retain their original placement. The old standalone conversation separators remain hidden.
 Hidden job, todo and subagent turns that finish without a visible answer leave no receipt, even
 when they use tools. Replay also hides those old receipts. A visible answer after tool work keeps
 its receipt. Failure labels and error coloring are omitted. Other
@@ -268,8 +268,8 @@ historical legacy announcement receipts remain readable.
 In minimal mode, consecutive tool calls between visible messages leave one summary in the transcript:
 
 ```text
- ⎿ Called Atlassian, ran 2 shell commands · Ctrl+O
- ⎿ Edited 2 files, ran 1 shell command · 1 failed · Ctrl+O
+Called Atlassian, ran 2 shell commands · Ctrl+O
+Edited 2 files, ran 1 shell command · 1 failed · Ctrl+O
 ```
 
 `Ctrl+O` replaces summaries with individual calls and results. The hint follows Pi's configured shortcut and drops away on narrow screens. Counts come from recorded tool results, not model requests. They count operations, not unique paths. Calls are grouped by first appearance, including direct MCP calls by server and recorded nested calls inside codemode. The summary does not include arguments, output or progress labels. Tools with their own UI, such as the todo list, are not repeated. Child threads use the same summaries. Reopening a session rebuilds the rows from retained history without adding session entries or model tokens.

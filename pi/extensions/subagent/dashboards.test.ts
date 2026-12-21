@@ -922,11 +922,13 @@ function testSubagentDashboard(): void {
 		.join("\n");
 	check(
 		"thread: one history line per step separates prose and retains compact errors",
-		groupedCollapsed.split("⎿").length === 3 &&
+		!groupedCollapsed.includes("⎿") &&
+			groupedCollapsed.split("Read 3 files").length === 2 &&
+			groupedCollapsed.split("Searched code twice").length === 2 &&
 			/Read 3 files[\s\S]*Visible prose separates tool waves\.[\s\S]*Searched code twice, ran 1 shell command, wrote 1 file · 1 failed/.test(
 				groupedCollapsed,
 			) &&
-			/✻ Worked for 3s ─+[\s\S]*Finished\./.test(groupedCollapsed) &&
+			/Finished\.[\s\S]*✻ Worked for 3s/.test(groupedCollapsed) &&
 			groupedCollapsed.includes("× grep /tmp · NO MATCHES") &&
 			!/one\.ts|two\.ts|npm test|out\.ts|announce_step|ONE_CONTENT|foo:1/.test(groupedCollapsed),
 		groupedCollapsed,
@@ -939,7 +941,7 @@ function testSubagentDashboard(): void {
 	check(
 		"thread: ctrl+o reveals per-call read output",
 		groupedExpanded.includes("Working... (3s · 7 tools · 1 file · ↓ 4 tokens)") &&
-			!groupedExpanded.includes("⎿ Read 3 files") &&
+			!groupedExpanded.includes("Read 3 files") &&
 			groupedExpanded.includes("ONE_CONTENT") &&
 			groupedExpanded.includes("TWO_CONTENT") &&
 			groupedExpanded.includes("THREE_CONTENT") &&

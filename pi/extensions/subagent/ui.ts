@@ -48,7 +48,7 @@ import {
 	layoutActivityText,
 } from "../lib/active-activity.ts";
 import { ToolHistory } from "../lib/tool-history.ts";
-import { answerDivider, TranscriptActivity, receiptLabel } from "../lib/conversation-activity.ts";
+import { TranscriptActivity, receiptLabel } from "../lib/conversation-activity.ts";
 import { wrapFooterSegments, type GitContext } from "../lib/foreman-chrome.ts";
 import type { CodexQuota } from "../lib/codex-usage.ts";
 import type { ChildActivity } from "./child-activity.ts";
@@ -700,12 +700,6 @@ export class SubagentThreadView implements Component {
 				continue;
 			}
 			if (message.role === "assistant") {
-				if (receipt)
-					components.push(
-						this.expanded
-							? new Text(this.theme.fg("muted", receiptLabel(receipt, true)), pad, 0)
-							: answerDivider(receipt, "", this.theme, pad),
-					);
 				components.push(
 					new AssistantMessageComponent(
 						message,
@@ -715,6 +709,10 @@ export class SubagentThreadView implements Component {
 						pad,
 					),
 				);
+				if (receipt)
+					components.push(
+						new Text(this.theme.fg("muted", receiptLabel(receipt, this.expanded)), pad, 0),
+					);
 				for (const part of message.content) {
 					if (part.type !== "toolCall" || part.name === "announce_step") continue;
 					const tool = new ToolExecutionComponent(

@@ -95,7 +95,7 @@ export class ToolHistory {
 	render(id: string, width: number, theme: Theme, pad: number, key: string): string[] {
 		const row = this.rows.get(id);
 		if (!row || width < 1) return [];
-		const prefix = " ".repeat(pad) + "⎿ ";
+		const prefix = " ".repeat(pad);
 		const failure = row.failures ? ` · ${row.failures} failed` : "";
 		const hint = key ? ` · ${key === "ctrl+o" ? "Ctrl+O" : key}` : "";
 		const space = width - visibleWidth(prefix + failure);

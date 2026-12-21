@@ -277,17 +277,17 @@ for (const name of [
 	);
 	events.emit(INLINE_ACTIVITY_EVENT, undefined);
 	emit("message_update", { assistantMessageEvent: { type: "text_delta", delta: "Another" } }, ctx);
-	const summary = "⎿ Called Atlassian, ran 2 shell commands · Ctrl+O";
+	const summary = "Called Atlassian, ran 2 shell commands · Ctrl+O";
 	assert(
 		"the first tool slot summarizes a mixed step without private text",
-		show(row) === summary && !show(second),
-		show(row),
+		stripVTControlCharacters(row.render(100).at(-1)!).trimEnd() === ` ${summary}` && !show(second),
+		JSON.stringify(stripVTControlCharacters(row.render(100).join("\n"))),
 	);
 	prose();
 	row.setExpanded(true);
 	assert(
 		"expansion replaces the summary with original output",
-		show(row).includes("private output") && !show(row).includes("⎿"),
+		show(row).includes("private output") && !show(row).includes(summary),
 		show(row),
 	);
 	row.setExpanded(false);
@@ -304,7 +304,7 @@ for (const name of [
 	prose();
 	assert(
 		"nested calls count once, with failures, behind their parent",
-		show(nested) === "⎿ Called Atlassian twice, ran 1 shell command · 1 failed · Ctrl+O",
+		show(nested) === "Called Atlassian twice, ran 1 shell command · 1 failed · Ctrl+O",
 		show(nested),
 	);
 	assert(
