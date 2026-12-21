@@ -65,6 +65,19 @@ const fixed = () => new Date("2026-01-01T00:00:00.000Z");
 
 // T1: complete profile, exact Pi package model, and idempotency.
 describe("transactional install", () => {
+	it("installs Pi line scrolling without replacing personal shortcuts", async () => {
+		const context = { home: await home(), sourceRoot, now: fixed };
+		const path = join(context.home, ".pi/agent/keybindings.json");
+		await mkdir(dirname(path), { recursive: true });
+		await writeFile(path, JSON.stringify({ "app.session.new": "ctrl+shift+n" }));
+		await applyPlan(context, await planInstall(context, ["pi-config:keybindings"]));
+		expect(await object(path)).toMatchObject({
+			"app.session.new": "ctrl+shift+n",
+			"tui.altScreen.lineUp": "shift+up",
+			"tui.altScreen.lineDown": "shift+down",
+		});
+	});
+
 	it("splits a legacy instruction receipt without changing other agents or accepting their drift", async () => {
 		const target = await home();
 		const context = { home: target, sourceRoot, now: fixed };

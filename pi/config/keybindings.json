@@ -1,4 +1,6 @@
 {
   "tui.input.newLine": ["shift+enter", "ctrl+enter", "ctrl+j"],
-  "app.thinking.cycle": ["alt+t"]
+  "app.thinking.cycle": ["alt+t"],
+  "tui.altScreen.lineUp": "shift+up",
+  "tui.altScreen.lineDown": "shift+down"
 }

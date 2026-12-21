@@ -148,7 +148,12 @@ const otherComponents: ComponentDefinition[] = [
 			{
 				strategy: "owned-json",
 				destination: ".pi/agent/keybindings.json",
-				pointers: ["/tui.input.newLine", "/app.thinking.cycle"],
+				pointers: [
+					"/tui.input.newLine",
+					"/app.thinking.cycle",
+					"/tui.altScreen.lineUp",
+					"/tui.altScreen.lineDown",
+				],
 			},
 		],
 		dependsOn: [],

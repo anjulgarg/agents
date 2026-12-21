@@ -4,4 +4,4 @@ This directory contains optional Pi-specific configuration. Personal `models.jso
 
 MCP is configured directly in `~/.pi/agent/mcp.json` or a trusted project's `.pi/mcp.json` using Pi's built-in support. This repository does not install an MCP adapter or manage MCP server configuration. The historical `mcp.json` filename remains ignored to prevent accidentally publishing old personal configuration.
 
-The tracked `keybindings.json` file contains the public keyboard bindings used by the Pi resources.
+The `pi-config:keybindings` component installs the shared shortcuts from `keybindings.json`. In Pi fullscreen mode, `Shift+Up` and `Shift+Down` scroll the conversation one line at a time. `PageUp` and `PageDown` still scroll by a full page.
