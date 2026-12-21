@@ -17,7 +17,7 @@ export const CHECKPOINT_HEADROOM_TOKENS = 16_384;
 export const MIN_CHECKPOINT_THRESHOLD = 16_384;
 
 export const CHECKPOINT_INSTRUCTIONS =
-	"No messages are kept after this summary; it replaces the whole conversation. Record the user's " +
+	"Recent turns are retained separately. Summarize only the older history provided. Record the user's " +
 	"latest request, the current state, open work, unresolved errors and the exact next action.";
 
 /**
@@ -43,10 +43,15 @@ export function effectiveCompactionSettings(
 	return SettingsManager.inMemory(settings).getCompactionSettings(model);
 }
 
+export interface CheckpointBoundary {
+	/** Validate the entire snapshot, including the turns retained verbatim. */
+	snapshotIds: readonly string[];
+	firstKeptEntryId: string;
+}
+
 export interface CheckpointPlan {
-	/** Branch entry IDs through the boundary, which is the leaf when the plan was made. */
-	prefixIds: readonly string[];
-	/** Zero-retention preparation. firstKeptEntryId is a placeholder that compact() requires. */
+	boundary: CheckpointBoundary;
+	retainedTokens: number;
 	preparation: Preparation;
 	estimatedTokens: number;
 }
@@ -77,11 +82,7 @@ function strings(value: unknown): string[] {
 	return Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
 }
 
-/**
- * Plans a checkpoint that summarizes the whole projected conversation through the current leaf,
- * mirroring Pi's prepareCompaction with zero retention. Returns undefined for unsafe input:
- * an empty or already compacted branch, nothing to summarize, or tool calls without results.
- */
+/** Keep a contiguous suffix of whole user turns, never splitting a tool exchange. */
 export function planCheckpoint(
 	branch: readonly SessionEntry[],
 	settings: CompactionSettings,
@@ -93,14 +94,32 @@ export function planCheckpoint(
 		(entry) => entry.sourceEntry.type === "compaction" && entry.messages.length > 0,
 	);
 	const previous = projected[previousIndex]?.sourceEntry;
-	const messages = projected
-		.slice(previousIndex + 1)
-		.flatMap((entry) =>
-			entry.sourceEntry.type === "compaction"
-				? []
-				: entry.messages.filter((message) => message.role !== "system"),
-		);
-	if (!messages.length || hasOpenToolCalls(messages)) return;
+	const entries = projected.slice(previousIndex + 1);
+	// The latest turn is mandatory even when it exceeds the target. Earlier turns
+	// are optional; don't pull in a huge tool-heavy turn just to fill the budget.
+	let cut = -1;
+	let tokens = 0;
+	let retainedTokens = 0;
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const { messages } = entries[i];
+		tokens += messageTokens(messages.filter((message) => message.role !== "system"));
+		if (cut >= 0 && tokens > settings.keepRecentTokens) break;
+		if (messages.some((message) => message.role === "user")) {
+			cut = i;
+			retainedTokens = tokens;
+		}
+	}
+	if (cut < 0) return;
+	const firstKeptEntryId = entries[cut].sourceEntry.id;
+	const messages = entries
+		.slice(0, cut)
+		.flatMap((entry) => entry.messages.filter((message) => message.role !== "system"));
+	if (
+		!messages.some((message) => message.role === "user" || message.role === "assistant") ||
+		hasOpenToolCalls(messages) ||
+		hasOpenToolCalls(entries.slice(cut).flatMap((entry) => entry.messages))
+	)
+		return;
 	const fileOps: Preparation["fileOps"] = {
 		read: new Set(),
 		written: new Set(),
@@ -126,9 +145,10 @@ export function planCheckpoint(
 	}
 	const previousSummary = previous?.type === "compaction" ? previous.summary : undefined;
 	return {
-		prefixIds: branch.map((entry) => entry.id),
+		boundary: { snapshotIds: branch.map((entry) => entry.id), firstKeptEntryId },
+		retainedTokens,
 		preparation: {
-			firstKeptEntryId: leaf.id,
+			firstKeptEntryId,
 			messagesToSummarize: messages,
 			turnPrefixMessages: [],
 			isSplitTurn: false,
@@ -141,26 +161,29 @@ export function planCheckpoint(
 	};
 }
 
-/**
- * The entries a checkpoint must retain: exactly those after its boundary on the current branch.
- * Returns undefined when the branch prefix changed, a compaction followed the checkpoint, or a
- * later context edit targets a summarized entry.
- */
+/** Revalidate the snapshot and count the original retained turns plus all newer messages. */
 export function checkpointTail(
 	branch: readonly SessionEntry[],
-	prefixIds: readonly string[],
-): { firstKeptEntryId: string | null; tokens: number } | undefined {
-	if (branch.length < prefixIds.length) return;
-	for (let i = 0; i < prefixIds.length; i++) if (branch[i].id !== prefixIds[i]) return;
-	const prefix = new Set(prefixIds);
-	const tail = branch.slice(prefixIds.length);
-	let tokens = 0;
-	for (const entry of tail) {
+	{ snapshotIds, firstKeptEntryId }: CheckpointBoundary,
+): { firstKeptEntryId: string; tokens: number } | undefined {
+	if (branch.length < snapshotIds.length) return;
+	for (let i = 0; i < snapshotIds.length; i++) if (branch[i].id !== snapshotIds[i]) return;
+	const cut = snapshotIds.indexOf(firstKeptEntryId);
+	if (cut < 0) return;
+	const summarized = new Set(snapshotIds.slice(0, cut));
+	for (const entry of branch.slice(snapshotIds.length)) {
 		if (entry.type === "compaction") return;
-		if (entry.type === "context_edit" && prefix.has(entry.targetId)) return;
-		if (entry.type === "message") tokens += estimateTokens(entry.message as AgentMessage);
+		if (entry.type === "context_edit" && summarized.has(entry.targetId)) return;
 	}
-	return { firstKeptEntryId: tail[0]?.id ?? null, tokens };
+	// Projection accounts for replacements, omitted messages and older compaction
+	// entries physically inside the retained range, without counting a summary twice.
+	const entries = buildSessionProjection([...branch]).entries;
+	const start = entries.findIndex((entry) => entry.sourceEntry.id === firstKeptEntryId);
+	if (start < 0 || !entries[start].messages.some((message) => message.role === "user")) return;
+	const messages = entries
+		.slice(start)
+		.flatMap((entry) => entry.messages.filter((m) => m.role !== "system"));
+	return { firstKeptEntryId, tokens: messageTokens(messages) };
 }
 
 export function sameSettings(a: CompactionSettings, b: CompactionSettings): boolean {

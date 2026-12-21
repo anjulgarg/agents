@@ -129,8 +129,7 @@ Selecting **fast** for a Codex model requests priority processing for compaction
 Choose **Native** to restore Pi's active-model selection.
 
 Every session loading Foreman’s utility-model extension starts in `adaptive` mode. With a configured
-model it combines
-history and the unfinished turn into one summary request. It also masks large, repeated file reads in
+model it summarizes older history in one request and keeps recent turns intact when possible. It also masks large, repeated file reads in
 outgoing conversation requests, even without a configured model. Masking can break prompt caching.
 It does not delete transcript entries or prune the text Pi uses for summarization. See
 [architecture](architecture.md) for thresholds. Choose **Compaction strategy → native** in `/foreman:settings` to disable all
@@ -143,14 +142,18 @@ With a compaction model set, adaptive mode can prepare an in-memory summary (che
 
 **Idle compaction** defaults to On in `/foreman:settings`. At 100,000 tokens or more, Foreman prepares a checkpoint after four idle minutes in the TUI. It applies it at estimated cache expiry, or after 15 idle minutes if the model has no known lifetime. A recorded cache refresh moves the estimate. This is not a provider guarantee. If expiry comes first, Foreman waits until the checkpoint is ready.
 
-Returning before application cancels the timer, not the checkpoint. A later idle period can reuse it if the summary plus newer messages is estimated below 100,000 tokens and fits the normal safety limit. Otherwise Foreman tries a fresh summary. Normal automatic compaction can still use the previous checkpoint if that attempt fails. Foreman skips idle application during active work or queued input, or with an editor draft. An idle miss never requests a foreground summary.
+Returning before application cancels the timer, not the checkpoint. A later idle period can reuse it if the summary plus retained turns and newer messages is estimated below 100,000 tokens and fits the normal safety limit. Otherwise Foreman tries a fresh summary. Normal automatic compaction can still use the previous checkpoint if that attempt fails. Foreman skips idle application during active work or queued input, or with an editor draft. An idle miss never requests a foreground summary.
 
 Pi redraws the transcript on compaction. Earlier messages remain in the session but may disappear from view. A muted receipt identifies idle compaction. `/context` shows checkpoint status and estimated timing when scheduled. Turn off **Idle compaction** to disable the timer without disabling the near-limit behavior below.
 
 **Near the context limit**, adaptive mode still prepares a checkpoint immediately after a run.
 With a 272,000-token window and the default reserve, preparation can start at 239,232 tokens. Pi
-still automatically compacts above 255,616. A ready checkpoint keeps **only** messages after the
-snapshot, even for immediate manual compaction. Use `/compact <focus>` for a fresh summary instead.
+still automatically compacts above 255,616. Both idle and near-limit checkpoints keep recent turns
+verbatim, plus anything added after preparation. Pi's `compaction.keepRecentTokens` setting (default
+20,000) controls how many complete turns fit. The latest turn is kept even if it exceeds that target.
+If there is no older conversation to summarize or the latest turn is too large for safe reuse, Foreman
+skips the checkpoint. Normal compaction can still split an oversized turn to recover space.
+Use `/compact <focus>` for a fresh summary instead.
 Background work costs credits even if discarded. Switch to `hybrid` to disable it without giving up
 one-request summaries. See [architecture](architecture.md) for the adaptive threshold formula.
 
@@ -268,8 +271,8 @@ historical legacy announcement receipts remain readable.
 In minimal mode, consecutive tool calls between visible messages leave one summary in the transcript:
 
 ```text
-● Called Atlassian, ran 2 shell commands
-● Edited 2 files, ran 1 shell command · 1 failed
+Called Atlassian, ran 2 shell commands
+Edited 2 files, ran 1 shell command · 1 failed
 ```
 
 `Ctrl+O` replaces summaries with individual calls and results. Counts come from recorded tool results, not model requests. They count operations, not unique paths. Calls are grouped by first appearance, including direct MCP calls by server and recorded nested calls inside codemode. The summary does not include arguments, output or progress labels. Tools with their own UI, such as the todo list, are not repeated. Child threads use the same summaries. Reopening a session rebuilds the rows from retained history without adding session entries or model tokens.

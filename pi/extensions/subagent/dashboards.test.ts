@@ -923,8 +923,8 @@ function testSubagentDashboard(): void {
 	check(
 		"thread: one history line per step separates prose and retains compact errors",
 		!groupedCollapsed.includes("⎿") &&
-			groupedCollapsed.split("● Read 3 files").length === 2 &&
-			groupedCollapsed.split("● Searched code twice").length === 2 &&
+			groupedCollapsed.split("Read 3 files").length === 2 &&
+			groupedCollapsed.split("Searched code twice").length === 2 &&
 			/Read 3 files[\s\S]*Visible prose separates tool waves\.[\s\S]*Searched code twice, ran 1 shell command, wrote 1 file · 1 failed/.test(
 				groupedCollapsed,
 			) &&

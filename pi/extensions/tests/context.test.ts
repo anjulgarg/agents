@@ -1258,6 +1258,13 @@ async function compactionTelemetryTests(): Promise<void> {
 		assert("telemetry answers once started", read()?.checkpoint === "none", JSON.stringify(read()));
 		await settle();
 		assert(
+			"a single turn is never checkpointed alone",
+			read().checkpointsStarted === 0,
+			JSON.stringify(read()),
+		);
+		manager.appendMessage({ role: "user", content: "x".repeat(82_000), timestamp: 2 } as any);
+		await settle();
+		assert(
 			"checkpoint lifecycle reports ready",
 			read().checkpoint === "ready" && read().checkpointsStarted === 1,
 			JSON.stringify(read()),

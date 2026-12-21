@@ -588,25 +588,38 @@ function adaptivePureTests(): void {
 	assert.equal(effectiveCompactionSettings(merged, fast).reserveTokens, 30_000);
 	assert.deepEqual(effectiveCompactionSettings({}, undefined), defaults);
 
-	// Unsafe or empty input is not planned.
-	const empty = SessionManager.inMemory("/tmp/foreman-adaptive");
-	assert.equal(planCheckpoint(empty.getBranch(), defaults), undefined);
+	const latestOnly = { ...defaults, keepRecentTokens: 0 };
 	const open = SessionManager.inMemory("/tmp/foreman-adaptive");
-	open.appendMessage(user("go") as any);
-	open.appendMessage(call("o1", { path: "a.ts" }) as any);
 	assert.equal(planCheckpoint(open.getBranch(), defaults), undefined);
+	open.appendMessage(user("go") as any);
+	open.appendMessage(say("ready") as any);
+	assert.equal(planCheckpoint(open.getBranch(), latestOnly), undefined);
+	open.appendMessage(user("next") as any);
+	open.appendMessage(call("o1", { path: "a.ts" }) as any);
+	assert.equal(planCheckpoint(open.getBranch(), latestOnly), undefined);
 	open.appendMessage(result("o1", "done") as any);
-	assert.ok(planCheckpoint(open.getBranch(), defaults));
+	assert.ok(planCheckpoint(open.getBranch(), latestOnly));
+	assert.equal(planCheckpoint(open.getBranch(), defaults), undefined);
 	open.appendCompaction("S", null, 10);
 	assert.equal(planCheckpoint(open.getBranch(), defaults), undefined);
 
-	// Zero retention over the whole projection, carrying the previous summary and file lists.
+	// Repeated compaction: the prior compaction physically lies inside the retained range.
 	const m = SessionManager.inMemory("/tmp/foreman-adaptive");
-	m.appendMessage(user("old") as any);
-	const kept = m.appendMessage(user("kept by previous") as any);
+	m.appendMessage(user("previously summarized") as any);
+	const old = m.appendMessage(user("kept by previous") as any);
+	m.appendMessage(call("w1", { path: "new.ts" }, "write") as any);
+	m.appendMessage({ ...result("w1", "ok"), toolName: "write" } as any);
+	m.appendMessage(say("x".repeat(85_000)) as any);
+	const recent = [
+		user("recent"),
+		call("r1", { path: "recent.ts" }),
+		result("r1", "ok"),
+		say("done"),
+	];
+	const retained = recent.map((msg) => m.appendMessage(msg as any));
 	m.appendCompaction(
 		"PREVIOUS",
-		kept,
+		old,
 		50,
 		{
 			readFiles: ["old.ts"],
@@ -615,76 +628,55 @@ function adaptivePureTests(): void {
 		},
 		true,
 	);
-	m.appendMessage(call("w1", { path: "new.ts" }, "write") as any);
-	m.appendMessage({ ...result("w1", "ok"), toolName: "write" } as any);
+	const latest = [user("latest"), say("answer")];
+	const latestIds = latest.map((msg) => m.appendMessage(msg as any));
 	const plan = planCheckpoint(m.getBranch(), defaults)!;
 	assert.equal(plan.preparation.previousSummary, "PREVIOUS");
 	assert.equal(plan.preparation.isSplitTurn, false);
 	assert.deepEqual(plan.preparation.turnPrefixMessages, []);
+	assert.equal(plan.preparation.firstKeptEntryId, retained[0]);
 	assert.deepEqual(
 		plan.preparation.messagesToSummarize.map((x) => x.role),
-		["user", "assistant", "toolResult"],
+		["user", "assistant", "toolResult", "assistant"],
 	);
 	assert.equal((plan.preparation.messagesToSummarize[0] as any).content, "kept by previous");
 	assert.deepEqual([...plan.preparation.fileOps.read], ["old.ts"]);
 	assert.deepEqual([...plan.preparation.fileOps.edited], ["mod.ts"]);
 	assert.deepEqual([...plan.preparation.fileOps.written], ["new.ts"]);
-	assert.deepEqual(
-		plan.prefixIds,
-		m.getBranch().map((e) => e.id),
+	assert.equal(
+		planCheckpoint(m.getBranch(), latestOnly)!.preparation.firstKeptEntryId,
+		latestIds[0],
 	);
-
-	// Empty tail: a real SessionManager accepts a null boundary and keeps nothing before it.
-	const tailNone = checkpointTail(m.getBranch(), plan.prefixIds)!;
-	assert.equal(tailNone.firstKeptEntryId, null);
-	const selfRetaining = m.appendCompaction("CHECKPOINT", null, 999);
-	// Pi stores null as the entry's own ID: a self-retaining compaction.
-	assert.equal((m.getEntry(selfRetaining) as any).firstKeptEntryId, selfRetaining);
-	let projection = m.buildSessionProjection().messages as any[];
-	assert.deepEqual(
-		projection.map((x) => x.role),
-		["compactionSummary"],
-	);
-	assert.equal(projection[0].summary, "CHECKPOINT");
-	m.appendMessage(user("after") as any);
-	projection = m.buildSessionProjection().messages as any[];
-	assert.deepEqual(
-		projection.map((x) => x.role),
-		["compactionSummary", "user"],
-	);
-
-	// Non-empty tail: exactly the entries after the boundary are kept, in order.
-	const t = SessionManager.inMemory("/tmp/foreman-adaptive");
-	t.appendMessage(user("one") as any);
-	t.appendMessage(say("two") as any);
-	const tPlan = planCheckpoint(t.getBranch(), defaults)!;
-	const tail = [user("three"), call("t1", { path: "x.ts" }), result("t1", "x")];
-	const tailIds = tail.map((msg) => t.appendMessage(msg as any));
-	const found = checkpointTail(t.getBranch(), tPlan.prefixIds)!;
-	assert.equal(found.firstKeptEntryId, tailIds[0]);
-	assert.ok(found.tokens > 0);
-	t.appendCompaction("CP", found.firstKeptEntryId, 999);
-	projection = t.buildSessionProjection().messages as any[];
+	assert.equal(checkpointTail(m.getBranch(), plan.boundary)?.tokens, plan.retainedTokens);
+	const later = [user("later"), say("more")];
+	for (const msg of later) m.appendMessage(msg as any);
+	const found = checkpointTail(m.getBranch(), plan.boundary)!;
+	assert.equal(found.firstKeptEntryId, retained[0]);
+	assert.ok(found.tokens > plan.retainedTokens);
+	m.appendCompaction("CP", found.firstKeptEntryId, 999);
+	const projection = m.buildSessionProjection().messages;
 	assert.equal(projection[0].role, "compactionSummary");
-	assert.deepEqual(projection.slice(1), tail);
+	assert.deepEqual(projection.slice(1), [...recent, ...latest, ...later]);
+	assert.equal(checkpointTail(m.getBranch(), plan.boundary), undefined);
 
-	// Invalid tails: changed prefix, later compaction, or an edit to a summarized entry.
 	const c = SessionManager.inMemory("/tmp/foreman-adaptive");
 	const first = c.appendMessage(user("a") as any);
-	c.appendMessage(user("b") as any);
+	const last = c.appendMessage(user("b") as any);
+	c.appendMessage(say("x".repeat(85_000)) as any);
 	const cPlan = planCheckpoint(c.getBranch(), defaults)!;
-	assert.equal(checkpointTail(c.getBranch().slice(1), cPlan.prefixIds), undefined);
-	assert.equal(checkpointTail([...c.getBranch()].reverse(), cPlan.prefixIds), undefined);
+	assert.equal(cPlan.preparation.firstKeptEntryId, last);
+	assert.ok(cPlan.retainedTokens > defaults.keepRecentTokens);
+	assert.equal(checkpointTail(c.getBranch().slice(1), cPlan.boundary), undefined);
+	assert.equal(checkpointTail([...c.getBranch()].reverse(), cPlan.boundary), undefined);
 	const tailMsg = c.appendMessage(user("c") as any);
 	c.appendContextEdit(tailMsg, null);
-	assert.ok(checkpointTail(c.getBranch(), cPlan.prefixIds));
+	assert.equal(checkpointTail(c.getBranch(), cPlan.boundary)?.tokens, cPlan.retainedTokens);
 	c.appendContextEdit(first, null);
-	assert.equal(checkpointTail(c.getBranch(), cPlan.prefixIds), undefined);
-	const d = SessionManager.inMemory("/tmp/foreman-adaptive");
-	d.appendMessage(user("a") as any);
-	const dPlan = planCheckpoint(d.getBranch(), defaults)!;
-	d.appendCompaction("later", null, 1);
-	assert.equal(checkpointTail(d.getBranch(), dPlan.prefixIds), undefined);
+	assert.equal(checkpointTail(c.getBranch(), cPlan.boundary), undefined);
+	m.appendMessage(user("new boundary") as any);
+	const edited = planCheckpoint(m.getBranch(), latestOnly)!;
+	m.appendContextEdit(edited.boundary.firstKeptEntryId, null);
+	assert.equal(checkpointTail(m.getBranch(), edited.boundary), undefined);
 }
 
 async function adaptiveTests(): Promise<void> {
@@ -699,10 +691,13 @@ async function adaptiveTests(): Promise<void> {
 		content: [{ type: "text", text: "CHECKPOINT SUMMARY" }],
 		usage: { input: 900, output: 90, cost: { total: 0.01 } },
 	};
+	const smallBudget = { ...defaults, keepRecentTokens: 0 };
 	let settings = { ...defaults };
 	const manager = SessionManager.create(dir, dir);
 	manager.appendMessage(user("start the task") as any);
-	manager.appendMessage(say("working") as any);
+	manager.appendMessage(say("working".repeat(12_000)) as any);
+	const recent = [user("current task"), say("current answer")];
+	const recentIds = recent.map((msg) => manager.appendMessage(msg as any));
 	const actx: any = {
 		...ctx,
 		model: big,
@@ -843,11 +838,11 @@ async function adaptiveTests(): Promise<void> {
 	await idle();
 	assert.equal(calls.length, 1);
 
-	// Immediate compaction with an empty tail reuses it: no model call, invisible boundary.
+	// Immediate reuse preserves the latest exchange with the default retention target.
 	const reused = (await before()).compaction;
 	assert.equal(calls.length, 1);
-	assert.equal(manager.getEntry(reused.firstKeptEntryId)?.type, "custom");
-	assert.equal(manager.getLeafId(), reused.firstKeptEntryId);
+	assert.equal(reused.firstKeptEntryId, recentIds[0]);
+	assert.ok(!text(calls[0].context).includes("current task"));
 	assert.equal(reused.tokensBefore, 123_456);
 	assert.equal(reused.usage.input, 900);
 	assert.equal(reused.details.foremanCheckpoint, true);
@@ -888,28 +883,50 @@ async function adaptiveTests(): Promise<void> {
 	assert.ok(render(true, 28).every((line) => visibleWidth(line) <= 28));
 	assert.ok(!JSON.stringify(saved).includes("CHECKPOINT SUMMARY"));
 	actx.sessionManager = manager;
-	assert.deepEqual(
-		(manager.buildSessionProjection().messages as any[]).map((x) => x.role),
-		["compactionSummary"],
-	);
+	assert.deepEqual(manager.buildSessionProjection().messages.slice(1), recent);
 
-	// New cycle: tail after the boundary is retained exactly, prior summary carried forward.
-	// These land before the checkpoint boundary, so the checkpoint summarizes them.
-	for (const msg of [user("next request"), say("on it")]) manager.appendMessage(msg as any);
+	// A tiny target lets subsequent short fixture turns exercise the latest-turn floor.
+	settings = { ...smallBudget };
+	// Next cycle rolls the prior retained turn into the summary and keeps later arrivals.
+	const next = [user("next request"), say("on it")];
+	const nextIds = next.map((msg) => manager.appendMessage(msg as any));
 	await idle();
 	assert.equal(calls.length, 2);
 	assert.ok(text(calls[1].context).includes("CHECKPOINT SUMMARY"));
 	const late = [user("late message")];
-	const lateIds = late.map((msg) => manager.appendMessage(msg as any));
+	manager.appendMessage(late[0] as any);
+	assert.ok(text(calls[1].context).includes("current task"));
+	assert.ok(!text(calls[1].context).includes("next request"));
 	const withTail = (await before()).compaction;
 	assert.equal(calls.length, 2);
-	assert.equal(withTail.firstKeptEntryId, lateIds[0]);
+	assert.equal(withTail.firstKeptEntryId, nextIds[0]);
 	await finish(withTail);
 	const projected = manager.buildSessionProjection().messages as any[];
 	assert.equal(projected[0].role, "compactionSummary");
-	assert.deepEqual(projected.slice(1), late);
+	assert.deepEqual(projected.slice(1), [...next, ...late]);
 
-	// Each invalidation falls back to one hybrid request and never reuses the checkpoint.
+	// Foreground adaptive compaction with a custom focus also preserves the latest
+	// whole turn when it exceeds the target, even if Pi would split it.
+	settings = { ...defaults };
+	const focused = [
+		user("retained question"),
+		call("large", { path: "retained.ts" }),
+		result("large", "q".repeat(85_000)),
+		say("retained answer"),
+	];
+	const focusIds = focused.map((msg) => manager.appendMessage(msg as any));
+	const focusedResult = (
+		await before({ reason: "manual", customInstructions: "Focus on deployment" })
+	).compaction;
+	assert.equal(focusedResult.firstKeptEntryId, focusIds[0]);
+	assert.equal(focusedResult.tokensBefore, 123_456);
+	assert.match(text(calls.at(-1).context), /Focus on deployment/);
+	assert.doesNotMatch(text(calls.at(-1).context), /retained question|retained.ts|retained answer/);
+	await finish(focusedResult);
+	assert.deepEqual(manager.buildSessionProjection().messages.slice(1), focused);
+	settings = { ...smallBudget };
+
+	// Each invalidation falls back to one foreground request and never reuses the checkpoint.
 	const invalidations: [string, () => unknown, Record<string, unknown>?][] = [
 		["custom focus", () => undefined, { customInstructions: "Focus" }],
 		["settings", () => (settings = { ...defaults, keepRecentTokens: 1 }), undefined],
@@ -936,7 +953,7 @@ async function adaptiveTests(): Promise<void> {
 		assert.equal(out.compaction.details.foremanCheckpoint, undefined, name);
 		assert.notEqual(out.compaction.summary, "", name);
 		await finish(out.compaction);
-		settings = { ...defaults };
+		settings = { ...smallBudget };
 		store.write({
 			provider: "openai-codex",
 			id: "gpt-6.2-sol",
@@ -961,7 +978,10 @@ async function adaptiveTests(): Promise<void> {
 	const racingMessage = user("arrived while applying checkpoint");
 	manager.appendMessage(racingMessage as any);
 	await finish(kept.compaction);
-	assert.deepEqual(manager.buildSessionProjection().messages.slice(1), [racingMessage]);
+	assert.deepEqual(manager.buildSessionProjection().messages.slice(1), [
+		user("keep cycle"),
+		racingMessage,
+	]);
 
 	// Changed conversation model, compaction preference, scope or leaf: no reuse.
 	const restore = () => {
@@ -1131,6 +1151,7 @@ async function adaptiveTests(): Promise<void> {
 	};
 	mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
 	try {
+		manager.appendMessage(user("older idle task") as any);
 		manager.appendMessage(user("idle test") as any);
 		generated = calls.length;
 		actx.usage.tokens = 99_999;
@@ -1158,13 +1179,14 @@ async function adaptiveTests(): Promise<void> {
 		await tick(1);
 		await commit();
 		assert.equal(calls.length, generated);
-		assert.deepEqual(manager.buildSessionProjection().messages.slice(1), [tail]);
+		assert.deepEqual(manager.buildSessionProjection().messages.slice(1), [user("idle test"), tail]);
 		await tick(1000);
 		assert.equal(pendingRequest(), undefined);
 
 		// Known lifetime starts with the provider request, not settlement. Only a recorded warm extends it.
 		actx.model = { ...big, promptCache: { short: 300, long: 300 } };
-		manager.appendMessage(user("warm") as any);
+		const warm = [user("warm"), say("complete idle response")];
+		for (const msg of warm) manager.appendMessage(msg as any);
 		emit("before_provider_request");
 		await tick(30);
 		settled();
@@ -1176,6 +1198,7 @@ async function adaptiveTests(): Promise<void> {
 		assert.equal(pendingRequest(), undefined);
 		await tick(1);
 		await commit();
+		assert.deepEqual(manager.buildSessionProjection().messages.slice(1), warm);
 		assert.equal(calls.length, ++generated);
 
 		manager.appendMessage(user("return during generation") as any);
@@ -1239,6 +1262,7 @@ async function adaptiveTests(): Promise<void> {
 		// A 100k+ tail needs a new checkpoint. A failed replacement preserves the old one for natural reuse.
 		const bigTail = user("x".repeat(410_000));
 		manager.appendMessage(bigTail as any);
+		manager.appendMessage(user("small latest") as any);
 		reply = { ...reply, stopReason: "error", errorMessage: "failure" };
 		settled();
 		await tick(240);
@@ -1247,7 +1271,11 @@ async function adaptiveTests(): Promise<void> {
 		const previous = await before();
 		assert.equal(previous.compaction.details.foremanCheckpoint, true);
 		await finish(previous.compaction);
-		assert.deepEqual(manager.buildSessionProjection().messages.slice(1), [bigTail]);
+		assert.deepEqual(manager.buildSessionProjection().messages.slice(1), [
+			user("blocked"),
+			bigTail,
+			user("small latest"),
+		]);
 		assert.equal(calls.length, generated);
 	} finally {
 		emit("session_shutdown");

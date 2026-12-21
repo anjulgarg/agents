@@ -36,7 +36,7 @@ Open `/foreman:settings` for Foreman settings. Type to search settings or use �
 - **Tool summaries** (`tool-summary-model.json`) defaults to off unless previously approved. Choose a specific model or follow a configured compaction model. Confirm the destination before sharing output. Summaries always use minimal supported reasoning. See [tool summaries](pi-efficiency.md#optional-tool-summaries).
 - **Compaction model** offers scoped direct models, or all available direct models when unscoped. Select **Native** to reset. For OpenAI Codex, select standard or fast speed after thinking level. Fast requests priority processing, which can cost extra credits. The provider determines whether it honors the request. Speed is independent of `/fast`.
 
-This preference lives separately in `~/.pi/agent/state/compaction-model.json`. It applies to manual and automatic compaction across projects and subagents loading the extension. Choose a provider trusted to receive conversation history. Each compaction rechecks the session scope and uses Pi's native summary and retention logic. Unavailable settings or a failed request fall back to native compaction with the active model; cancellation does not retry. Successful compactions append a display-only receipt to the session. It survives reload while in the retained branch and adds no model context. It shows elapsed time and token change, estimating the new size from the summary and retained messages. Checkpoint reuse separates the original generation cost and duration from the zero new requests. Missing prices are not treated as free. “Fast requested” does not confirm provider priority. Neither the conversation model nor `/tree` summaries change.
+This preference lives separately in `~/.pi/agent/state/compaction-model.json`. It applies to manual and automatic compaction across projects and subagents loading the extension. Choose a provider trusted to receive conversation history. Each compaction rechecks the session scope and uses Pi's summary logic. Adaptive mode adjusts the retention boundary as described below. Unavailable settings or a failed request fall back to native compaction with the active model; cancellation does not retry. Successful compactions append a display-only receipt to the session. It survives reload while in the retained branch and adds no model context. It shows elapsed time and token change, estimating the new size from the summary and retained messages. Checkpoint reuse separates the original generation cost and duration from the zero new requests. Missing prices are not treated as free. “Fast requested” does not confirm provider priority. Neither the conversation model nor `/tree` summaries change.
 
 **Inline recaps.** `/recap` shows “Generating recap…” above the editor while it waits. The result is one muted paragraph aligned with “Worked for”, starting with ✻ **Recap:** followed by an italic summary of up to 400 characters. Automatic recaps skip the progress indicator. Pi stores it as a display-only entry, not a message for the agent. Repeating the command without new conversation does not duplicate it or make another request. Earlier fullscreen recaps remain in the session file but are not displayed or reused.
 
@@ -61,7 +61,7 @@ Expand the receipt with `Ctrl+O` for model, thinking level, requested speed, str
 
 Independently of this timer, at the end of a run, when
 Pi is idle and context usage reaches `min(floor(0.90 × window), window - reserveTokens - 16384)`,
-Foreman can prepare a summary of the **entire** current conversation using the configured compaction
+Foreman can prepare a summary of the older conversation using the configured compaction
 model. The window and reserve belong to the conversation model, not the summarizer. The threshold
 uses the model-specific reserve when set. Preparation is skipped if automatic compaction is off, the
 threshold is below 16,384 tokens, no compaction model is available, tool calls are unresolved or the
@@ -69,12 +69,18 @@ estimated input does not fit the summarizer with room for its response. The esti
 tool-output truncation, so it can be conservative. Preparation does not apply a compaction or write a checkpoint
 to the transcript. It may consume provider credits even if the result is never used.
 
-On a compatible `/compact` or automatic compaction, Foreman returns the ready summary to Pi with the
-first entry **after** the checkpoint as the retention boundary. If no messages followed, the summary
-alone replaces the conversation in active context. In that case a content-free, non-model `custom`
-entry marks the boundary at application time so later hook appends survive. There is no additional recent-message allowance on
-a hit. On a miss, including a custom focus or unfinished checkpoint, normal hybrid compaction applies
-with Pi's usual retention. Checkpoints do not roll forward or survive reload. Switching to `hybrid` or
+Idle and near-limit checkpoints preserve a suffix of complete user turns. Starting with the latest
+user message and all following replies and tool exchanges, Foreman adds older turns while they fit
+Pi's model-specific `keepRecentTokens` target (default 20,000). Even a zero target keeps the latest
+turn. If no older conversation remains or the retained turn exceeds the safety budget, speculation
+is skipped. The summary request includes the previous summary and only the older messages and their
+file operations. The saved boundary points to the first retained user message, not the snapshot leaf.
+
+On a compatible `/compact` or automatic compaction, Foreman validates the snapshot and counts both
+the retained turns and any later messages against the reuse limits. Edits to summarized history or
+removal of the boundary invalidate reuse. A foreground adaptive miss uses the same whole-turn boundary
+when safe; Pi's usual preparation is the fallback when it cannot fit or there is no safe cut.
+Checkpoints do not roll forward or survive reload. Switching to `hybrid` or
 `native` stops speculation. Pi still controls its normal automatic compaction threshold, so a large turn can
 cross both thresholds before any background work starts.
 

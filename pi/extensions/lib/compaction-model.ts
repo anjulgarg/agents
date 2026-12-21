@@ -25,6 +25,7 @@ import {
 	effectiveCompactionSettings,
 	planCheckpoint,
 	sameSettings,
+	type CheckpointBoundary,
 	type CompactionSettings,
 } from "./adaptive-compaction.ts";
 import { idleCompactionStore } from "./automatic-recaps.ts";
@@ -87,6 +88,11 @@ function resolve(models: Model<Api>[], state: ModelPreferenceState) {
 	if (!model || !getSupportedThinkingLevels(model).includes(state.thinkingLevel)) return;
 	if (state.speed === "fast" && model.provider !== "openai-codex") return;
 	return model;
+}
+
+// Leave room for the compaction model's response before selecting a whole-turn cut.
+function fitsSummarizer(estimatedTokens: number, model: Model<Api>): boolean {
+	return estimatedTokens <= model.contextWindow - Math.min(model.maxTokens || 32_000, 32_000);
 }
 
 // Pi skips file lists from hook-generated summaries. Carry only our own native-format details.
@@ -159,7 +165,7 @@ export function registerCompactionModel(
 	// It keeps only what reuse needs; the summarized messages stay with the request alone.
 	interface Checkpoint {
 		generation: number;
-		prefixIds: readonly string[];
+		boundary: CheckpointBoundary;
 		/** Conversation model when planned: Pi's settings and window depend on it. */
 		conversationModel: string;
 		settings: CompactionSettings;
@@ -320,7 +326,7 @@ export function registerCompactionModel(
 			return;
 		const branch = ctx.sessionManager.getBranch();
 		if (event && branch.at(-1)?.id !== event.branchEntries.at(-1)?.id) return;
-		const tail = checkpointTail(branch, current.prefixIds);
+		const tail = checkpointTail(branch, current.boundary);
 		if (!tail) return;
 		const window = ctx.getContextUsage()?.contextWindow ?? ctx.model?.contextWindow;
 		const after = Math.ceil(current.result.summary.length / 4) + tail.tokens;
@@ -377,15 +383,18 @@ export function registerCompactionModel(
 		if (threshold < MIN_CHECKPOINT_THRESHOLD || usage.tokens < (idle ? IDLE_THRESHOLD : threshold))
 			return;
 		const plan = planCheckpoint(ctx.sessionManager.getBranch(), settings);
-		if (!plan) return;
-		// The summary request must fit the compaction model with room for its output.
-		const outputRoom = Math.min(model.maxTokens || 32_000, 32_000);
-		if (!(plan.estimatedTokens <= model.contextWindow - outputRoom)) return;
+		if (
+			!plan ||
+			plan.retainedTokens >= threshold ||
+			(idle && plan.retainedTokens >= IDLE_THRESHOLD)
+		)
+			return;
+		if (!fitsSummarizer(plan.estimatedTokens, model)) return;
 		if (!idle) cycleAttempted = true;
 		telemetry.started += 1;
 		const current: Checkpoint = {
 			generation,
-			prefixIds: plan.prefixIds,
+			boundary: plan.boundary,
 			conversationModel: modelKey(ctx.model),
 			settings,
 			preference,
@@ -456,20 +465,6 @@ export function registerCompactionModel(
 		if (!tail) return;
 		if (idle) discardCheckpoint(false, false);
 		const started = performance.now();
-		let firstKeptEntryId = tail.firstKeptEntryId;
-		if (firstKeptEntryId === null) {
-			// A self-retaining compaction would also discard anything appended by a later
-			// hook. Anchor the empty tail to an invisible entry only when applying the hit.
-			pi.appendEntry("foreman-checkpoint-boundary");
-			const anchor = ctx.sessionManager.getBranch()[current.prefixIds.length];
-			if (
-				anchor?.type !== "custom" ||
-				anchor.customType !== "foreman-checkpoint-boundary" ||
-				anchor.parentId !== current.prefixIds.at(-1)
-			)
-				return;
-			firstKeptEntryId = anchor.id;
-		}
 		pending = {
 			started,
 			preference,
@@ -482,7 +477,7 @@ export function registerCompactionModel(
 		return {
 			compaction: {
 				summary: current.result.summary,
-				firstKeptEntryId,
+				firstKeptEntryId: tail.firstKeptEntryId,
 				tokensBefore: event.preparation.tokensBefore,
 				// Generation usage is recorded once, here, and only when the checkpoint is used.
 				usage: current.result.usage,
@@ -605,7 +600,21 @@ export function registerCompactionModel(
 			const model = resolve(catalog(ctx), preference);
 			if (!model) throw new Error("Unavailable compaction preference");
 			reason = "Configured compaction failed";
-			const preparation = preparationWithHistory(event);
+			let preparation = preparationWithHistory(event);
+			// A foreground adaptive miss (including a custom focus) uses the same turn
+			// boundary. Leave Pi's recovery path intact if a whole turn won't fit.
+			if (strategy === "adaptive") {
+				const plan = planCheckpoint(event.branchEntries, preparation.settings);
+				const window = ctx.model?.contextWindow ?? ctx.getContextUsage?.()?.contextWindow;
+				if (
+					plan &&
+					window &&
+					plan.retainedTokens < checkpointThreshold(window, preparation.settings.reserveTokens) &&
+					fitsSummarizer(plan.estimatedTokens, model)
+				) {
+					preparation = { ...plan.preparation, tokensBefore: preparation.tokensBefore };
+				}
+			}
 			// Hybrid summarizes history and any split-turn prefix in one request on a copy.
 			const result = await compact(
 				hybrid ? hybridPreparation(preparation) : preparation,
@@ -613,7 +622,7 @@ export function registerCompactionModel(
 				undefined,
 				undefined,
 				hybrid
-					? hybridInstructions(event.preparation, event.customInstructions)
+					? hybridInstructions(preparation, event.customInstructions)
 					: event.customInstructions,
 				event.signal,
 				preference.thinkingLevel,
