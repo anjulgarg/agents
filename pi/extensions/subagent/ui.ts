@@ -724,8 +724,8 @@ export class SubagentThreadView implements Component {
 							part.name,
 							this.presentation.presentations[part.name as MinimalToolName] as
 								ToolRenderers | undefined,
-							(id, theme, padding, key) => ({
-								render: (width) => tools.render(id, width, theme, padding, key),
+							(id, theme, padding) => ({
+								render: (width) => tools.render(id, width, theme, padding),
 								invalidate() {},
 							}),
 						),

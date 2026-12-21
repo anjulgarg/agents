@@ -92,15 +92,13 @@ export class ToolHistory {
 		this.failures = 0;
 	}
 
-	render(id: string, width: number, theme: Theme, pad: number, key: string): string[] {
+	render(id: string, width: number, theme: Theme, pad: number): string[] {
 		const row = this.rows.get(id);
 		if (!row || width < 1) return [];
 		const prefix = " ".repeat(pad);
 		const failure = row.failures ? ` · ${row.failures} failed` : "";
-		const hint = key ? ` · ${key === "ctrl+o" ? "Ctrl+O" : key}` : "";
 		const space = width - visibleWidth(prefix + failure);
-		const suffix = space >= visibleWidth(hint) + 12 ? hint : "";
-		const body = truncateToWidth(row.label, Math.max(0, space - visibleWidth(suffix)));
-		return [theme.fg("muted", truncateToWidth(prefix + body + failure + suffix, width))];
+		const body = truncateToWidth(row.label, Math.max(0, space));
+		return [theme.fg("muted", truncateToWidth(prefix + body + failure, width))];
 	}
 }

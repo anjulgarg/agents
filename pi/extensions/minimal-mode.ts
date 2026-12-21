@@ -192,12 +192,12 @@ export default function (pi: ExtensionAPI) {
 	// Wrap display only. Expanded output and independent viewers keep the original renderers.
 	pi.registerToolRenderer((name, next) => {
 		if (!isQuietTool(name)) return next();
-		return quietToolRenderers(name, next(), (id, theme, pad, key) => ({
+		return quietToolRenderers(name, next(), (id, theme, pad) => ({
 			// The host may mount this call before the extension gets its first delta.
 			render: (width) =>
 				activity && activity.toolCallId === id
 					? activity.render(width, theme)
-					: history.render(id, width, theme, pad, key),
+					: history.render(id, width, theme, pad),
 			invalidate() {},
 		}));
 	});
