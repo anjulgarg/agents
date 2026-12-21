@@ -143,9 +143,9 @@ const fixtureEntries = [
 	demo.emit("session_start", {}, colored.context);
 	demo.emit("agent_start", {}, colored.context);
 	assert(
-		"the flower and Working label share the accent while counters stay muted",
+		"the flower and Waiting label share the accent while counters stay muted",
 		colored.workingIndicators.at(-1)?.frames?.includes("<accent>✻</accent>") === true &&
-			colored.workingMessages.at(-1)?.startsWith("<accent>Working…</accent> <muted>(") === true,
+			colored.workingMessages.at(-1)?.startsWith("<accent>Waiting…</accent> <muted>(") === true,
 		JSON.stringify(colored.workingMessages),
 	);
 	demo.emit("session_shutdown", {}, colored.context);
@@ -187,8 +187,8 @@ assert(
 
 harness.emit("agent_start", { type: "agent_start" }, tui.context);
 assert(
-	"live status defaults to Working",
-	tui.workingMessages.at(-1)?.startsWith("Working…") === true,
+	"live status defaults to Waiting",
+	tui.workingMessages.at(-1)?.startsWith("Waiting…") === true,
 	JSON.stringify(tui.workingMessages),
 );
 const workingAnimation = getProcessAnimationDiagnostics();
@@ -218,7 +218,7 @@ assert(
 now += 5_000;
 harness.emit("ui_prompt_end", { type: "ui_prompt_end" }, tui.context);
 assert(
-	"Working resumes after the extension prompt without counting user wait time",
+	"Waiting resumes after the extension prompt without counting user wait time",
 	tui.workingMessages.at(-1)?.includes("(1s ·") === true && tui.workingIndicators.length === 1,
 	JSON.stringify({
 		workingMessages: tui.workingMessages,
@@ -291,9 +291,8 @@ harness.emit(
 	tui.context,
 );
 assert(
-	"tool lifecycle keeps one status with live token counts and a separate total",
-	tui.workingMessages.at(-1) ===
-		"Running 3 tools… (<0.1s · 1s total · ↓ 0 tokens · ↑ 0 tokens · medium effort)",
+	"concurrent tools leave the fixed status and elapsed time alone",
+	tui.workingMessages.at(-1) === "Waiting… (1s · ↓ 0 tokens · ↑ 0 tokens · medium effort)",
 	JSON.stringify(tui.workingMessages),
 );
 
@@ -340,8 +339,8 @@ harness.emit(
 	tui.context,
 );
 assert(
-	"Working remains after the final tool completes",
-	tui.workingMessages.at(-1)?.startsWith("Working…") === true,
+	"Waiting appears after the final tool completes",
+	tui.workingMessages.at(-1)?.startsWith("Waiting…") === true,
 	JSON.stringify(tui.workingMessages),
 );
 harness.emit(
@@ -679,7 +678,7 @@ noToolHarness.emit("turn_end", { message: { role: "assistant", stopReason: "stop
 assert(
 	"text-only turns keep the live indicator but never append a receipt",
 	noToolHarness.appended.length === 0 &&
-		noToolContext.workingMessages.some((message) => message?.startsWith("Working…")),
+		noToolContext.workingMessages.some((message) => message?.startsWith("Waiting…")),
 	JSON.stringify(noToolHarness.appended),
 );
 for (const expanded of [false, true]) {
@@ -731,7 +730,7 @@ failureHarness.emit(
 );
 assert(
 	"tool failures do not appear in the live status",
-	failureContext.workingMessages.at(-1)?.startsWith("Working…") === true &&
+	failureContext.workingMessages.at(-1)?.startsWith("Waiting…") === true &&
 		failureContext.workingMessages.at(-1)?.includes("failed") !== true,
 	JSON.stringify(failureContext.workingMessages),
 );
@@ -906,9 +905,9 @@ assert(
 now += 2000;
 fire("tool_execution_start", { toolName: "read", toolCallId: "real" });
 assert(
-	"the tool controls the fixed status independently of the inline phase",
+	"the announced intent and its timer survive a tool start",
 	live.workingMessages.at(-1) ===
-		"Reading file… (<0.1s · 2s total · ↓ 0 tokens · ↑ 0 tokens · medium effort)",
+		"Tracing login failures… (2s · ↓ 0 tokens · ↑ 0 tokens · medium effort)",
 	JSON.stringify(live.workingMessages),
 );
 fire("ui_prompt_start");
@@ -921,9 +920,9 @@ assert(
 fire("ui_prompt_end");
 await tool.execute("cancelled", { step: "Stale update" }, AbortSignal.abort());
 assert(
-	"resuming a prompt restores the real operation rather than the phase label",
+	"resuming a prompt restores the latest non-cancelled intent",
 	live.workingMessages.at(-1) ===
-		"Reading file… (<0.1s · 2s total · ↓ 0 tokens · ↑ 0 tokens · medium effort)",
+		"Testing fix… (<0.1s · 2s total · ↓ 0 tokens · ↑ 0 tokens · medium effort)",
 	JSON.stringify(live.workingMessages),
 );
 fire("message_end", { message: { role: "assistant", stopReason: "stop", usage: { output: 5 } } });
@@ -938,10 +937,70 @@ fire("agent_settled");
 fire("agent_start");
 assert(
 	"new work never inherits a label",
-	live.workingMessages.at(-1) === "Working… (<0.1s · ↓ 0 tokens · ↑ 0 tokens · medium effort)",
+	live.workingMessages.at(-1) === "Waiting… (<0.1s · ↓ 0 tokens · ↑ 0 tokens · medium effort)",
 	JSON.stringify(live.workingMessages),
 );
 fire("agent_settled");
+// Drive the display deadlines independently of real provider and terminal timing.
+{
+	const harness = createHarness();
+	const { context, workingMessages } = createContext("tui");
+	const emit = (name: string, data = {}) => harness.emit(name, { type: name, ...data }, context);
+	const update = (type: string, delta = "") =>
+		emit("message_update", {
+			message: { role: "assistant", content: [] },
+			assistantMessageEvent: { type, delta },
+		});
+	const expectLabel = (label: string) => {
+		const line = workingMessages.at(-1) ?? "";
+		assert(`expected ${label} at ${now}`, line.startsWith(`${label}…`), line);
+	};
+	emit("agent_start");
+	emit("turn_start");
+	expectLabel("Waiting");
+	update("thinking_start");
+	now += 900;
+	update("thinking_end");
+	now += 499;
+	update("start");
+	expectLabel("Thinking");
+	now++;
+	update("start");
+	expectLabel("Waiting");
+	update("thinking_start");
+	expectLabel("Thinking");
+	update("thinking_end");
+	now += 50;
+	update("text_delta", "a");
+	now += 749;
+	update("text_delta", "b");
+	expectLabel("Thinking");
+	now++;
+	update("text_delta", "c");
+	expectLabel("Responding");
+	update("thinking_delta", "a");
+	expectLabel("Thinking");
+	now += 900;
+	update("thinking_end");
+	now += 499;
+	update("text_delta", "a");
+	expectLabel("Thinking");
+	now += 299;
+	update("text_delta", "b");
+	expectLabel("Thinking");
+	now++;
+	update("text_delta", "c");
+	expectLabel("Responding");
+	emit("message_end", { message: { role: "assistant", stopReason: "stop", content: [] } });
+	expectLabel("Responding");
+	emit("agent_settled");
+	assert(
+		"settlement clears the model label",
+		!workingMessages.at(-1),
+		String(workingMessages.at(-1)),
+	);
+	emit("session_shutdown");
+}
 // Drive both status surfaces through a silent provider wait and two sequential commands.
 {
 	const foreground = createHarness();
@@ -981,13 +1040,22 @@ fire("agent_settled");
 		working().startsWith("Waiting… (18s ·"),
 		working(),
 	);
+	emit("message_update", {
+		message: { role: "assistant", content: [] },
+		assistantMessageEvent: { type: "thinking_start" },
+	});
+	assert(
+		"thinking starts just before tool preflight",
+		working().startsWith("Thinking…"),
+		working(),
+	);
 	emit("message_end", {
 		message: { role: "assistant", stopReason: "toolUse", content: [first, second] },
 	});
 	emit("tool_execution_start", events[0]);
 	assert(
 		"preflight does not claim either command is running",
-		working().startsWith("Waiting to run tools…") &&
+		working().startsWith("Waiting…") &&
 			tree().includes("Queued 2 shell commands") &&
 			tree().includes("$ echo report"),
 		`${working()}\n${tree()}`,
@@ -999,7 +1067,8 @@ fire("agent_settled");
 		tree().includes("$ npm run test:e2e") &&
 			!tree().includes("$ echo report") &&
 			tree().includes("Running 1 shell command, queued 1 shell command") &&
-			working().startsWith("Running integration tests… (<0.1s · 18s total"),
+			tree().includes("Running integration tests") &&
+			working().startsWith("Waiting…"),
 		`${working()}\n${tree()}`,
 	);
 	now += 24_000;
@@ -1011,7 +1080,8 @@ fire("agent_settled");
 	await new Promise((resolve) => setTimeout(resolve, 1_100));
 	assert(
 		"a long-running command keeps its elapsed timer without reporting output",
-		working().startsWith("Running integration tests… (42s · 1m 0s total") &&
+		tree().includes("42s") &&
+			working().startsWith("Waiting… (1m 0s") &&
 			!workingMessages.some((message) => message?.includes("PRIVATE_TEST_LOG")),
 		working(),
 	);
@@ -1019,15 +1089,16 @@ fire("agent_settled");
 	emit("tool_execution_start", events[1]);
 	emit("tool_execution_update", { ...events[1], partialResult: { content: [] } });
 	assert(
-		"a new command does not inherit the previous command's elapsed time",
-		working().startsWith("Printing report… (<0.1s · 1m 0s total") &&
+		"the next command changes only the inline label",
+		working().startsWith("Waiting… (1m 0s") &&
+			tree().includes("Printing report") &&
 			tree().includes("$ echo report"),
 		`${working()}\n${tree()}`,
 	);
 	emit("tool_execution_end", { ...events[1], isError: false, result: {} });
 	emit("turn_start");
 	assert(
-		"after the tools, status returns to waiting for the model",
+		"after tools, the default label returns immediately",
 		working().startsWith("Waiting… (<0.1s · 1m 0s total"),
 		working(),
 	);
@@ -1046,10 +1117,11 @@ fire("agent_settled");
 		tree(),
 	);
 	emit("message_end", { message: { role: "assistant", content, stopReason: "toolUse" } });
+	await foreground.tools[0].execute("phase", { step: "Checking lint" });
 	emit("tool_execution_start", lint);
 	emit("tool_execution_update", { ...lint, partialResult: { content: [] } });
 	assert(
-		"announce_step can fill in for an unlabeled command but does not count as chat",
+		"the intent stays off the tree even without a command label",
 		working().startsWith("Checking lint… (<0.1s · 1m 0s total") &&
 			tree().includes("Running shell command") &&
 			!tree().includes("Checking lint") &&
@@ -1067,6 +1139,32 @@ fire("agent_settled");
 	);
 	emit("tool_execution_end", { ...read, isError: false, result: {} });
 	emit("tool_execution_end", { ...lint, isError: false, result: {} });
+	emit("turn_start");
+	emit("message_start", { message: { role: "assistant", content: [] } });
+	const output = (type: string, stopReason = "pending") =>
+		emit("message_update", {
+			message: { role: "assistant", stopReason, content: [{ type: "text", text: "Update" }] },
+			assistantMessageEvent: { type, delta: "Update" },
+		});
+	output("thinking_start");
+	now += 1000;
+	output("text_delta");
+	now += 1000;
+	output("text_delta");
+	await foreground.tools[0].execute("repeat", { step: "Checking lint" });
+	assert(
+		"intent spans model turns, commentary, and repeated announcements",
+		working().startsWith("Checking lint… (2s"),
+		working(),
+	);
+	output("text_delta", "stop");
+	now += 300;
+	output("text_delta", "stop");
+	assert(
+		"only a streamed final answer replaces intent",
+		working().startsWith("Responding…"),
+		working(),
+	);
 	emit("agent_settled");
 	assert(
 		"settlement clears the fixed status and tool preview",
@@ -1152,8 +1250,7 @@ fire("agent_settled");
 		"a streamed call appears inside the transcript above Pi's independent status",
 		statusVisible &&
 			!widget &&
-			workingMessages.at(-1) ===
-				"Preparing tools… (<0.1s · ↓ 0 tokens · ↑ 0 tokens · medium effort)" &&
+			workingMessages.at(-1) === "Waiting… (<0.1s · ↓ 0 tokens · ↑ 0 tokens · medium effort)" &&
 			rows().length === 2 &&
 			rows()[0]?.includes("● Reading file… · <0.1s") &&
 			rows()[1]?.includes("⎿"),
@@ -1162,9 +1259,8 @@ fire("agent_settled");
 	assert("the file path sits below the operation", text().includes("⎿ src/auth.ts"), text());
 	start("a", "read", { path: "src/auth.ts" });
 	assert(
-		"the fixed line names the active file",
-		workingMessages.at(-1)?.startsWith("Reading auth.ts…") === true &&
-			text().includes("● Reading file…"),
+		"a partial announcement and an active file never replace the fixed label",
+		workingMessages.at(-1)?.startsWith("Waiting…") === true && text().includes("● Reading file…"),
 		text(),
 	);
 	finish("a", "read");
@@ -1212,7 +1308,9 @@ fire("agent_settled");
 	start("d", "bash", { command: "npm run typecheck", label: "Type check" });
 	assert(
 		"compact shell preview retains the short action list",
-		rows().length === 4 && text().includes("└─ $ npm run typecheck"),
+		rows().length === 4 &&
+			text().includes("Type check") &&
+			text().includes("└─ $ npm run typecheck"),
 		text(),
 	);
 	start("e", "bash", {
@@ -1221,8 +1319,12 @@ fire("agent_settled");
 	});
 	assert(
 		"one child wraps the latest parallel command, clipped after five lines",
-		rows().length === 6 &&
-			text().includes("Reading 2 files, making 1 edit +2 −1, running 2 shell commands") &&
+		rows().length === 7 &&
+			rows()
+				.slice(0, 2)
+				.map((line) => line.trim())
+				.join(" ")
+				.includes("running 2 shell commands · Running tests") &&
 			text().includes("└─ $ npm test") &&
 			!text().includes("typecheck") &&
 			rows(64).at(-1)?.endsWith("界") === true &&
@@ -1532,23 +1634,32 @@ fire("agent_settled");
 	emit("agent_settled");
 	emit("agent_start");
 	emit("before_provider_request");
+	const streamModel = (type: string, delta = "") =>
+		emit("message_update", {
+			message: { role: "assistant", content: [], usage: { input: 0, output: 0 } },
+			assistantMessageEvent: { type, delta },
+		});
+	const phase = () => workingMessages.at(-1) ?? "";
+	streamModel("thinking_start");
+	assert("thinking starts before tokens arrive", phase().startsWith("Thinking…"), phase());
 	now += 12000;
-	emit("message_update", {
-		message: { role: "assistant", content: [], usage: { input: 0, output: 0 } },
-		assistantMessageEvent: { type: "thinking_delta", delta: "a".repeat(1208) },
-	});
+	streamModel("thinking_delta", "a".repeat(1208));
 	assert(
 		"bottom flower shows run duration, estimated input and output, and effort",
-		workingMessages.at(-1) === "Waiting… (12s · ↓ 302 tokens · ↑ 5k tokens · medium effort)",
-		JSON.stringify(workingMessages.at(-1)),
+		phase() === "Thinking… (12s · ↓ 302 tokens · ↑ 5k tokens · medium effort)",
+		phase(),
 	);
+	streamModel("thinking_end");
+	assert("a short gap retains thinking", phase().startsWith("Thinking…"), phase());
+	streamModel("text_delta", "OK");
+	assert("brief text does not flash Responding", phase().startsWith("Thinking…"), phase());
 	const usage = { input: 500, cacheRead: 3400, cacheWrite: 100, output: 298 };
 	for (let i = 0; i < 2; i++)
 		emit("message_update", { message: { role: "assistant", content: [], usage } });
 	emit("message_end", { message: { role: "assistant", stopReason: "toolUse", usage } });
 	assert(
 		"final usage replaces estimates and repeated snapshots count only once",
-		workingMessages.at(-1) === "Working… (12s · ↓ 298 tokens · ↑ 4k tokens · medium effort)",
+		workingMessages.at(-1) === "Waiting… (12s · ↓ 298 tokens · ↑ 4k tokens · medium effort)",
 		JSON.stringify(workingMessages.at(-1)),
 	);
 	slot = mount("test-command", "bash");
@@ -1565,7 +1676,7 @@ fire("agent_settled");
 			.slice(0, -1)
 			.map((line) => line.trim())
 			.join(" ")
-			.includes("Running shell command… · 0.2s") &&
+			.includes("Running authentication tests… · 0.2s") &&
 			narrow.every((line) => visibleWidth(line) <= 24),
 		JSON.stringify(narrow),
 	);
@@ -1573,11 +1684,11 @@ fire("agent_settled");
 	const dim = slot.render(80)[1];
 	now += 1500;
 	assert(
-		"the fixed line names the activity while the tree shows the tool and command",
+		"the inline tree pairs the operation label with its command",
 		bright !== dim &&
 			slot.render(80)[1] !== dim &&
-			workingMessages.at(-1)?.startsWith("Running authentication tests…") === true &&
-			text().trim() === "● Running shell command… · 2s\n ⎿ $ npm test -- auth.test.ts",
+			workingMessages.at(-1)?.startsWith("Waiting…") === true &&
+			text().trim() === "● Running authentication tests… · 2s\n ⎿ $ npm test -- auth.test.ts",
 		JSON.stringify({ bright, dim, rows: rows() }),
 	);
 	emit("ui_prompt_start");
@@ -1657,7 +1768,8 @@ fire("agent_settled");
 	bashOutput("apple");
 	assert(
 		"first label and command appear immediately",
-		workingMessages.at(-1)?.startsWith("Checking apple…") === true &&
+		workingMessages.at(-1)?.startsWith("Waiting…") === true &&
+			text().includes("Checking apple…") &&
 			text().includes("$ echo apple"),
 		text(),
 	);
@@ -1685,7 +1797,7 @@ fire("agent_settled");
 	now++;
 	assert(
 		"at one second the newest command replaces both without replay",
-		text().includes("Queued shell command") &&
+		text().includes("Checking cherry · queued") &&
 			text().includes("$ echo cherry") &&
 			!text().includes("banana"),
 		text(),
@@ -1847,7 +1959,7 @@ fire("agent_settled");
 		["find", { pattern: "*.ts" }, "*.ts"],
 		["ls", { path: "src/" }, "src/"],
 		["lsp", { action: "references", path: "src/a.ts" }, "references src/a.ts"],
-		["codex_web_search", { label: "Checking docs" }, "Searching the web"],
+		["codex_web_search", { label: "Checking docs" }, "Checking docs"],
 	] as const) {
 		emit("message_start", { message: { role: "assistant", content: [] } });
 		const event = { toolCallId: `fast-${toolName}`, toolName, args };

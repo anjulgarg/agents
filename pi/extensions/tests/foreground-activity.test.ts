@@ -235,16 +235,17 @@ try {
 				"request",
 				"settled",
 			]);
-			assert.equal(
-				status.some((line) => line?.startsWith("Responding…")),
-				narrate,
-			);
 			assert.ok(status.some((line) => line?.startsWith("Waiting…")));
+			assert.ok(
+				!status.some((line) => line && /^(Working|Responding)…/.test(line)),
+				"instant replies should not flash Working or Responding",
+			);
+			assert.equal(
+				status.some((line) => line?.startsWith("Checking the latest")),
+				announce,
+			);
 			for (const { label } of checks) {
-				assert.ok(
-					status.some((line) => line?.startsWith(`${label}…`)),
-					status.join("\n"),
-				);
+				assert.ok(!status.some((line) => line?.startsWith(`${label}…`)), status.join("\n"));
 			}
 			assert.ok(
 				!status.some(

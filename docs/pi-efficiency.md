@@ -230,9 +230,10 @@ Pi shows pending `Steering:` and `Follow-up:` messages below it, above the separ
 line. Steering takes effect at the next interruption point; follow-ups wait for completion. Only
 delivery starts a new tree. Pi still owns queue ordering and editing.
 
-The line above the editor shows what Pi is doing, even before the tree exists. It distinguishes
-`Waiting…` for a model response from preparing tools, running tools, and waiting for input. The fixed
-line shows the active tool’s label or filename even when the inline tree is visible.
+The fixed line above the editor shows the intent announced by `announce_step`. It stays visible
+through related calls, thinking and commentary until the next announcement or a streamed final
+answer. Providers without a final-answer signal keep the intent until settlement. Without an
+announcement, the line shows `Waiting…`, `Thinking…` or `Responding…`. Input prompts take priority.
 The flower shows elapsed activity and, when different, total active time alongside generated tokens
 (`↓`), input tokens (`↑`) and thinking effort. Token totals cover all requests in the run. While
 streaming, Pi estimates input from context usage and output from new text, thinking and tool
@@ -261,26 +262,23 @@ excludes blocking prompts, stops when work finishes, and restarts for the next b
 flower remains independent of the inline tree.
 
 ```text
- ● Running shell command… · 2s
+ ● Running authentication tests… · 2s
   ⎿  $ npm test -- auth.test.ts
 
  Steering: Include the sign-out flow too.
- ✽ Running authentication tests… (2s · 12s total · ↓ 302 tokens · ↑ 5k tokens · medium effort)
+ ✽ Verifying sign-in… (8s · 12s total · ↓ 302 tokens · ↑ 5k tokens · medium effort)
 ```
 
 Elapsed times start at `<0.1s`, use tenths during the first second, then show whole seconds.
-For Bash, web search and `announce_step`, strongly prefer 2–4 words and aim for 30 characters or
-fewer. Send the Bash `label` before `command`. Longer labels are accepted without a retry. The
-fixed line shortens labels beyond 48 columns at a word boundary when possible.
-The tree shows `Running shell command`, then `Ran shell command`, even during a held preview.
-The fixed line falls back to the current phase, then `Running shell command`. Concurrent tools use
-the shared phase or a tool count. File paths appear below the generic operation. Mixed batches count calls by
+Batch `announce_step` with the first operation of each meaningful phase. Use short tool labels
+for individual operations. Send the Bash `label` before `command` so the tree can show it early.
+The fixed line shortens intent beyond 48 columns at a word boundary when possible.
+File paths appear below the generic operation. Mixed batches count calls by
 operation and sum actual successful edit diffs. Each successful edit shows its own `+added −removed`
 beside the filename. For writes, `+N` means lines written, not net additions when overwriting a file.
 Zero counts are omitted. The counts stay together on a continuation line if needed, and completed
 file paths wrap at directory boundaries where possible.
-`announce_step` can supply a fallback phase label when batched with real work. It does not create a
-row or replace visible assistant commentary.
+`announce_step` does not create a row or replace visible assistant commentary.
 
 ```text
  ● Making 1 edit +2 −1, running 2 shell commands… · 4s
@@ -306,7 +304,7 @@ batch reads `Ran 4 commands` or `Ran 4 commands · 1 failed`. Common credential 
 entire command child, leaving the heading without a placeholder. This is best effort: do not put secrets in commands or labels. Tool history is unchanged.
 
 Successful Bash-only groups show just `Ran N shell commands`. Mixed batches and failures keep
-the details. Codex and Ollama web search show the research label above the editor and the query count
+the details. Codex and Ollama web search show the research label and query count
 in the tree. `Ctrl+O` reveals the full queries and results.
 
 ## Background jobs and bottom activity panel

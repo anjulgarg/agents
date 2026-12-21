@@ -133,12 +133,15 @@ Running jobs share a footer count; use `↓` in the empty editor or `/jobs` to m
 Completed jobs join the temporary activity tree instead of adding separate chat entries. Raw shell, job and search details stay hidden even on failure. Press `Ctrl+O` for calls and full results, then again to collapse.
 With thinking hidden (`Ctrl+T`), the placeholder disappears too.
 
-The animated line above the editor distinguishes waiting for the model from preparing or running
-tools. It shows elapsed time, generated and input token counts (estimated until usage arrives), and
+The animated line above the editor keeps the high-level `announce_step` intent across related
+operations. Tool labels appear in the inline tree. Without an announcement, the line defaults to
+`Waiting…`. It waits 500 ms before switching back to `Waiting…` and 300 ms before showing
+`Responding…`. `Thinking…` appears immediately when the provider reports reasoning and stays
+visible for at least 800 ms before another model label replaces it. These timings never delay output.
+The line shows elapsed time, generated and input token counts (estimated until usage arrives), and
 thinking effort. Bash logs stay in the expanded tool view. The inline dot pulses while the current
-batch runs. The fixed line names the activity while live tree headings show tool states and counts. The
-`announce_step` tool can supply a fallback phase label. Pi keeps these calls in session data but
-hides them even with `Ctrl+O`. No additional model is used.
+batch runs. Pi keeps `announce_step` calls in session data but hides them even with `Ctrl+O`.
+No additional model is used.
 
 Only turns that ran tools show elapsed time and local finish time in a completion line. `Ctrl+O`
 shows the details, counting each successfully edited or written path once. Shell commands are not

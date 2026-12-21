@@ -5,7 +5,6 @@ import {
 	ActivityRun,
 	ActivityTree,
 	WORKING_FRAMES,
-	WORKING_PHASE,
 	countLabel,
 	formatDuration,
 	formatSlice,
@@ -79,6 +78,9 @@ const hiddenStep = {
 };
 const ACTIVITY_STATUS_KEY = "working";
 const ACTIVITY_TIMER_INTERVAL_MS = 1000;
+const DEFAULT_LIVE_LABEL = "Waiting";
+const MODEL_DELAY_MS = { Waiting: 500, Thinking: 0, Responding: 300 };
+const THINKING_HOLD_MS = 800;
 
 interface AnnouncementEntry {
 	runId: string;
@@ -93,12 +95,12 @@ interface AnnouncementEntry {
 function safeWorkingMessage(
 	context: ExtensionContext | undefined,
 	message: string,
-	state = WORKING_PHASE,
+	state = DEFAULT_LIVE_LABEL,
 ): void {
 	if (!context || (context.mode !== "tui" && context.mode !== "rpc")) return;
 	try {
 		if (context.mode === "tui") {
-			const label = `${state.replace(/[.!?…]+$/, "") || WORKING_PHASE}…`;
+			const label = `${state.replace(/[.!?…]+$/, "") || DEFAULT_LIVE_LABEL}…`;
 			const title = context.ui.theme?.fg("accent", label) ?? label;
 			context.ui.setWorkingMessage(
 				message ? `${title} ${context.ui.theme?.fg("muted", message) ?? message}` : title,
@@ -155,12 +157,25 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 	pi.registerToolRenderer((name, next) => (name === STEP_TOOL ? hiddenStep : next()));
 	let sliceTimer: ReturnType<typeof setInterval> | undefined;
 	let workingContext: ExtensionContext | undefined;
-	let modelActivity: { since: number; replying?: boolean } | undefined;
+	type ModelPhase = { since: number; phase: keyof typeof MODEL_DELAY_MS };
+	let intent: { label: string; since: number } | undefined;
+	let modelActivity: ModelPhase | undefined;
+	let visiblePhase: ModelPhase | undefined;
+	let phaseTimer: ReturnType<typeof setTimeout> | undefined;
+	const cancelPhaseTimer = () => {
+		clearTimeout(phaseTimer);
+		phaseTimer = undefined;
+	};
+	const clearModelActivity = () => {
+		cancelPhaseTimer();
+		modelActivity = undefined;
+		visiblePhase = undefined;
+	};
 	let hiddenReceipts = new Set<string>();
 	let internalWake = false;
 
 	const runClock = () => (activeRun ? activeRun.elapsed() : 0);
-	let actions = new ActivityTree(runClock, "generic");
+	let actions = new ActivityTree(runClock, "foreground");
 	let anchor: string | undefined;
 	let idleTree: BottomPanelSectionHandle | undefined;
 	const removeIdleTree = () => {
@@ -196,7 +211,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		removeIdleTree();
 		if (anchor) pi.events.emit(INLINE_ACTIVITY_EVENT, undefined);
 		anchor = undefined;
-		actions = new ActivityTree(runClock, "generic");
+		actions = new ActivityTree(runClock, "foreground");
 	};
 
 	const previewAssistant = (
@@ -226,14 +241,32 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		}
 	};
 
+	// Keep the last label and its clock together until the next phase is stable.
+	const refreshModelPhase = (total: number): void => {
+		if (!modelActivity || modelActivity.phase === visiblePhase?.phase) return;
+		const readyAt = Math.max(
+			modelActivity.since + MODEL_DELAY_MS[modelActivity.phase],
+			visiblePhase?.phase === "Thinking" ? visiblePhase.since + THINKING_HOLD_MS : 0,
+		);
+		if (total >= readyAt) {
+			cancelPhaseTimer();
+			visiblePhase = modelActivity;
+		} else if (phaseTimer === undefined) {
+			phaseTimer = setTimeout(() => {
+				phaseTimer = undefined;
+				refreshWorkingLine();
+			}, readyAt - total);
+		}
+	};
+
 	const updateWorkingLine = (now = Date.now()): void => {
 		if (!activeRun || activeRun.paused) return;
 		if (workingContext?.mode === "tui") {
 			const total = activeRun.elapsed(now);
-			const tool = actions.status(actions.step);
-			const elapsed = tool?.elapsed ?? (modelActivity ? total - modelActivity.since : total);
-			const state =
-				tool?.label ?? (modelActivity && (modelActivity.replying ? "Responding" : "Waiting"));
+			refreshModelPhase(total);
+			const phase = visiblePhase?.phase === "Responding" ? undefined : intent;
+			const elapsed = total - (phase?.since ?? visiblePhase?.since ?? 0);
+			const state = phase?.label ?? visiblePhase?.phase;
 			const details = total - elapsed >= 1000 ? [`${formatDuration(total)} total`] : [];
 			safeWorkingMessage(
 				workingContext,
@@ -253,12 +286,12 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 			label: "Progress",
 			exposure: "model-only",
 			description:
-				"Set an optional fallback activity label. Strongly prefer 2–4 words, ideally within 30 characters, e.g. Checking login tests. This does not post a chat message. Batch with real work in the same response, never call alone.",
+				"Announce high-level intent in 2–4 words when a phase starts or changes. Batch with real work, never alone; use tool labels for individual operations.",
 			parameters: Type.Object({ step: Type.String() }),
 			async execute(_id, { step }, signal) {
 				const label = progressLabel(step);
-				if (activeRun && label && !signal?.aborted) {
-					actions.step = label;
+				if (activeRun && label && !signal?.aborted && intent?.label !== label) {
+					intent = { label, since: runClock() };
 					updateWorkingLine();
 				}
 				return { content: [{ type: "text", text: "ok" }], details: undefined };
@@ -266,6 +299,14 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 			...hiddenStep,
 		});
 		stepRegistered = true;
+	};
+
+	const refreshWorkingLine = (): void => {
+		try {
+			updateWorkingLine();
+		} catch {
+			// Status updates are best-effort and must not surface as agent errors.
+		}
 	};
 
 	const startSliceTimer = (): void => {
@@ -284,11 +325,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 					stopSliceTimer();
 					startSliceTimer();
 				}
-				try {
-					updateWorkingLine();
-				} catch {
-					// Status updates are best-effort and must not surface as agent errors.
-				}
+				refreshWorkingLine();
 			},
 			tenths ? 100 : ACTIVITY_TIMER_INTERVAL_MS,
 		);
@@ -320,7 +357,8 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 
 	const clearRuntime = (): void => {
 		const context = workingContext;
-		modelActivity = undefined;
+		intent = undefined;
+		clearModelActivity();
 		finishActiveRun();
 		clearTree();
 		stopSliceTimer();
@@ -396,7 +434,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		const { toolCallId } = event;
 		if (!run.startTool(toolCallId, event.toolName, event.args)) return;
 		if (ctx?.mode === "tui" && toolCallId && !event.parentToolCallId) {
-			modelActivity = undefined;
+			clearModelActivity();
 			attachTree(toolCallId, event.toolName);
 			// Pi preflights a parallel batch before any command actually executes.
 			actions.start(event, event.toolName === "bash" ? "queued" : "active");
@@ -433,8 +471,14 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		updateWorkingLine();
 	});
 
+	const setModelPhase = (phase: ModelPhase["phase"]): void => {
+		if (modelActivity?.phase === phase) return;
+		cancelPhaseTimer();
+		modelActivity = { since: runClock(), phase };
+		if (!visiblePhase && phase === DEFAULT_LIVE_LABEL) visiblePhase = modelActivity;
+	};
 	const waitForModel = (ctx: ExtensionContext): void => {
-		if (ctx?.mode === "tui" && activeRun) modelActivity ??= { since: runClock() };
+		if (ctx?.mode === "tui" && activeRun) setModelPhase("Waiting");
 	};
 	pi.on("turn_start", (_event, ctx) => {
 		if (!activeRun) return;
@@ -455,7 +499,8 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 
 	pi.on("agent_start", (_event, ctx) => {
 		workingContext = ctx;
-		modelActivity = undefined;
+		intent = undefined;
+		clearModelActivity();
 		internalWake = !activeRun && isInternalWake(sessionEntries(ctx));
 		if (internalWake) return;
 		ensureRun(Date.now());
@@ -472,9 +517,10 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		if (event.message.role !== "user") return;
 		internalWake = false;
 		if (!activeRun) return;
-		if (activeRun.toolCount || activeRun.receiptAppended || anchor) {
+		if (intent || activeRun.toolCount || activeRun.receiptAppended || anchor) {
+			intent = undefined;
 			clearTree();
-			modelActivity = undefined;
+			clearModelActivity();
 			activeRun = new ActivityRun(Date.now());
 			workingContext = ctx;
 			updateWorkingLine();
@@ -486,8 +532,18 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		if (ctx) workingContext = ctx;
 		const delta = event.assistantMessageEvent;
 		if (ctx?.mode === "tui") {
-			if (modelActivity && !modelActivity.replying && delta?.type === "text_delta" && delta.delta)
-				modelActivity = { since: runClock(), replying: true };
+			// Pi marks final-answer text as stop while commentary is still pending.
+			// Without that signal, retain the announced intent until settlement.
+			if (intent) {
+				if (delta?.type === "text_delta" && delta.delta && event.message.stopReason === "stop")
+					setModelPhase("Responding");
+			} else if (modelActivity) {
+				if (delta?.type === "thinking_start" || delta?.type === "thinking_delta")
+					setModelPhase("Thinking");
+				else if (delta?.type === "thinking_end" && modelActivity.phase === "Thinking")
+					setModelPhase("Waiting");
+				else if (delta?.type === "text_delta" && delta.delta) setModelPhase("Responding");
+			}
 			previewAssistant(event.message.content, delta);
 		}
 		updateTokens(activeRun.tokens, event.message, delta);
@@ -496,7 +552,11 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 
 	pi.on("message_end", (event, ctx) => {
 		if (event.message.role !== "assistant") return;
-		modelActivity = undefined;
+		// Keep the final label until settlement.
+		if (isTerminalAssistantMessage(event.message)) {
+			cancelPhaseTimer();
+			modelActivity = undefined;
+		} else clearModelActivity();
 		const noOpHiddenWake =
 			ctx &&
 			isTerminalAssistantMessage(event.message) &&
@@ -532,6 +592,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		if (!activeRun) return;
 		if (ctx) workingContext = ctx;
 		activeRun.pause();
+		cancelPhaseTimer();
 		stopSliceTimer();
 		if (ctx?.mode === "tui")
 			safeWorkingMessage(

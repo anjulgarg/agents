@@ -236,32 +236,10 @@ function childLines(text: string, width: number, prefix: string, continuation: s
 type OrderedAction = Action & {
 	order: number;
 	stage?: ActionStage;
-	activeAt?: number;
 	summarySavings?: string;
 	painted?: boolean;
 	onPaint?: () => void;
 };
-
-function activeToolLabel(action: OrderedAction, fallback?: string): string {
-	switch (action.kind) {
-		case "bash":
-			return progressLabel(action.label) || fallback || "Running shell command";
-		case "read":
-			return `Reading ${action.path ? action.label : "file"}`;
-		case "edit":
-			return `Editing ${action.path ? action.label : "file"}`;
-		case "write":
-			return `Writing ${action.path ? action.label : "file"}`;
-		case "search":
-			return fallback || "Searching files";
-		case "web":
-			return action.label || fallback || "Searching the web";
-		case "lsp":
-			return fallback || "Using LSP";
-		default:
-			return action.label || fallback || `Using ${action.kind}`;
-	}
-}
 
 function liveBashHeading(rows: OrderedAction[], intent?: string): string {
 	if (rows.length === 1) {
@@ -302,7 +280,7 @@ export class LiveActions {
 
 	constructor(
 		private readonly clock: () => number = Date.now,
-		private readonly headingStyle: "generic" | "detailed" = "detailed",
+		private readonly headingStyle: "foreground" | "detailed" = "detailed",
 	) {}
 
 	get elapsed(): number {
@@ -322,32 +300,13 @@ export class LiveActions {
 		return current?.kind === "web" ? current : undefined;
 	}
 
-	status(fallback?: string) {
-		if (!this.pending.size) return;
-		const pending = [...this.pending.values()];
-		const active = pending.filter((row) => row.stage === "active");
-		if (active.length) {
-			return {
-				label:
-					active.length === 1
-						? activeToolLabel(active[0], fallback)
-						: fallback || `Running ${active.length} tools`,
-				elapsed: this.clock() - Math.min(...active.map((row) => row.activeAt ?? this.clock())),
-			};
-		}
-		const preparing = pending.some((row) => row.stage === "preparing");
-		return {
-			label: preparing ? "Preparing tools" : "Waiting to run tools",
-			elapsed: this.elapsed,
-		};
-	}
-
 	heading(fallback?: string): string {
 		const done = this.allFinished;
-		const generic = this.headingStyle === "generic";
+		const foreground = this.headingStyle === "foreground";
+		// The parent displays intent above the editor, never as a tool description.
+		if (foreground) fallback = undefined;
 		const search = this.focusedSearch;
-		if (search)
-			return generic ? "Searching the web" : search.label || fallback || "Searching the web";
+		if (search) return search.label || fallback || "Searching the web";
 		const only = this.operations.size === 1;
 		const single = only && this.operations.values().next().value === 1 && !(done && this.jobCount);
 		const row = single ? (this.pending.values().next().value ?? this.finished[0]) : undefined;
@@ -355,22 +314,22 @@ export class LiveActions {
 		const parts: string[] = [];
 		for (const [kind, n] of this.operations) {
 			const plural = n === 1 ? "" : "s";
-			const files = row && generic ? "file" : row?.label || `${n} file${plural}`;
+			const files = row && foreground ? "file" : row?.label || `${n} file${plural}`;
 			switch (kind) {
 				case "bash": {
 					const commands = [...this.pending.values()].filter((action) => action.kind === "bash");
 					if (commands.length) {
-						const title = liveBashHeading(
-							commands,
-							row && !generic ? progressLabel(row.label) || fallback : undefined,
-						);
+						// Match the label to the command selected for the grouped preview.
+						const current = row ?? this.visiblePending().findLast((action) => action.batch);
+						const label = progressLabel(current?.label) || (row && fallback);
+						const title = liveBashHeading(commands, label);
 						if (row) return title;
-						parts.push(title);
+						parts.push(commands.length > 1 && label ? `${title} · ${label}` : title);
 						break;
 					}
 					if (row) {
 						if (row.batch && row.batch.total > 1) return `Ran ${row.batch.total} shell commands`;
-						const intent = generic ? "Ran shell command" : row.label || fallback;
+						const intent = foreground ? "Ran shell command" : row.label || fallback;
 						if (!row.failed && intent)
 							return intent + (row.summarySavings ? ` · ${row.summarySavings}` : "");
 					}
@@ -397,7 +356,7 @@ export class LiveActions {
 					break;
 				case "web":
 					if (row) {
-						if (generic) return row.failed ? "Failed: Web search" : "Searched the web";
+						if (foreground) return row.failed ? "Failed: Web search" : "Searched the web";
 						const intent =
 							row.label || fallback || (done ? "Searched the web" : "Searching the web");
 						return row.failed ? `Failed: ${row.label || "Web search"}` : intent;
@@ -409,8 +368,7 @@ export class LiveActions {
 					break;
 				default:
 					parts.push(
-						(!generic && (row?.label || fallback)) ||
-							`${done ? "ran" : "running"} ${n} ${kind} call${plural}`,
+						row?.label || fallback || `${done ? "ran" : "running"} ${n} ${kind} call${plural}`,
 					);
 			}
 		}
@@ -420,7 +378,7 @@ export class LiveActions {
 		if (done && this.failed) {
 			if (!single) return `${this.failed} failed in this batch`;
 			const tool = row?.kind === "bash" ? "Shell command" : row?.kind;
-			return `Failed: ${(generic ? tool : row?.label) || "operation"}`;
+			return `Failed: ${(foreground ? tool : row?.label) || "operation"}`;
 		}
 		return text.charAt(0).toUpperCase() + text.slice(1);
 	}
@@ -549,7 +507,6 @@ export class LiveActions {
 			...action,
 			order: previous?.order ?? this.sequence++,
 			stage,
-			activeAt: stage === "active" ? (previous?.activeAt ?? now) : undefined,
 			painted:
 				previous?.label === action.label &&
 				previous.path === action.path &&
@@ -565,7 +522,6 @@ export class LiveActions {
 		if (action?.kind !== "bash" || action.stage === "active") return false;
 		// Pi emits an empty update from inside Bash.execute, before any stdout/stderr.
 		action.stage = "active";
-		action.activeAt = this.clock();
 		return true;
 	}
 
