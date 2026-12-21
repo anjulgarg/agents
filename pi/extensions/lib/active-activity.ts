@@ -114,7 +114,19 @@ export function layoutActivityText(
 	return { heading: fillLine(heading, headingWidth), suffix: paddedSuffix };
 }
 
+export function hasActiveActivity(pi: ExtensionAPI): boolean {
+	let busy = false;
+	pi.events.emit(CHANNEL, (owner: ActivityList) => {
+		busy = owner.busy;
+	});
+	return busy;
+}
+
 class ActivityList {
+	get busy() {
+		return this.promptOpen || this.rows.length > 0;
+	}
+
 	private readonly sources = new Map<Kind, ActivityRow[]>();
 	private readonly viewport = new ScrollViewportState();
 	private rows: Array<{ key: string; kind: Kind; row: ActivityRow }> = [];

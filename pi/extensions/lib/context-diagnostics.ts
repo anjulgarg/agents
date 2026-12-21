@@ -23,6 +23,7 @@ export interface UsageTotals {
 }
 
 export interface CompactionTelemetry {
+	idle?: string;
 	strategy: string;
 	checkpoint: "none" | "generating" | "ready";
 	checkpointsStarted: number;

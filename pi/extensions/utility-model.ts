@@ -1,4 +1,8 @@
-import { automaticRecapStore, RECAP_SETTING_CHANGED } from "./lib/automatic-recaps.ts";
+import {
+	automaticRecapStore,
+	idleCompactionStore,
+	RECAP_SETTING_CHANGED,
+} from "./lib/automatic-recaps.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerCompactionModel } from "./lib/compaction-model.ts";
 import { SUGGESTIONS_CHANGED } from "./lib/prompt-suggestions.ts";
@@ -14,8 +18,9 @@ export default function utilityModelExtension(
 	summaries = featureStore("tool-summary"),
 	suggestions = featureStore("prompt-suggestions"),
 	recaps = automaticRecapStore(),
+	idle = idleCompactionStore(),
 ): void {
-	const actions = registerCompactionModel(pi, compaction, summaries);
+	const actions = registerCompactionModel(pi, compaction, summaries, idle);
 	pi.registerCommand("foreman:settings", {
 		description:
 			"Configure Foreman models, prompt suggestions, session naming, tool summaries and compaction",

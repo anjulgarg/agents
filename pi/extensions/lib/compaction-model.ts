@@ -27,6 +27,8 @@ import {
 	sameSettings,
 	type CompactionSettings,
 } from "./adaptive-compaction.ts";
+import { idleCompactionStore } from "./automatic-recaps.ts";
+import { idleScheduler, IDLE_THRESHOLD } from "./idle-compaction.ts";
 import { appendCompactionReceipt, registerCompactionReceipt } from "./compaction-receipt.ts";
 import { bindOutputSummaries, summaryTarget } from "./output-summary.ts";
 import { priorityPayload } from "./codex-fast.ts";
@@ -114,6 +116,7 @@ export function registerCompactionModel(
 	pi: ExtensionAPI,
 	store: ModelPreferenceStore = featureStore("compaction"),
 	summaries: ModelPreferenceStore = featureStore("tool-summary"),
+	idleStore = idleCompactionStore(),
 ) {
 	let session: ExtensionContext | undefined;
 	registerCompactionReceipt(pi, () => session?.sessionManager);
@@ -152,7 +155,7 @@ export function registerCompactionModel(
 	let strategy: Strategy = DEFAULT_STRATEGY;
 	let generation = 0;
 
-	// Adaptive keeps at most one checkpoint, in memory, attempted once per compaction cycle.
+	// A replacement never evicts the last ready checkpoint until it succeeds.
 	// It keeps only what reuse needs; the summarized messages stay with the request alone.
 	interface Checkpoint {
 		generation: number;
@@ -167,6 +170,8 @@ export function registerCompactionModel(
 		result?: { summary: string; details: unknown; usage?: Usage };
 	}
 	let checkpoint: Checkpoint | undefined;
+	let generating: Checkpoint | undefined;
+	let completion: Promise<void> | undefined;
 	let cycleAttempted = false;
 	// Read-only, session-local counters for /context. Never persisted or sent anywhere.
 	const newTelemetry = () => ({
@@ -187,7 +192,12 @@ export function registerCompactionModel(
 		addUsage(telemetry.unused, dropped.result?.usage);
 	};
 	const discardCheckpoint = (newCycle: boolean, record = true) => {
+		scheduler.cancel();
 		if (record) retireUnused(checkpoint);
+		if (generating && (record || !newCycle)) retireUnused(generating);
+		generating?.controller.abort();
+		generating = undefined;
+		completion = undefined;
 		checkpoint?.controller.abort();
 		checkpoint = undefined;
 		if (newCycle) cycleAttempted = false;
@@ -196,7 +206,11 @@ export function registerCompactionModel(
 	const answerTelemetry = (data: unknown) => {
 		const snapshot: CompactionTelemetry = {
 			strategy,
-			checkpoint: checkpoint ? (checkpoint.result ? "ready" : "generating") : "none",
+			idle:
+				session?.mode === "tui" && strategy === "adaptive"
+					? (scheduler.status(session) ?? (idleStore.read() ? "On" : "Off"))
+					: undefined,
+			checkpoint: generating ? "generating" : checkpoint ? "ready" : "none",
 			checkpointsStarted: telemetry.started,
 			checkpointsFailed: telemetry.failed,
 			hits: telemetry.hits,
@@ -260,6 +274,7 @@ export function registerCompactionModel(
 		return masked ? { messages: masked.messages } : undefined;
 	});
 	interface Attempt {
+		idle?: boolean;
 		started: number;
 		preference?: ModelPreferenceState;
 		strategy: Strategy;
@@ -286,9 +301,68 @@ export function registerCompactionModel(
 			});
 		};
 
-	// Idle only and never awaited: Pi keeps going while the checkpoint is generated.
-	const startCheckpoint = (ctx: ExtensionContext) => {
-		if (strategy !== "adaptive" || cycleAttempted || checkpoint) return;
+	function reusableTail(
+		ctx: ExtensionContext,
+		current: Checkpoint,
+		preference: ModelPreferenceState,
+		settings: CompactionSettings,
+		idle: boolean,
+		event?: SessionBeforeCompactEvent,
+	) {
+		if (
+			!current.result ||
+			current.generation !== generation ||
+			!sameSettings(current.settings, settings) ||
+			!samePreference(current.preference, preference) ||
+			current.conversationModel !== modelKey(ctx.model) ||
+			!resolve(catalog(ctx), preference)
+		)
+			return;
+		const branch = ctx.sessionManager.getBranch();
+		if (event && branch.at(-1)?.id !== event.branchEntries.at(-1)?.id) return;
+		const tail = checkpointTail(branch, current.prefixIds);
+		if (!tail) return;
+		const window = ctx.getContextUsage()?.contextWindow ?? ctx.model?.contextWindow;
+		const after = Math.ceil(current.result.summary.length / 4) + tail.tokens;
+		if (!window || after > checkpointThreshold(window, settings.reserveTokens)) return;
+		if (idle && after >= IDLE_THRESHOLD) return;
+		return tail;
+	}
+	function idleReady(ctx: ExtensionContext) {
+		if (!checkpoint) return false;
+		const state = store.read();
+		return (
+			state.status === "configured" &&
+			!!state.model &&
+			!!reusableTail(
+				ctx,
+				checkpoint,
+				state.model,
+				effectiveCompactionSettings(pi.getSettings(), ctx.model),
+				true,
+			)
+		);
+	}
+	const scheduler = idleScheduler(pi, {
+		enabled(ctx) {
+			if (
+				strategy !== "adaptive" ||
+				!idleStore.read() ||
+				!effectiveCompactionSettings(pi.getSettings(), ctx.model).enabled
+			)
+				return false;
+			const state = store.read();
+			return state.status === "configured" && !!state.model;
+		},
+		async prepare(ctx) {
+			if (!idleReady(ctx)) await startCheckpoint(ctx, true);
+		},
+		ready: idleReady,
+	});
+	// The near-limit path remains immediate, even with idle compaction disabled.
+	const startCheckpoint = (ctx: ExtensionContext, idle = false) => {
+		if (strategy !== "adaptive" || (!idle && (cycleAttempted || checkpoint))) return;
+		if (generating) return completion;
 		if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
 		const usage = ctx.getContextUsage();
 		if (!usage || usage.tokens === null) return;
@@ -300,13 +374,14 @@ export function registerCompactionModel(
 		const settings = effectiveCompactionSettings(pi.getSettings(), ctx.model);
 		if (!settings.enabled) return;
 		const threshold = checkpointThreshold(usage.contextWindow, settings.reserveTokens);
-		if (threshold < MIN_CHECKPOINT_THRESHOLD || usage.tokens < threshold) return;
+		if (threshold < MIN_CHECKPOINT_THRESHOLD || usage.tokens < (idle ? IDLE_THRESHOLD : threshold))
+			return;
 		const plan = planCheckpoint(ctx.sessionManager.getBranch(), settings);
 		if (!plan) return;
 		// The summary request must fit the compaction model with room for its output.
 		const outputRoom = Math.min(model.maxTokens || 32_000, 32_000);
 		if (!(plan.estimatedTokens <= model.contextWindow - outputRoom)) return;
-		cycleAttempted = true;
+		if (!idle) cycleAttempted = true;
 		telemetry.started += 1;
 		const current: Checkpoint = {
 			generation,
@@ -317,11 +392,11 @@ export function registerCompactionModel(
 			controller: new AbortController(),
 			tiers: [],
 		};
-		checkpoint = current;
+		generating = current;
 		const started = performance.now();
 		// A late result belongs to the session that started it, never to a newer one.
 		const stats = telemetry;
-		void compact(
+		completion = compact(
 			plan.preparation,
 			model,
 			undefined,
@@ -332,31 +407,36 @@ export function registerCompactionModel(
 			createStream(ctx, preference, current.tiers),
 		).then(
 			(result) => {
-				if (checkpoint !== current || current.controller.signal.aborted) {
+				if (generating !== current || current.controller.signal.aborted) {
 					// Already counted as discarded; its spend is only observable now.
 					addUsage(stats.unused, result.usage);
 					return;
 				}
+				generating = undefined;
 				if (!result.summary.trim() || /^\s*<(read|modified)-files>/.test(result.summary)) {
 					stats.failed += 1;
 					addUsage(stats.unused, result.usage);
-					checkpoint = undefined;
 					return;
 				}
+				retireUnused(checkpoint);
+				checkpoint = current;
 				current.elapsedMs = performance.now() - started;
 				current.result = { summary: result.summary, details: result.details, usage: result.usage };
 			},
 			() => {
-				if (checkpoint !== current) return;
+				if (generating !== current) return;
 				stats.failed += 1;
-				checkpoint = undefined;
+				generating = undefined;
 			},
 		);
+		return completion;
 	};
 	pi.on("agent_settled", (event, ctx) => {
+		scheduler.cancel();
 		if (event.aborted) return;
 		try {
 			startCheckpoint(ctx);
+			scheduler.start(ctx);
 		} catch {
 			// A checkpoint is optional; compaction falls back to hybrid.
 		}
@@ -369,21 +449,12 @@ export function registerCompactionModel(
 		preference: ModelPreferenceState,
 	) => {
 		const current = checkpoint;
-		discardCheckpoint(false, false);
-		if (!current?.result || current.generation !== generation) return;
-		if (event.customInstructions?.trim()) return;
-		if (!sameSettings(current.settings, event.preparation.settings)) return;
-		if (!samePreference(current.preference, preference)) return;
-		if (current.conversationModel !== modelKey(ctx.model)) return;
-		if (!resolve(catalog(ctx), preference)) return;
-		// Use the live branch, and only when its leaf is still the one Pi prepared.
-		const branch = ctx.sessionManager.getBranch();
-		if (branch.at(-1)?.id !== event.branchEntries.at(-1)?.id) return;
-		const tail = checkpointTail(branch, current.prefixIds);
+		const idle = scheduler.applying && event.reason === "manual";
+		if (!idle) discardCheckpoint(false, false);
+		if (!current?.result || event.customInstructions?.trim()) return;
+		const tail = reusableTail(ctx, current, preference, event.preparation.settings, idle, event);
 		if (!tail) return;
-		const window = ctx.getContextUsage()?.contextWindow ?? ctx.model?.contextWindow;
-		const after = Math.ceil(current.result.summary.length / 4) + tail.tokens;
-		if (!window || after > checkpointThreshold(window, current.settings.reserveTokens)) return;
+		if (idle) discardCheckpoint(false, false);
 		const started = performance.now();
 		let firstKeptEntryId = tail.firstKeptEntryId;
 		if (firstKeptEntryId === null) {
@@ -404,6 +475,7 @@ export function registerCompactionModel(
 			preference,
 			strategy,
 			tiers: current.tiers,
+			idle,
 			reusedMs: current.elapsedMs ?? 0,
 		};
 		const details = current.result.details;
@@ -472,6 +544,7 @@ export function registerCompactionModel(
 		// Append before Pi rebuilds the transcript from the saved projection.
 		try {
 			appendCompactionReceipt(pi, ctx, event.compactionEntry, {
+				idle: attempt.idle,
 				strategy: attempt.strategy,
 				elapsed,
 				details: route,
@@ -488,6 +561,23 @@ export function registerCompactionModel(
 	pi.on("session_before_compact", async (event, ctx) => {
 		pending = undefined;
 		if (event.signal.aborted) return { cancel: true };
+		// ctx.compact() enters Pi's manual path. A stale idle request must never
+		// fall through to a fresh foreground model call, even on validation errors.
+		if (scheduler.applying && event.reason === "manual") {
+			try {
+				if (!scheduler.canCommit(ctx) || !checkpoint?.result) return { cancel: true };
+				const candidate = checkpoint;
+				const reused = reuseCheckpoint(event, ctx, candidate.preference);
+				if (reused) {
+					proposed = { usage: candidate.result?.usage };
+					return reused;
+				}
+			} catch {
+				/* Cancel rather than delegating to Pi. */
+			}
+			return { cancel: true };
+		}
+		scheduler.cancel();
 		const state = store.read();
 		if (state.status !== "configured" || !state.model) {
 			pending = { started: performance.now(), strategy: "native", tiers: [] };
@@ -557,6 +647,13 @@ export function registerCompactionModel(
 		}
 	});
 	return {
+		idle: {
+			read: idleStore.read,
+			write(enabled: boolean) {
+				idleStore.write(enabled);
+				if (!enabled) scheduler.cancel();
+			},
+		},
 		store,
 		summaries,
 		catalog,

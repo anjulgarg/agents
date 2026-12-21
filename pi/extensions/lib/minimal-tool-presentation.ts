@@ -304,13 +304,20 @@ export type MinimalToolPresentations = Record<MinimalToolName, MinimalToolPresen
 export function quietToolRenderers(
 	name: string,
 	detail?: ToolRenderers,
-	inline?: (id: string, theme: Theme) => Component,
+	inline?: (id: string, theme: Theme, pad: number, key: string) => Component,
 ): ToolRenderers {
 	return {
 		renderShell: "self",
 		renderCall(args, theme, context) {
 			if (!context.expanded)
-				return inline?.(context.toolCallId, theme) ?? emptyCollapsedToolRender();
+				return (
+					inline?.(
+						context.toolCallId,
+						theme,
+						context.outputPad,
+						context.keyText("app.tools.expand"),
+					) ?? emptyCollapsedToolRender()
+				);
 			return (
 				detail?.renderCall?.(args, theme, { ...context, lastComponent: undefined }) ??
 				new Text(
@@ -335,6 +342,8 @@ export function quietToolRenderers(
 					!context.isError ||
 					name === "bash" ||
 					name === "job" ||
+					name === "codemode" ||
+					name.startsWith("mcp__") ||
 					name === "lsp" ||
 					name === "codex_web_search" ||
 					name === "ollama_web_search")

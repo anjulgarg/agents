@@ -8,11 +8,18 @@ import {
 	type ToolRendererResolver,
 	type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { stripVTControlCharacters } from "node:util";
+import {
+	KeybindingsManager,
+	getKeybindings,
+	setKeybindings,
+	visibleWidth,
+} from "@earendil-works/pi-tui";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { INLINE_ACTIVITY_EVENT } from "../lib/live-actions.ts";
 import { formatSummaryOutput, resolveRipgrepPath, runGrepSummary } from "../lib/grep-summary.ts";
 import { registerCompactionModel } from "../lib/compaction-model.ts";
 import { summaryTarget, requestedSummary } from "../lib/output-summary.ts";
@@ -210,6 +217,121 @@ for (const name of [
 			!error.includes("echo hello"),
 		error,
 	);
+}
+
+{
+	const keys = getKeybindings();
+	setKeybindings(
+		new KeybindingsManager({
+			"app.tools.expand": { defaultKeys: "ctrl+o", description: "Toggle tools" },
+		}),
+	);
+	const messages: any[] = [];
+	const ctx = { mode: "tui", ui, sessionManager: { buildSessionProjection: () => ({ messages }) } };
+	emit("session_start", {}, ctx);
+	const mount = (id: string, name: string) => {
+		const component = new ToolExecutionComponent(
+			name,
+			id,
+			{ query: "private query", command: "private command" },
+			{},
+			resolveRenderer(name, () => undefined),
+			{ requestRender() {} } as any,
+			process.cwd(),
+		);
+		component.setArgsComplete();
+		component.markExecutionStarted();
+		component.updateResult({ content: [{ type: "text", text: "private output" }], isError: false });
+		return component;
+	};
+	const show = (row: ToolExecutionComponent, width = 100) =>
+		stripVTControlCharacters(row.render(width).join("\n")).trim();
+	const result = (id: string, name: string, error = false, nestedCalls?: unknown) => {
+		const message = {
+			role: "toolResult",
+			toolCallId: id,
+			toolName: name,
+			isError: error,
+			nestedCalls,
+		};
+		messages.push(message);
+		emit("message_end", { message }, ctx);
+	};
+	const prose = () => {
+		const message = { role: "assistant", content: [{ type: "text", text: "Another step" }] };
+		messages.push(message);
+		emit("message_end", { message }, ctx);
+	};
+	const mcp = "mcp__atlassian__private_method";
+	const row = mount("m1", mcp);
+	const second = mount("b1", "bash");
+	events.emit(INLINE_ACTIVITY_EVENT, { toolCallId: "m1", render: () => ["active tree"] });
+	result("m1", mcp);
+	result("s1", "announce_step");
+	result("b1", "bash");
+	result("b2", "bash");
+	assert(
+		"live tree is not duplicated by a history summary",
+		show(row) === "active tree" && !show(second),
+		show(row),
+	);
+	events.emit(INLINE_ACTIVITY_EVENT, undefined);
+	emit("message_update", { assistantMessageEvent: { type: "text_delta", delta: "Another" } }, ctx);
+	const summary = "⎿ Called Atlassian, ran 2 shell commands · Ctrl+O";
+	assert(
+		"the first tool slot summarizes a mixed step without private text",
+		show(row) === summary && !show(second),
+		show(row),
+	);
+	prose();
+	row.setExpanded(true);
+	assert(
+		"expansion replaces the summary with original output",
+		show(row).includes("private output") && !show(row).includes("⎿"),
+		show(row),
+	);
+	row.setExpanded(false);
+	assert("collapse restores the single summary", show(row) === summary, show(row));
+	const nested = mount("n1", "codemode");
+	result("n1", "codemode", true, {
+		complete: true,
+		calls: [
+			{ name: mcp, status: "ok" },
+			{ name: mcp, status: "error" },
+		],
+	});
+	result("b3", "bash");
+	prose();
+	assert(
+		"nested calls count once, with failures, behind their parent",
+		show(nested) === "⎿ Called Atlassian twice, ran 1 shell command · 1 failed · Ctrl+O",
+		show(nested),
+	);
+	assert(
+		"narrow rows retain failure counts",
+		show(nested, 30).includes("1 failed") &&
+			[1, 5, 10, 22, 30, 50].every((width) => visibleWidth(show(nested, width)) <= width),
+		show(nested, 30),
+	);
+	emit("session_tree", {}, ctx);
+	assert(
+		"restoring a branch reconstructs the same rows",
+		show(mount("m1", mcp)) === summary && !show(second) && show(nested).includes("twice"),
+		show(row),
+	);
+	messages.length = 0;
+	emit("session_compact", {}, ctx);
+	assert("compaction clears removed history", !show(row) && !show(nested), show(row));
+	result("b1", "bash", true);
+	emit("agent_settled", {}, ctx);
+	assert(
+		"settlement without further prose flushes the final batch",
+		show(second).includes("1 failed"),
+		show(second),
+	);
+	emit("session_shutdown", {}, ctx);
+	assert("history does not leak between sessions", !show(second), show(second));
+	setKeybindings(keys);
 }
 
 emit("session_start");

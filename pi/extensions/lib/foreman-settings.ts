@@ -63,6 +63,11 @@ const rows = [
 		"Controls how this session compacts history. Resets to adaptive on reload.",
 	],
 	[
+		"idle",
+		"Idle compaction",
+		"Adaptive only. At 100k tokens, prepare after four idle minutes and compact at estimated cache expiry (15 minutes if unknown). Uses the compaction model.",
+	],
+	[
 		"recaps",
 		"Automatic recaps",
 		"Show a short recap after five minutes away or on resuming an older conversation. Uses the utility model. /recap always works.",
@@ -93,7 +98,7 @@ export async function openForemanSettings(
 ) {
 	await ctx.ui.custom<void>(
 		(tui, theme, kb, done) => {
-			let active: Exclude<(typeof rows)[number][0], "strategy" | "recaps"> = "utility";
+			let active: Exclude<(typeof rows)[number][0], "strategy" | "recaps" | "idle"> = "utility";
 			let picker: SelectList | undefined;
 			const filter = new Input();
 			let prompt = "",
@@ -118,8 +123,8 @@ export async function openForemanSettings(
 				}
 			}
 			function display(row: (typeof rows)[number][0]) {
-				if (row === "recaps") {
-					const enabled = recaps.read();
+				if (row === "recaps" || row === "idle") {
+					const enabled = row === "idle" ? actions.idle.read() : recaps.read();
 					return enabled === undefined ? "Invalid settings" : enabled ? "On" : "Off";
 				}
 				if (row === "strategy") return actions.strategy;
@@ -166,18 +171,23 @@ export async function openForemanSettings(
 						const strategy = STRATEGIES.find((s) => s === next);
 						if (strategy) actions.setStrategy(strategy);
 						refresh();
-					} else if (id === "recaps") {
+					} else if (id === "recaps" || id === "idle") {
 						try {
-							recaps.write(next === "On");
+							(id === "idle" ? actions.idle : recaps).write(next === "On");
 							refresh();
 						} catch {
 							refresh();
-							items.find((item) => item.id === "recaps")!.description =
-								"Could not save automatic recap settings. Existing file preserved.";
+							items.find((item) => item.id === id)!.description =
+								`Could not save ${id === "idle" ? "idle compaction" : "automatic recap"} settings. Existing file preserved.`;
 						}
 					} else {
 						const selected = rows.find(([key]) => key === id);
-						if (selected && selected[0] !== "strategy" && selected[0] !== "recaps") {
+						if (
+							selected &&
+							selected[0] !== "strategy" &&
+							selected[0] !== "recaps" &&
+							selected[0] !== "idle"
+						) {
 							active = selected[0];
 							edit();
 						}
@@ -193,7 +203,7 @@ export async function openForemanSettings(
 					item.currentValue = display(id);
 					// Fixed choices cycle natively. Model rows keep their value until the inline picker commits.
 					item.values =
-						id === "recaps"
+						id === "recaps" || id === "idle"
 							? ["On", "Off"]
 							: id === "strategy"
 								? [...STRATEGIES]

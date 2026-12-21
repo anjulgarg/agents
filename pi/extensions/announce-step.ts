@@ -1,6 +1,7 @@
 import {
 	ACTIVITY_ENTRY_TYPE,
 	activityEntryData,
+	answerDivider,
 	CHAT_PADDING,
 	ActivityRun,
 	ActivityTree,
@@ -38,7 +39,7 @@ import {
 	activityLabel,
 	progressLabel,
 	INLINE_ACTIVITY_EVENT,
-	QUIET_TOOL_NAMES,
+	isQuietTool,
 	type InlineActivity,
 } from "./lib/live-actions.ts";
 import {
@@ -199,7 +200,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 	// Pi displays pending steering and follow-ups after transcript components,
 	// before its working indicator. Reuse one quiet tool slot, not a session entry.
 	const attachTree = (id: string, name: string) => {
-		if (anchor || !id || !QUIET_TOOL_NAMES.has(name)) return;
+		if (anchor || !id || !isQuietTool(name)) return;
 		removeIdleTree();
 		anchor = id;
 		pi.events.emit(INLINE_ACTIVITY_EVENT, {
@@ -336,12 +337,13 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		return activeRun;
 	};
 
-	const appendActivity = (run: ActivityRun, completedAt = Date.now()): void => {
+	const appendActivity = (run: ActivityRun, beforeAnswer: boolean): void => {
 		if (!run.toolCount || run.receiptAppended) return;
 		run.receiptAppended = true;
 		try {
 			pi.appendEntry<ActivityEntry>(ACTIVITY_ENTRY_TYPE, {
-				...run.summary(completedAt),
+				...run.summary(),
+				...(beforeAnswer ? { beforeAnswer: true } : {}),
 				...(activeJobs.size ? { jobIds: [...activeJobs] } : {}),
 			});
 		} catch {
@@ -413,15 +415,13 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		// Pi adds a spacer for any mounted entry, even one that renders zero lines.
 		if (!expanded && data.status !== "completed") return undefined;
 		const label = receiptLabel(data, expanded, entry.timestamp);
-		if (expanded || !data.jobIds?.length)
-			return new Text(theme.fg("muted", label), CHAT_PADDING, 0);
-		const ids = data.jobIds;
+		if (expanded) return new Text(theme.fg("muted", label), CHAT_PADDING, 0);
+		const suffix = () => jobSuffix(data.jobIds?.filter((id) => activeJobs.has(id)).length ?? 0);
+		if (data.beforeAnswer) return answerDivider(data, entry.timestamp, theme, CHAT_PADDING, suffix);
+		// Older receipts were persisted after the answer. Keep them as footers.
 		return {
 			render(width: number) {
-				const running = ids.filter((id) => activeJobs.has(id)).length;
-				return new Text(theme.fg("muted", label + jobSuffix(running)), CHAT_PADDING, 0).render(
-					width,
-				);
+				return new Text(theme.fg("muted", label + suffix()), CHAT_PADDING, 0).render(width);
 			},
 			invalidate() {},
 		};
@@ -449,7 +449,7 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 			ctx.mode === "tui" &&
 			showsInlineTree(ctx) &&
 			!event.parentToolCallId &&
-			QUIET_TOOL_NAMES.has(event.toolName)
+			isQuietTool(event.toolName)
 		)
 			return actions.waitForFrame(event.toolCallId);
 	});
@@ -573,13 +573,19 @@ export default function announceStepExtension(pi: ExtensionAPI): void {
 		if (ctx?.mode === "tui" && event.message.stopReason === "toolUse")
 			previewAssistant(event.message.content, event);
 		finishTokens(activeRun.tokens, event.message);
-		if (isTerminalAssistantMessage(event.message)) clearTree();
+		if (isTerminalAssistantMessage(event.message)) {
+			clearTree();
+			// Pi inserts custom entries before the streaming component and then persists
+			// the finalized assistant message. Live and restored order therefore agree.
+			if (ctx?.mode === "tui") appendActivity(activeRun, true);
+		}
 		updateWorkingLine();
 	});
 
-	// At turn_end Pi has finalized and persisted the answer, so live and replay order agree.
+	// RPC child history associates the receipt with the preceding persisted message.
 	pi.on("turn_end", ({ message }) => {
-		if (activeRun && isTerminalAssistantMessage(message)) appendActivity(activeRun);
+		if (activeRun && workingContext?.mode !== "tui" && isTerminalAssistantMessage(message))
+			appendActivity(activeRun, false);
 	});
 
 	pi.on("agent_end", (_event, ctx) => {

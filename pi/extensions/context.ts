@@ -836,6 +836,7 @@ export function diagnosticRows(d: ContextDiagnostics): Array<[string, string[]]>
 				]
 			: ["telemetry unavailable"],
 	]);
+	if (c?.idle) rows.push(["Idle compaction", [c.idle]]);
 	const costs: string[] = [];
 	const conversation = d.usage.conversation;
 	if (conversation.cost > 0) costs.push(`${formatCost(conversation)} conversation`);

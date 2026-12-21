@@ -1,4 +1,5 @@
 import {
+	getMarkdownTheme,
 	initTheme,
 	InteractiveMode,
 	ToolExecutionComponent,
@@ -377,13 +378,35 @@ const activityRendered = harness.renderers
 	.get(ACTIVITY_ENTRY_TYPE)?.({ data: completedActivity?.data, timestamp }, {}, activityTheme)
 	.render(100) as string[];
 assert(
-	"completed activity receipt renders muted without failure details",
-	activityRendered.join("\n").trim() === "✻ Worked for 3s · done 3:34 PM" &&
+	"completed tool work renders one muted divider with an accent flower",
+	activityRendered.length === 1 &&
+		visibleWidth(activityRendered[0]) === 100 &&
+		/^✻ Worked for 3s ─+ 3:34 PM$/.test(activityRendered[0].trim()) &&
+		activityColors.includes("accent") &&
 		!activityRendered.join("\n").includes("failed") &&
 		activityColors.includes("muted") &&
 		!activityColors.includes("error") &&
 		!harness.handlers.has("context"),
 	JSON.stringify({ activityRendered, activityColors, handlers: [...harness.handlers.keys()] }),
+);
+const renderCompletion = (width: number, beforeAnswer: boolean) =>
+	harness.renderers.get(ACTIVITY_ENTRY_TYPE)!(
+		{ data: { ...completedActivity?.data, beforeAnswer }, timestamp },
+		{},
+		activityTheme,
+	).render(width) as string[];
+assert(
+	"narrow dividers drop the clock and stay within a single row",
+	[1, 5, 18, 24].every((width) => {
+		const lines = renderCompletion(width, true);
+		return lines.length === 1 && visibleWidth(lines[0]) <= width && !lines[0].includes("PM");
+	}),
+	renderCompletion(24, true).join(""),
+);
+assert(
+	"restored legacy footers do not become dividers below answers",
+	renderCompletion(80, false)[0].trim() === "✻ Worked for 3s · done 3:34 PM",
+	renderCompletion(80, false)[0],
 );
 const historicalFailureRendered = harness.renderers.get(ACTIVITY_ENTRY_TYPE)?.(
 	{ data: { ...completedActivity?.data, status: "failed" } },
@@ -655,7 +678,7 @@ const editSummary = editHarness.renderers
 	.render(80);
 assert(
 	"missing timestamps omit the clock and only distinct successful edits count",
-	editSummary.join("").trim() === "✻ Worked for <0.1s" &&
+	/^✻ Worked for <0.1s ─+$/.test(editSummary.join("").trim()) &&
 		editData.changedFiles.length === 1 &&
 		editData.changedFiles[0] === "a.ts",
 	JSON.stringify(editData),
@@ -1583,13 +1606,13 @@ fire("agent_settled");
 	const done = { message: { role: "assistant", stopReason: "stop", usage: { output: 5 } } };
 	emit("message_end", done);
 	assert(
-		"no receipt before the answer is persisted",
-		panel.appended.length === beforeText,
+		"receipt is saved just before the finalized answer",
+		panel.appended.length === beforeText + 1 && panel.appended.at(-1)?.data.beforeAnswer === true,
 		JSON.stringify(panel.appended),
 	);
 	emit("turn_end", done);
 	assert(
-		"one footer includes streaming time and active jobs after the answer",
+		"one divider includes streaming time and active jobs above the answer",
 		!slot.render(80).length &&
 			panel.appended.at(-1)?.data.toolCount === 4 &&
 			panel.appended.length === beforeText + 1 &&
@@ -1602,7 +1625,7 @@ fire("agent_settled");
 				.render(80)
 				.join("")
 				.trim()
-				.match(/^✻ Worked for 1m 7s .*2 jobs running$/) !== null,
+				.match(/^✻ Worked for 1m 7s .*2 jobs running ─+/) !== null,
 		text(),
 	);
 	const receipt = panel.renderers.get(ACTIVITY_ENTRY_TYPE)?.(
@@ -1830,6 +1853,13 @@ fire("agent_settled");
 	} as Terminal);
 	const host = {
 		handleEvent: (InteractiveMode.prototype as any).handleEvent,
+		addCustomEntryToChat: (InteractiveMode.prototype as any).addCustomEntryToChat,
+		session: { extensionRunner: { getEntryRenderer: (name: string) => panel.renderers.get(name) } },
+		getMarkdownThemeWithSettings: getMarkdownTheme,
+		getMarkdownTransformers: () => [],
+		maybeShowThinkingDropNotice() {},
+		maybeShowCacheMissNotice() {},
+		entriesRenderedByBoundaryCompaction: new Set(),
 		isInitialized: true,
 		footer: { invalidate() {} },
 		programStatus: { handleEvent() {} },
@@ -1971,6 +2001,36 @@ fire("agent_settled");
 		await dispatch("tool_execution_end", { ...event, result: { content: [] }, isError: false });
 	}
 	screen.renderNow();
+	// Pi emits custom entries synchronously from the extension hook before
+	// forwarding message_end to interactive listeners. Exercise the native insertion.
+	const final = {
+		role: "assistant",
+		stopReason: "stop",
+		content: [{ type: "text", text: "The final answer." }],
+	};
+	await dispatch("message_start", { message: final });
+	const count = panel.appended.length;
+	emit("message_end", { message: final });
+	const saved = panel.appended.at(-1)!;
+	await host.handleEvent({
+		type: "entry_appended",
+		entry: {
+			type: "custom",
+			customType: saved.type,
+			data: saved.data,
+			timestamp: new Date(now).toISOString(),
+		},
+	});
+	await host.handleEvent({ type: "message_end", message: final });
+	emit("turn_end", { message: final });
+	const transcript = stripVTControlCharacters(screen.render(100).join("\n"));
+	assert(
+		"Pi mounts one divider before the live answer",
+		panel.appended.length === count + 1 &&
+			transcript.split("✻ Worked for").length === 2 &&
+			/✻ Worked for [^\n]+─+[\s\S]*The final answer\./.test(transcript),
+		transcript,
+	);
 	emit("session_shutdown");
 	emit(JOB_FINISHED_EVENT, failedJob);
 	assert(

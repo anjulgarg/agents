@@ -1,4 +1,8 @@
-import { automaticRecapStore, RECAP_SETTING_CHANGED } from "../lib/automatic-recaps.ts";
+import {
+	automaticRecapStore,
+	idleCompactionStore,
+	RECAP_SETTING_CHANGED,
+} from "../lib/automatic-recaps.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -73,6 +77,7 @@ const summaries = createModelPreferenceStore(join(dir, "summaries.json"));
 const suggestions = createModelPreferenceStore(join(dir, "suggestions.json"));
 const recapFile = join(dir, "automatic-recaps.json");
 const recaps = automaticRecapStore(recapFile);
+const idle = idleCompactionStore(join(dir, "idle.json"));
 const events: string[] = [];
 const commands = new Map<string, any>();
 const codex = {
@@ -134,6 +139,7 @@ try {
 		summaries,
 		suggestions,
 		recaps,
+		idle,
 	);
 	assert.deepEqual([...commands.keys()], ["foreman:settings"]);
 	const open = () => commands.get("foreman:settings").handler("", ctx);
@@ -295,7 +301,12 @@ try {
 	press(enter);
 	assert.match(render(), /preserved/);
 	assert.equal(readFileSync(recapFile, "utf8"), '{"version":2}');
-	press(down);
+	press(up);
+	assert.match(render(), /Idle compaction +On/);
+	press(enter);
+	assert.match(render(), /Idle compaction +Off/);
+	assert.equal(idle.read(), false);
+	press(down, down);
 	assert.match(render(40), /Compaction strategy/);
 	closed = false;
 	press("\x03");

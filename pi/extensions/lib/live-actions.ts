@@ -16,11 +16,16 @@ export const MINIMAL_TOOL_NAMES = ["read", "bash", "write", "edit", "find", "gre
 export const QUIET_TOOL_NAMES = new Set<string>([
 	...MINIMAL_TOOL_NAMES,
 	"tool_search",
+	"codemode",
 	"lsp",
 	"job",
 	"codex_web_search",
 	"ollama_web_search",
 ]);
+
+export function isQuietTool(name: string) {
+	return QUIET_TOOL_NAMES.has(name) || name.startsWith("mcp__");
+}
 
 // The quiet transcript renderer and progress tracker can load in either order.
 export const INLINE_ACTIVITY_EVENT = "foreman:inline-activity";

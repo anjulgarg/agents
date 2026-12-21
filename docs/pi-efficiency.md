@@ -124,7 +124,7 @@ This preference is separate from compaction speed.
 
 ## Compaction
 
-Pi owns when to compact and which messages to keep. Open `/foreman:settings` → **Compaction model** to set the global preference.
+Pi controls its normal automatic compaction threshold. Foreman can also compact idle TUI sessions. Open `/foreman:settings` → **Compaction model** to set the global preference.
 Selecting **fast** for a Codex model requests priority processing for compaction only, which can cost extra.
 Choose **Native** to restore Pi's active-model selection.
 
@@ -139,7 +139,15 @@ optimizations for this session without clearing the model preference. Reload res
 The compaction receipt shows the saved summary above the token, time and cost metrics.
 With `Ctrl+O`, Pi shows the summary and the receipt adds diagnostics instead.
 
-With a compaction model set, adaptive mode also prepares a checkpoint while idle.
+With a compaction model set, adaptive mode can prepare an in-memory summary (checkpoint) without changing the conversation.
+
+**Idle compaction** defaults to On in `/foreman:settings`. At 100,000 tokens or more, Foreman prepares a checkpoint after four idle minutes in the TUI. It applies it at estimated cache expiry, or after 15 idle minutes if the model has no known lifetime. A recorded cache refresh moves the estimate. This is not a provider guarantee. If expiry comes first, Foreman waits until the checkpoint is ready.
+
+Returning before application cancels the timer, not the checkpoint. A later idle period can reuse it if the summary plus newer messages is estimated below 100,000 tokens and fits the normal safety limit. Otherwise Foreman tries a fresh summary. Normal automatic compaction can still use the previous checkpoint if that attempt fails. Foreman skips idle application during active work or queued input, or with an editor draft. An idle miss never requests a foreground summary.
+
+Pi redraws the transcript on compaction. Earlier messages remain in the session but may disappear from view. A muted receipt identifies idle compaction. `/context` shows checkpoint status and estimated timing when scheduled. Turn off **Idle compaction** to disable the timer without disabling the near-limit behavior below.
+
+**Near the context limit**, adaptive mode still prepares a checkpoint immediately after a run.
 With a 272,000-token window and the default reserve, preparation can start at 239,232 tokens. Pi
 still automatically compacts above 255,616. A ready checkpoint keeps **only** messages after the
 snapshot, even for immediate manual compaction. Use `/compact <focus>` for a fresh summary instead.
@@ -243,19 +251,28 @@ Bash logs stay out of the fixed status line. Use `Ctrl+O` to see them. Live stat
 model. For substantial work, the instructions ask for short visible commentary before the tool batch
 in the same assistant response, not a separate narration turn.
 
-The tree clears as text starts. More tools after commentary open a new tree. After a tool-backed
-answer finishes, `✻ Worked for 8s · done 3:34 PM` appears below it. Time includes the streamed
+As the next visible reply starts, the live tree collapses to a muted history line in the first tool's slot. More tools after commentary open a new tree. After a tool-backed
+answer finishes, a single `✻ Worked for 8s ───── 3:34 PM` divider appears immediately above it. The clock drops away on narrow screens. Time includes the streamed
 answer, excludes time waiting for dialogs and stays fixed on replay. Child threads use the same
 clock and `Ctrl+O` counts. A focused child paints fast command previews before showing results.
 Text-only replies and notification-only turns leave no receipt.
 Old zero-tool receipts stay hidden. `Ctrl+O` reveals file, tool and token counts.
-New turns no longer add a horizontal divider. Resumed sessions hide old dividers too.
+The divider is display-only. Earlier sessions keep their original footer placement. The old standalone conversation separators remain hidden.
 Hidden job, todo and subagent turns that finish without a visible answer leave no receipt, even
 when they use tools. Replay also hides those old receipts. A visible answer after tool work keeps
 its receipt. Failure labels and error coloring are omitted. Other
 historical legacy announcement receipts remain readable.
 
 ## Inline action tree
+
+In minimal mode, consecutive tool calls between visible messages leave one summary in the transcript:
+
+```text
+ ⎿ Called Atlassian, ran 2 shell commands · Ctrl+O
+ ⎿ Edited 2 files, ran 1 shell command · 1 failed · Ctrl+O
+```
+
+`Ctrl+O` replaces summaries with individual calls and results. The hint follows Pi's configured shortcut and drops away on narrow screens. Counts come from recorded tool results, not model requests. They count operations, not unique paths. Calls are grouped by first appearance, including direct MCP calls by server and recorded nested calls inside codemode. The summary does not include arguments, output or progress labels. Tools with their own UI, such as the todo list, are not repeated. Child threads use the same summaries. Reopening a session rebuilds the rows from retained history without adding session entries or model tokens.
 
 A solid dot pulses between accent and dim every 500 ms while the batch runs. Its elapsed time
 excludes blocking prompts, stops when work finishes, and restarts for the next batch. The bottom

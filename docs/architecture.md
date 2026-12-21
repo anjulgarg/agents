@@ -57,7 +57,9 @@ Tab accepts the ghost text into the editable buffer without sending. Enter submi
 
 Expand the receipt with `Ctrl+O` for model, thinking level, requested speed, strategy, request count, reported service tier, usage and cost when known. `fast requested · tier: default` means the provider reported standard service despite the priority request. A leading `~` marks a catalog cost estimate. Abort cancels without a retry. Unavailable or failed requests use the native fallback as before. If receipt storage fails, a transient notice is used instead. See [the synthetic comparison](pi-efficiency.md#compaction-benchmark) for results and limitations. Masking changes the request prefix once per step, which can cost a prompt-cache miss. Pi's compaction trigger reads provider usage, and whether masking delays compaction has not been verified. To disable these optimizations for this session, choose **Compaction strategy → native** in `/foreman:settings`. Saved sessions and existing summaries are never rewritten.
 
-`adaptive` adds a single in-memory background checkpoint to hybrid. At the end of a run, when
+`adaptive` adds an in-memory checkpoint to hybrid. The [idle policy](pi-efficiency.md#compaction) is enabled by default in interactive TUI sessions with a compaction model and automatic compaction enabled. The global switch lives in `~/.pi/agent/state/idle-compaction.json`. The idle clock starts at `agent_settled`; the cache clock uses Pi's model lifetime, provider request time and successful `cache_warm` entries. Foreman does not override cache warming. It uses `ctx.compact()` only for a validated checkpoint and cancels the idle request if reuse fails in `session_before_compact`. The scheduler keeps one ready checkpoint while a replacement is generated, and never persists speculative summaries.
+
+Independently of this timer, at the end of a run, when
 Pi is idle and context usage reaches `min(floor(0.90 × window), window - reserveTokens - 16384)`,
 Foreman can prepare a summary of the **entire** current conversation using the configured compaction
 model. The window and reserve belong to the conversation model, not the summarizer. The threshold
@@ -73,7 +75,7 @@ alone replaces the conversation in active context. In that case a content-free, 
 entry marks the boundary at application time so later hook appends survive. There is no additional recent-message allowance on
 a hit. On a miss, including a custom focus or unfinished checkpoint, normal hybrid compaction applies
 with Pi's usual retention. Checkpoints do not roll forward or survive reload. Switching to `hybrid` or
-`native` stops speculation. Pi still controls when automatic compaction runs, so a large turn can
+`native` stops speculation. Pi still controls its normal automatic compaction threshold, so a large turn can
 cross both thresholds before any background work starts.
 
 The `/changes` extension is a read-only, Git-only browser for the union of uncommitted and unpushed files. F5 opens the full-screen TUI and closes it again while focused. The view presents horizontally switchable file tabs, aggregate added and removed line totals, pastel red and green diffs with wrapped lines and collapsed or full-file context, keyboard scrolling, and an edit-request shortcut that pre-fills Pi's input with the selected path. It performs no model calls.

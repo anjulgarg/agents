@@ -1,3 +1,5 @@
+import { mock } from "node:test";
+import { idleCompactionStore } from "../lib/automatic-recaps.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -731,9 +733,17 @@ async function adaptiveTests(): Promise<void> {
 		},
 	};
 	const handlers = new Map<string, any>();
+	let busy = false;
+	const idleSetting = idleCompactionStore(join(dir, "idle.json"));
 	const actions = registerCompactionModel(
 		{
 			getThinkingLevel: () => "off",
+			events: {
+				emit: (_: string, cb: any) => {
+					if (typeof cb === "function") cb({ busy });
+				},
+				on: () => () => {},
+			},
 			registerEntryRenderer: (kind: string, render: unknown) => handlers.set(kind, render),
 			appendEntry: (kind: string, data?: unknown) => manager.appendCustomEntry(kind, data),
 			// Pi's merged settings; nothing is read from disk.
@@ -743,6 +753,7 @@ async function adaptiveTests(): Promise<void> {
 		} as any,
 		createModelPreferenceStore(file),
 		createModelPreferenceStore(join(dir, "summary.json")),
+		idleSetting,
 	);
 	const emit = (name: string, event: unknown = {}) => handlers.get(name)(event, actx);
 	const strategy = actions.setStrategy;
@@ -1080,4 +1091,166 @@ async function adaptiveTests(): Promise<void> {
 	actions.save(actx, null);
 	assert.equal(await before(), undefined);
 	assert.match(finishNative(), /"status":"native"/);
+
+	// Exercise both timer phases with the real session projection, no network or wall-clock waits.
+	restore();
+	actx.mode = "tui";
+	let draft = "";
+	actx.ui = { ...ctx.ui, getEditorText: () => draft };
+	type Request = { onComplete(): void; onError(): void };
+	let request: Request | undefined;
+	const pendingRequest = () => request;
+	actx.compact = (options: Request) => {
+		assert(!request);
+		request = options;
+	};
+	const tick = async (seconds: number) => {
+		mock.timers.tick(seconds * 1000);
+		await new Promise<void>((resolve) => setImmediate(resolve));
+	};
+	const settled = () => emit("agent_settled", { aborted: false });
+	const commit = async () => {
+		assert.ok(request);
+		actx.idle = false; // Pi marks itself busy before session_before_compact.
+		const out = await before({ reason: "manual" });
+		assert.equal(out.compaction.details.foremanCheckpoint, true);
+		await finish(out.compaction);
+		request.onComplete();
+		request = undefined;
+		actx.idle = true;
+		const entry = receipt();
+		const lines = handlers
+			.get(entry.customType)(
+				entry,
+				{ expanded: false },
+				{ fg: (_: string, value: string) => value },
+			)
+			.render(100);
+		assert.match(lines.join(""), /Compacted while idle/);
+		assert.doesNotMatch(lines.join(""), /CHECKPOINT SUMMARY/);
+	};
+	mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+	try {
+		manager.appendMessage(user("idle test") as any);
+		generated = calls.length;
+		actx.usage.tokens = 99_999;
+		settled();
+		await tick(901);
+		actx.usage.tokens = 100_000;
+		actions.idle.write(false);
+		settled();
+		await tick(901);
+		actions.idle.write(true);
+		settled();
+		await tick(239);
+		assert.equal(calls.length, generated);
+		await tick(1);
+		assert.equal(calls.length, ++generated);
+		emit("input");
+		await tick(901);
+		assert.equal(pendingRequest(), undefined);
+		const tail = user("new request");
+		manager.appendMessage(tail as any);
+		settled();
+		await tick(240);
+		await tick(659);
+		assert.equal(pendingRequest(), undefined);
+		await tick(1);
+		await commit();
+		assert.equal(calls.length, generated);
+		assert.deepEqual(manager.buildSessionProjection().messages.slice(1), [tail]);
+		await tick(1000);
+		assert.equal(pendingRequest(), undefined);
+
+		// Known lifetime starts with the provider request, not settlement. Only a recorded warm extends it.
+		actx.model = { ...big, promptCache: { short: 300, long: 300 } };
+		manager.appendMessage(user("warm") as any);
+		emit("before_provider_request");
+		await tick(30);
+		settled();
+		await tick(240);
+		manager.appendUsage("cache_warm", big.provider, big.id, reply.usage);
+		await tick(30);
+		assert.equal(pendingRequest(), undefined);
+		await tick(269);
+		assert.equal(pendingRequest(), undefined);
+		await tick(1);
+		await commit();
+		assert.equal(calls.length, ++generated);
+
+		manager.appendMessage(user("return during generation") as any);
+		gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		emit("before_provider_request");
+		settled();
+		await tick(240);
+		emit("agent_start");
+		gate = undefined;
+		release();
+		await tick(61);
+		assert.equal(pendingRequest(), undefined);
+		assert.equal(calls.length, ++generated);
+		const natural = await before();
+		assert.equal(natural.compaction.details.foremanCheckpoint, true);
+		await finish(natural.compaction);
+		assert.equal(calls.length, generated);
+
+		manager.appendMessage(user("blocked") as any);
+		for (const block of [
+			() => {
+				busy = true;
+			},
+			() => {
+				draft = "typing";
+			},
+			() => {
+				actx.pendingMessages = true;
+			},
+			() => {
+				actions.idle.write(false);
+			},
+			() => {
+				emit("session_tree");
+			},
+		]) {
+			settled();
+			block();
+			await tick(901);
+			assert.equal(pendingRequest(), undefined);
+			assert.equal(calls.length, generated);
+			busy = false;
+			draft = "";
+			actx.pendingMessages = false;
+			actions.idle.write(true);
+		}
+		emit("before_provider_request");
+		await tick(60);
+		settled();
+		await tick(240);
+		assert.ok(request);
+		// Input between ctx.compact() and its hook must cancel, not trigger a foreground request.
+		emit("input");
+		assert.deepEqual(await before({ reason: "manual" }), { cancel: true });
+		request.onError();
+		request = undefined;
+		assert.equal(calls.length, ++generated);
+
+		// A 100k+ tail needs a new checkpoint. A failed replacement preserves the old one for natural reuse.
+		const bigTail = user("x".repeat(410_000));
+		manager.appendMessage(bigTail as any);
+		reply = { ...reply, stopReason: "error", errorMessage: "failure" };
+		settled();
+		await tick(240);
+		assert.equal(calls.length, ++generated);
+		assert.equal(pendingRequest(), undefined);
+		const previous = await before();
+		assert.equal(previous.compaction.details.foremanCheckpoint, true);
+		await finish(previous.compaction);
+		assert.deepEqual(manager.buildSessionProjection().messages.slice(1), [bigTail]);
+		assert.equal(calls.length, generated);
+	} finally {
+		emit("session_shutdown");
+		mock.timers.reset();
+	}
 }

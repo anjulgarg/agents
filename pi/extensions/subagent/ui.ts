@@ -47,7 +47,8 @@ import {
 	compactActivityModel,
 	layoutActivityText,
 } from "../lib/active-activity.ts";
-import { TranscriptActivity, receiptLabel } from "../lib/conversation-activity.ts";
+import { ToolHistory } from "../lib/tool-history.ts";
+import { answerDivider, TranscriptActivity, receiptLabel } from "../lib/conversation-activity.ts";
 import { wrapFooterSegments, type GitContext } from "../lib/foreman-chrome.ts";
 import type { CodexQuota } from "../lib/codex-usage.ts";
 import type { ChildActivity } from "./child-activity.ts";
@@ -690,13 +691,21 @@ export class SubagentThreadView implements Component {
 			components.push(new UserMessageComponent(item.result.task, markdownTheme, pad));
 
 		const history = new TranscriptActivity(item.startedAt);
+		const tools = new ToolHistory();
 		for (const message of messages) {
+			if (!this.expanded) tools.observe(message);
 			const receipt = history.observe(message);
 			if (message.role === "user") {
 				components.push(new UserMessageComponent(messageText(message), markdownTheme, pad));
 				continue;
 			}
 			if (message.role === "assistant") {
+				if (receipt)
+					components.push(
+						this.expanded
+							? new Text(this.theme.fg("muted", receiptLabel(receipt, true)), pad, 0)
+							: answerDivider(receipt, "", this.theme, pad),
+					);
 				components.push(
 					new AssistantMessageComponent(
 						message,
@@ -706,10 +715,6 @@ export class SubagentThreadView implements Component {
 						pad,
 					),
 				);
-				if (receipt)
-					components.push(
-						new Text(this.theme.fg("muted", receiptLabel(receipt, this.expanded)), pad, 0),
-					);
 				for (const part of message.content) {
 					if (part.type !== "toolCall" || part.name === "announce_step") continue;
 					const tool = new ToolExecutionComponent(
@@ -721,6 +726,10 @@ export class SubagentThreadView implements Component {
 							part.name,
 							this.presentation.presentations[part.name as MinimalToolName] as
 								ToolRenderers | undefined,
+							(id, theme, padding, key) => ({
+								render: (width) => tools.render(id, width, theme, padding, key),
+								invalidate() {},
+							}),
 						),
 						this.tui,
 						item.result.cwd,
@@ -744,6 +753,7 @@ export class SubagentThreadView implements Component {
 			}
 		}
 
+		if (item.result.done) tools.finish();
 		if (fallback) components.push(new Markdown(fallback, pad, 0, markdownTheme));
 		const lines = components.flatMap((component) => component.render(width));
 		if (!this.expanded || !pendingTools.size) {

@@ -1,6 +1,6 @@
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import { estimateTokens, type Theme } from "@earendil-works/pi-coding-agent";
-import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { progressLabel, LiveActions } from "./live-actions.ts";
 import { finalFollowUpCall, NEXT_PROMPT_TOOL } from "./next-prompt-message.ts";
 
@@ -31,6 +31,7 @@ interface SliceActivity {
 }
 
 export interface ActivityEntry {
+	beforeAnswer?: boolean;
 	jobIds?: string[];
 	completedAt?: string;
 	phase: typeof WORKING_PHASE;
@@ -62,11 +63,46 @@ const completionClock = new Intl.DateTimeFormat("en-US", {
 	hour12: true,
 });
 
-export function completionLabel(durationMs: number, timestamp: string): string {
+function completionTime(timestamp: string): string {
 	const finished = Date.parse(timestamp);
+	return Number.isFinite(finished) ? completionClock.format(finished).replace(/\s+/g, " ") : "";
+}
+
+export function completionLabel(durationMs: number, timestamp: string): string {
+	const time = completionTime(timestamp);
 	const elapsed = `${FLOWER} Worked for ${formatDuration(durationMs)}`;
-	if (!Number.isFinite(finished)) return elapsed;
-	return `${elapsed} · done ${completionClock.format(finished).replace(/\s+/g, " ")}`;
+	return time ? `${elapsed} · done ${time}` : elapsed;
+}
+
+/** A single display-only row. Drop the clock before truncating the work label. */
+export function answerDivider(
+	data: ActivityEntry,
+	timestamp: string,
+	theme: Pick<Theme, "fg">,
+	padding = CHAT_PADDING,
+	jobs: () => string = () => "",
+) {
+	const elapsed = ` Worked for ${formatDuration(data.durationMs)}`;
+	const clock = completionTime(data.completedAt ?? timestamp);
+	return {
+		render(width: number) {
+			if (width < 1) return [];
+			const pad = " ".repeat(Math.min(padding, Math.floor((width - 1) / 2)));
+			const available = width - 2 * pad.length;
+			const label = theme.fg("accent", FLOWER) + theme.fg("muted", elapsed + jobs());
+			const free = available - visibleWidth(label);
+			if (free < 2) return [pad + truncateToWidth(label, available)];
+			const right = clock && free >= visibleWidth(clock) + 5 ? ` ${clock}` : "";
+			return [
+				pad +
+					label +
+					theme.fg("dim", " " + "─".repeat(free - visibleWidth(right) - 1)) +
+					theme.fg("muted", right) +
+					pad,
+			];
+		},
+		invalidate() {},
+	};
 }
 
 function formatTokenCount(tokens: number): string {
@@ -226,6 +262,7 @@ export function activityEntryData(entry: unknown): ActivityEntry | undefined {
 		return undefined;
 	return {
 		phase: WORKING_PHASE,
+		beforeAnswer: data.beforeAnswer === true,
 		jobIds: Array.isArray(data.jobIds)
 			? data.jobIds.filter((id): id is string => typeof id === "string")
 			: undefined,

@@ -2,7 +2,8 @@
 
 import { requestedSummary, summaryParams } from "./lib/output-summary.ts";
 import { stringEnum } from "./lib/string-enum.ts";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { ToolHistory } from "./lib/tool-history.ts";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	createBashTool,
 	createEditTool,
@@ -13,11 +14,7 @@ import {
 	createWriteTool,
 	InteractiveMode,
 } from "@earendil-works/pi-coding-agent";
-import {
-	INLINE_ACTIVITY_EVENT,
-	QUIET_TOOL_NAMES,
-	type InlineActivity,
-} from "./lib/live-actions.ts";
+import { INLINE_ACTIVITY_EVENT, isQuietTool, type InlineActivity } from "./lib/live-actions.ts";
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { Type } from "typebox";
@@ -158,10 +155,29 @@ export default function (pi: ExtensionAPI) {
 	const presentation: MinimalToolPresentationBundle = createMinimalToolPresentations();
 	bindSoftGroupTracker(pi as any, presentation.tracker, ["read", "find", "grep", "ls", "edit"]);
 	let activity: InlineActivity | undefined;
+	let history = new ToolHistory();
+	function restore(ctx: ExtensionContext) {
+		history = new ToolHistory();
+		if (ctx.mode !== "tui") return;
+		for (const message of ctx.sessionManager?.buildSessionProjection?.().messages ?? [])
+			history.observe(message);
+		history.finish();
+	}
+	pi.on("session_tree", (_, ctx) => restore(ctx));
+	pi.on("session_compact", (_, ctx) => restore(ctx));
+	pi.on("message_end", ({ message }, ctx) => {
+		if (ctx.mode === "tui") history.observe(message);
+	});
+	pi.on("message_update", ({ assistantMessageEvent }) => {
+		if (assistantMessageEvent.type === "text_delta" && assistantMessageEvent.delta.trim())
+			history.finish();
+	});
+	pi.on("agent_settled", () => history.finish());
 	let unsubscribe: (() => void) | undefined;
 	let restoreStatus: (() => void) | undefined;
 	pi.on("session_start", (_event, ctx) => {
 		presentation.reset();
+		restore(ctx);
 		unsubscribe?.();
 		restoreStatus?.();
 		activity = undefined;
@@ -175,11 +191,13 @@ export default function (pi: ExtensionAPI) {
 
 	// Wrap display only. Expanded output and independent viewers keep the original renderers.
 	pi.registerToolRenderer((name, next) => {
-		if (!QUIET_TOOL_NAMES.has(name)) return next();
-		return quietToolRenderers(name, next(), (id, theme) => ({
+		if (!isQuietTool(name)) return next();
+		return quietToolRenderers(name, next(), (id, theme, pad, key) => ({
 			// The host may mount this call before the extension gets its first delta.
 			render: (width) =>
-				activity && activity.toolCallId === id ? activity.render(width, theme) : [],
+				activity && activity.toolCallId === id
+					? activity.render(width, theme)
+					: history.render(id, width, theme, pad, key),
 			invalidate() {},
 		}));
 	});
@@ -197,6 +215,7 @@ export default function (pi: ExtensionAPI) {
 		unsubscribe?.();
 		restoreStatus?.();
 		activity = undefined;
+		history = new ToolHistory();
 		bashDurations.clear();
 	});
 

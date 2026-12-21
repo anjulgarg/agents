@@ -4,6 +4,12 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 export const RECAP_SETTING_CHANGED = "foreman:automatic-recaps-changed";
 export function automaticRecapStore(path = join(getAgentDir(), "state", "automatic-recaps.json")) {
+	return toggleStore(path, "automatic recap");
+}
+export function idleCompactionStore(path = join(getAgentDir(), "state", "idle-compaction.json")) {
+	return toggleStore(path, "idle compaction");
+}
+function toggleStore(path: string, label: string) {
 	function load() {
 		try {
 			const data = JSON.parse(readFileSync(path, "utf8"));
@@ -18,7 +24,7 @@ export function automaticRecapStore(path = join(getAgentDir(), "state", "automat
 		read: (): boolean | undefined => load()?.enabled,
 		write(enabled: boolean) {
 			const data = load();
-			if (!data) throw new Error("Invalid automatic recap settings. Preserving the file.");
+			if (!data) throw new Error(`Invalid ${label} settings. Preserving the file.`);
 			mkdirSync(dirname(path), { recursive: true });
 			const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
 			try {

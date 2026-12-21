@@ -10,6 +10,7 @@ import { Container, Markdown, Text } from "@earendil-works/pi-tui";
 const TYPE = "foreman-compaction-receipt";
 interface Receipt {
 	compactionId?: string;
+	idle?: boolean;
 	status: string;
 	metrics: string;
 	note?: string;
@@ -22,6 +23,12 @@ export function registerCompactionReceipt(
 ): void {
 	pi.registerEntryRenderer?.<Receipt>(TYPE, ({ data, parentId }, { expanded }, theme) => {
 		if (!data || typeof data.status !== "string" || typeof data.metrics !== "string") return;
+		if (data.idle && !expanded)
+			return new Text(
+				theme.fg("muted", `∷ Compacted while idle · ${data.metrics.split(" · ")[0]}`),
+				1,
+				0,
+			);
 		const receipt = new Container();
 		let header = theme.fg("accent", "◆ Compacted");
 		for (const part of data.status.split(" · ")) {
@@ -56,6 +63,7 @@ export function appendCompactionReceipt(
 	ctx: ExtensionContext,
 	entry: CompactionEntry,
 	info: {
+		idle?: boolean;
 		strategy: string;
 		elapsed: string;
 		details: string;
@@ -85,6 +93,7 @@ export function appendCompactionReceipt(
 				: info.strategy;
 	pi.appendEntry(TYPE, {
 		compactionId: entry.id,
+		idle: info.idle,
 		status,
 		metrics: `${tokens(before)} → ~${tokens(after)} tokens${change} · ${info.elapsed}s · ${reused ? "$0.00 now" : price}`,
 		note:

@@ -127,8 +127,8 @@ An existing copy of that entry in `~/.pi/agent/keybindings.json` is harmless and
 `minimal-mode` and `announce-step` show a temporary inline tree above Pi’s pending messages.
 It previews complete Bash commands, grouping consecutive calls in one row. Common credential
 patterns suppress previews, but masking is not guaranteed. Keep secrets out of command lines.
-After completion, routine calls, including `tool_search`, disappear from collapsed history.
-Successful shell groups show one summary. Web searches show the purpose and query count.
+When the tree closes, collapsed history keeps one muted summary per step, including `tool_search`
+and MCP calls. Web searches show the purpose and query count while running.
 Running jobs share a footer count; use `↓` in the empty editor or `/jobs` to manage them.
 Completed jobs join the temporary activity tree instead of adding separate chat entries. Raw shell, job and search details stay hidden even on failure. Press `Ctrl+O` for calls and full results, then again to collapse.
 With thinking hidden (`Ctrl+T`), the placeholder disappears too.
@@ -143,7 +143,7 @@ thinking effort. Bash logs stay in the expanded tool view. The inline dot pulses
 batch runs. Pi keeps `announce_step` calls in session data but hides them even with `Ctrl+O`.
 No additional model is used.
 
-Only turns that ran tools show elapsed time and local finish time in a completion line. `Ctrl+O`
+Only turns that ran tools show elapsed time and local finish time in a divider above the answer. `Ctrl+O`
 shows the details, counting each successfully edited or written path once. Shell commands are not
 tracked as file edits.
 Run `/reload` in Pi to pick up changes from a checkout already loaded as a package.
